@@ -1,20 +1,28 @@
 nimTitle	ratelimit	cps/bittorrent/ratelimit.html	module cps/bittorrent/ratelimit		0
-nim	MinBurstBytes	cps/bittorrent/ratelimit.html#MinBurstBytes	const MinBurstBytes		30
-nim	MaxBurstBytes	cps/bittorrent/ratelimit.html#MaxBurstBytes	const MaxBurstBytes		31
-nim	MaxSleepMs	cps/bittorrent/ratelimit.html#MaxSleepMs	const MaxSleepMs		32
+nim	MinBurstBytes	cps/bittorrent/ratelimit.html#MinBurstBytes	const MinBurstBytes		29
+nim	MaxBurstBytes	cps/bittorrent/ratelimit.html#MaxBurstBytes	const MaxBurstBytes		30
+nim	MaxSleepMs	cps/bittorrent/ratelimit.html#MaxSleepMs	const MaxSleepMs		31
 nim	Upload	cps/bittorrent/ratelimit.html#Upload	Direction.Upload		36
 nim	Download	cps/bittorrent/ratelimit.html#Download	Direction.Download		36
 nim	Direction	cps/bittorrent/ratelimit.html#Direction	enum Direction		36
 nim	TokenBucket	cps/bittorrent/ratelimit.html#TokenBucket	object TokenBucket		39
-nim	BandwidthLimiter	cps/bittorrent/ratelimit.html#BandwidthLimiter	type BandwidthLimiter		46
-nim	initTokenBucket	cps/bittorrent/ratelimit.html#initTokenBucket,int,int	proc initTokenBucket(bps: int; percent: int): TokenBucket		51
-nim	refill	cps/bittorrent/ratelimit.html#refill,TokenBucket	proc refill(bucket: var TokenBucket)		65
-nim	debtSleepMs	cps/bittorrent/ratelimit.html#debtSleepMs,TokenBucket	proc debtSleepMs(bucket: TokenBucket): int		77
-nim	consumeWithDebt	cps/bittorrent/ratelimit.html#consumeWithDebt,TokenBucket,int	proc consumeWithDebt(bucket: var TokenBucket; bytes: int): int		87
-nim	newBandwidthLimiter	cps/bittorrent/ratelimit.html#newBandwidthLimiter,int,int,int	proc newBandwidthLimiter(uploadBps: int = 0; downloadBps: int = 0; percent: int = 80): BandwidthLimiter		105
-nim	isLimited	cps/bittorrent/ratelimit.html#isLimited,BandwidthLimiter,Direction	proc isLimited(limiter: BandwidthLimiter; dir: Direction): bool		119
-nim	effectiveRate	cps/bittorrent/ratelimit.html#effectiveRate,BandwidthLimiter,Direction	proc effectiveRate(limiter: BandwidthLimiter; dir: Direction): float		123
-nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthLimiter,int,Direction	proc refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)		127
-nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthLimiter,Direction	proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture		2420
-nim	consume	cps/bittorrent/ratelimit.html#consume,BandwidthLimiter,int,Direction	proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture		2420
-nim	updateLimits	cps/bittorrent/ratelimit.html#updateLimits,BandwidthLimiter,int,int,int	proc updateLimits(limiter: BandwidthLimiter; uploadBps: int = 0;\n             downloadBps: int = 0; percent: int = 0)		164
+nim	BandwidthReservation	cps/bittorrent/ratelimit.html#BandwidthReservation	type BandwidthReservation		49
+nim	BandwidthLimiter	cps/bittorrent/ratelimit.html#BandwidthLimiter	type BandwidthLimiter		69
+nim	initTokenBucket	cps/bittorrent/ratelimit.html#initTokenBucket,int,int	proc initTokenBucket(bps: int; percent: int): TokenBucket		79
+nim	refill	cps/bittorrent/ratelimit.html#refill,TokenBucket	proc refill(bucket: var TokenBucket)		93
+nim	debtSleepMs	cps/bittorrent/ratelimit.html#debtSleepMs,TokenBucket	proc debtSleepMs(bucket: TokenBucket): int		105
+nim	consumeWithDebt	cps/bittorrent/ratelimit.html#consumeWithDebt,TokenBucket,int	proc consumeWithDebt(bucket: var TokenBucket; bytes: int): int		115
+nim	newBandwidthLimiter	cps/bittorrent/ratelimit.html#newBandwidthLimiter,int,int,int	proc newBandwidthLimiter(uploadBps: int = 0; downloadBps: int = 0; percent: int = 80): BandwidthLimiter		133
+nim	newTransferLimiter	cps/bittorrent/ratelimit.html#newTransferLimiter,BandwidthLimiter,int,int,int	proc newTransferLimiter(shared: BandwidthLimiter; uploadBps = 0; downloadBps = 0;\n                   weight = 1): BandwidthLimiter		147
+nim	setTransferWeight	cps/bittorrent/ratelimit.html#setTransferWeight,BandwidthLimiter,int	proc setTransferWeight(limiter: BandwidthLimiter; weight: int)		158
+nim	effectiveRate	cps/bittorrent/ratelimit.html#effectiveRate,BandwidthLimiter,Direction	proc effectiveRate(limiter: BandwidthLimiter; dir: Direction): float		164
+nim	isLimited	cps/bittorrent/ratelimit.html#isLimited,BandwidthLimiter,Direction	proc isLimited(limiter: BandwidthLimiter; dir: Direction): bool		174
+nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthReservation	proc refund(ticket: BandwidthReservation)		339
+nim	reserveBandwidth	cps/bittorrent/ratelimit.html#reserveBandwidth,BandwidthLimiter,int,Direction	proc reserveBandwidth(limiter: BandwidthLimiter; bytes: int; dir: Direction): BandwidthReservation		475
+nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthReservation	proc waitForBudget(ticket: BandwidthReservation): CpsVoidFuture		494
+nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthLimiter,int,Direction	proc refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)		499
+nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthLimiter,Direction	proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture		511
+nim	consume	cps/bittorrent/ratelimit.html#consume,BandwidthLimiter,int,Direction	proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture		517
+nim	updateLimits	cps/bittorrent/ratelimit.html#updateLimits,BandwidthLimiter,int,int,int	proc updateLimits(limiter: BandwidthLimiter; uploadBps: int = 0;\n             downloadBps: int = 0; percent: int = 0)		524
+nimgrp	waitforbudget	cps/bittorrent/ratelimit.html#waitForBudget-procs-all	proc		494
+nimgrp	refund	cps/bittorrent/ratelimit.html#refund-procs-all	proc		339

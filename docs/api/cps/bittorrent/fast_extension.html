@@ -90,9 +90,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 6: Fast Extension.</p>
 <p>Handshake bit helpers and Allowed Fast set generation. Message encoding/decoding is handled by peer_protocol.nim.</p>
 </p>
@@ -108,9 +108,9 @@
     <div id="FastExtensionBit">
   <dt><pre><a href="fast_extension.html#FastExtensionBit"><span class="Identifier">FastExtensionBit</span></a> <span class="Other">=</span> <span class="DecNumber">0x04'u8</span></pre></dt>
   <dd>
-    
-    Bit in reserved<a class="reference internal" href="#7">7</a>
-    
+
+    Bit in the final reserved handshake byte.
+
   </dd>
 </div>
 
@@ -125,9 +125,9 @@
                             <span class="Identifier">numPieces</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">setSize</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">10</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate the Allowed Fast set for a peer using the BEP 6 algorithm.
-    
+
   </dd>
 </div>
 
@@ -137,9 +137,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#setFastExtensionBit%2Carray%5B%2Cbyte%5D"><span class="Identifier">setFastExtensionBit</span></a><span class="Other">(</span><span class="Identifier">reserved</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">8</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Set fast extension bit on the current fast extension.
-    
+
   </dd>
 </div>
 
@@ -149,9 +149,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#supportsFastExtension%2Carray%5B%2Cbyte%5D"><span class="Identifier">supportsFastExtension</span></a><span class="Other">(</span><span class="Identifier">reserved</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">8</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return whether the peer negotiated the Fast extension.
-    
+
   </dd>
 </div>
 
@@ -166,10 +166,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:15 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

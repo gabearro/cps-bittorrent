@@ -1,3 +1,12 @@
+import std/os
+
+# Prefer matching source checkouts when working on these packages together.
+for (project, module) in [("cps-runtime", "mt/mtruntime.nim"),
+                          ("cps-tls", "tls/client.nim")]:
+  let source = thisDir() / ".." / project / "src"
+  if fileExists(source / "cps" / module):
+    switch("path", source)
+
 switch("define", "sslVersion:3")
 
 if defined(useBoringSSL):

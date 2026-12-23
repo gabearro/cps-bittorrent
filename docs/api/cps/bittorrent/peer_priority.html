@@ -56,14 +56,24 @@
 </li>
 <li>
   <details open>
+    <summary><a class="reference reference-toplevel" href="#10" id="60">Consts</a></summary>
+    <ul class="simple simple-toc-section">
+      <li><a class="reference" href="#UnknownPeerPriority" title="UnknownPeerPriority = 0x80000000'u32">UnknownPeerPriority</a></li>
+
+    </ul>
+  </details>
+</li>
+<li>
+  <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
       <ul class="simple nested-toc-section">peerPriority
   <li><a class="reference" href="#peerPriority%2Cstring%2Cstring" title="peerPriority(ourIp, peerIp: string): uint32">peerPriority(ourIp, peerIp: string): uint32</a></li>
+<li><a class="reference" href="#peerPriority%2Cstring%2Cstring%2Cuint16%2Cuint16" title="peerPriority(ourIp, peerIp: string; ourPort, peerPort: uint16): uint32">peerPriority(ourIp, peerIp: string; ourPort, peerPort: uint16): uint32</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">sortByPriority
-  <li><a class="reference" href="#sortByPriority%2Cseq%5BCompactPeer%5D%2Cstring" title="sortByPriority(peers: var seq[CompactPeer]; ourIp: string)">sortByPriority(peers: var seq[CompactPeer]; ourIp: string)</a></li>
+  <li><a class="reference" href="#sortByPriority%2Cseq%5BCompactPeer%5D%2Cstring%2Cuint16" title="sortByPriority(peers: var seq[CompactPeer]; ourIp: string; ourPort = 0'u16)">sortByPriority(peers: var seq[CompactPeer]; ourIp: string; ourPort = 0'u16)</a></li>
 
 </ul>
 
@@ -75,16 +85,30 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 40: Canonical Peer Priority.</p>
-<p>Provides deterministic peer ordering for connection decisions. Uses CRC32C of masked IP addresses to prioritize peers consistently across the swarm, reducing duplicate connections.</p>
+<p>Rank peers within a torrent by the CRC32C of two masked addresses in network order. Peers sharing an address use their listen ports instead.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
     <a class="reference external" href="utils.html">utils</a>
+  </dl>
+</div>
+<div class="section" id="10">
+  <h1><a class="toc-backref" href="#10">Consts</a></h1>
+  <dl class="item">
+    <div id="UnknownPeerPriority">
+  <dt><pre><a href="peer_priority.html#UnknownPeerPriority"><span class="Identifier">UnknownPeerPriority</span></a> <span class="Other">=</span> <span class="DecNumber">0x80000000'u32</span></pre></dt>
+  <dd>
+
+    Preserve discovery order among unranked peers without putting every endpoint of the unknown address family ahead of all ranked peers.
+
+  </dd>
+</div>
+
   </dl>
 </div>
 <div class="section" id="12">
@@ -95,21 +119,30 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#peerPriority%2Cstring%2Cstring"><span class="Identifier">peerPriority</span></a><span class="Other">(</span><span class="Identifier">ourIp</span><span class="Other">,</span> <span class="Identifier">peerIp</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Compute canonical peer priority (BEP 40). Lower value = higher priority. Supports both IPv4 (/24 mask) and IPv6 (/48 mask).
-    
+
+    Compute the rank when the listen ports are unknown.
+
+  </dd>
+</div>
+<div id="peerPriority,string,string,uint16,uint16">
+  <dt><pre><span class="Keyword">proc</span> <a href="#peerPriority%2Cstring%2Cstring%2Cuint16%2Cuint16"><span class="Identifier">peerPriority</span></a><span class="Other">(</span><span class="Identifier">ourIp</span><span class="Other">,</span> <span class="Identifier">peerIp</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ourPort</span><span class="Other">,</span> <span class="Identifier">peerPort</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Compute the symmetric BEP 40 rank. Mixed families have no shared address pair and receive the neutral rank.
+
   </dd>
 </div>
 
 </div>
 <div id="sortByPriority-procs-all">
-  <div id="sortByPriority,seq[CompactPeer],string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sortByPriority%2Cseq%5BCompactPeer%5D%2Cstring"><span class="Identifier">sortByPriority</span></a><span class="Other">(</span><span class="Identifier">peers</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">ourIp</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.
+  <div id="sortByPriority,seq[CompactPeer],string,uint16">
+  <dt><pre><span class="Keyword">proc</span> <a href="#sortByPriority%2Cseq%5BCompactPeer%5D%2Cstring%2Cuint16"><span class="Identifier">sortByPriority</span></a><span class="Other">(</span><span class="Identifier">peers</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">ourIp</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ourPort</span> <span class="Other">=</span> <span class="DecNumber">0'u16</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Sort peers by canonical priority (lowest CRC32C first = highest priority). Computes each priority once via decorate-sort-undecorate.
-    
+
+    Sort peers by ascending canonical rank. Equal ranks keep input order.
+
   </dd>
 </div>
 
@@ -124,10 +157,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:21 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

@@ -41,13 +41,32 @@ block: # metadata exchange - piece tracking
   assert needed.len == 4
   assert needed == @[0, 1, 2, 3]
 
-  discard me.receivePiece(0, "data0")
-  discard me.receivePiece(2, "data2")
+  discard me.receivePiece(0, repeat('A', MetadataBlockSize))
+  discard me.receivePiece(2, repeat('B', MetadataBlockSize))
 
   let needed2 = me.getNeededPieces()
   assert needed2.len == 2
   assert needed2 == @[1, 3]
   echo "PASS: metadata exchange - piece tracking"
+
+block: # exact lengths, duplicate replies, partial assembly and size bounds
+  let data = repeat('x', MetadataBlockSize) & "tail"
+  let me = newMetadataExchange(sha1(data))
+  for size in [-1, 0, MaxMetadataSize + 1, high(int)]:
+    me.initFromSize(size)
+    doAssert me.numPieces == 0
+  me.initFromSize(data.len)
+  doAssert not me.receivePiece(0, "short")
+  doAssert not me.receivePiece(1, "too long")
+  doAssert not me.receivePiece(1, "x")
+  doAssert me.receivedCount == 0
+  doAssert not me.receivePiece(1, "tail")
+  doAssert not me.receivePiece(1, "nope")
+  doAssert me.assembleAndVerify() == "" and me.receivedCount == 1
+  doAssert me.receivePiece(0, data.getMetadataPiece(0))
+  doAssert me.assembleAndVerify() == data
+  doAssert data.getMetadataPiece(-1) == "" and data.getMetadataPiece(high(int)) == ""
+  echo "PASS: metadata validates exact sizes and preserves valid partial data"
 
 block: # metadata exchange - assembly and verification
   # Create a fake info dict
@@ -214,5 +233,24 @@ block: # magnet link - invalid
     caught = true
   assert caught, "non-magnet URI raises ValueError"
   echo "PASS: magnet link - invalid"
+
+block: # encoded URN, tracker de-duplication, overlapping file ranges
+  let magnet = "MAGNET:?xt=URN%3Abtih%3A" & repeat("ab", 20) &
+    "&tr=udp%3A%2F%2Fexample.org&tr=udp://example.org&so=1-3%2C2&so=5"
+  let parsed = parseMagnetLink(magnet)
+  doAssert parsed.infoHash[0] == 0xab
+  doAssert parsed.trackers == @["udp://example.org"]
+  doAssert parsed.selectedFiles == @[1, 2, 3, 5]
+
+block: # reject invalid hashes and selections before expanding ranges
+  for suffix in [repeat("a", 39) & "z", repeat("b", 31) & "0",
+                 repeat("1", 40) & "&so=0-1000000000",
+                 repeat("1", 40) & "&so=3-1", repeat("1", 40) & "&so=q"]:
+    var rejected = false
+    try:
+      discard parseMagnetLink("magnet:?xt=urn:btih:" & suffix)
+    except ValueError:
+      rejected = true
+    doAssert rejected
 
 echo "ALL METADATA EXCHANGE TESTS PASSED"

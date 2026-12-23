@@ -87,7 +87,9 @@
 
 </ul>
 <ul class="simple nested-toc-section">encodeLsdAnnounce
-  <li><a class="reference" href="#encodeLsdAnnounce%2Carray%5B%2Cbyte%5D%2Cuint16%2Cstring" title="encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;): string">encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;): string</a></li>
+  <li><a class="reference" href="#encodeLsdAnnounce%2Carray%5B%2Cbyte%5D%2Cuint16%2Cstring" title="encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;;
+                  alternate = default(array[20, byte])): string">encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;;
+                  alternate = default(array[20, byte])): string</a></li>
 
 </ul>
 
@@ -99,9 +101,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 14: Local Service Discovery (LSD).</p>
 <p>Discovers peers on the local network using multicast UDP. Announces and listens for peers sharing the same torrent on the LAN without needing a tracker.</p>
 </p>
@@ -120,9 +122,9 @@
   <span class="Identifier">port</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">cookie</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>            <span class="Comment">## Optional session cookie</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -134,33 +136,33 @@
     <div id="LsdAnnounceInterval">
   <dt><pre><a href="lsd.html#LsdAnnounceInterval"><span class="Identifier">LsdAnnounceInterval</span></a> <span class="Other">=</span> <span class="DecNumber">300</span></pre></dt>
   <dd>
-    
+
     Announce every 5 minutes (seconds)
-    
+
   </dd>
 </div>
 <div id="LsdMaxAnnounceRate">
   <dt><pre><a href="lsd.html#LsdMaxAnnounceRate"><span class="Identifier">LsdMaxAnnounceRate</span></a> <span class="Other">=</span> <span class="DecNumber">1</span></pre></dt>
   <dd>
-    
+
     Max 1 announce per minute per torrent
-    
+
   </dd>
 </div>
 <div id="LsdMulticastAddr">
   <dt><pre><a href="lsd.html#LsdMulticastAddr"><span class="Identifier">LsdMulticastAddr</span></a> <span class="Other">=</span> <span class="StringLit">&quot;239.192.152.143&quot;</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="LsdPort">
   <dt><pre><a href="lsd.html#LsdPort"><span class="Identifier">LsdPort</span></a> <span class="Other">=</span> <span class="DecNumber">6771</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -171,12 +173,12 @@
   <dl class="item">
     <div id="decodeLsdAnnounce-procs-all">
   <div id="decodeLsdAnnounce,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#decodeLsdAnnounce%2Cstring"><span class="Identifier">decodeLsdAnnounce</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="lsd.html#LsdAnnounce"><span class="Identifier">LsdAnnounce</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#decodeLsdAnnounce%2Cstring"><span class="Identifier">decodeLsdAnnounce</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="lsd.html#LsdAnnounce"><span class="Identifier">LsdAnnounce</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode one or more LSD announce messages. Multiple Infohash headers produce multiple results.
-    
+
   </dd>
 </div>
 
@@ -184,12 +186,12 @@
 <div id="encodeLsdAnnounce-procs-all">
   <div id="encodeLsdAnnounce,array[,byte],uint16,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeLsdAnnounce%2Carray%5B%2Cbyte%5D%2Cuint16%2Cstring"><span class="Identifier">encodeLsdAnnounce</span></a><span class="Other">(</span><span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">;</span>
-                       <span class="Identifier">cookie</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                       <span class="Identifier">cookie</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">alternate</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Encode an LSD announce message (HTTP-like format per BEP 14).
-    
+
+    Encode a BEP 14 announcement, with both hashes for a hybrid torrent.
+
   </dd>
 </div>
 
@@ -204,10 +206,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:17 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

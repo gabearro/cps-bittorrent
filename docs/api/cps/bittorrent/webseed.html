@@ -92,6 +92,10 @@
   <li><a class="reference" href="#buildRangeUrl%2Cstring%2CTorrentInfo%2Cint%2Cint%2Cint" title="buildRangeUrl(baseUrl: string; info: TorrentInfo; pieceIdx, offset, length: int): WebSeedRange">buildRangeUrl(baseUrl: string; info: TorrentInfo; pieceIdx, offset, length: int): WebSeedRange</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">canReuse
+  <li><a class="reference" href="#canReuse%2CWebSeedConn" title="canReuse(conn: WebSeedConn): bool">canReuse(conn: WebSeedConn): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">close
   <li><a class="reference" href="#close%2CWebSeedConn" title="close(conn: WebSeedConn)">close(conn: WebSeedConn)</a></li>
 
@@ -118,6 +122,18 @@
   <li><a class="reference" href="#parseWebSeeds%2CTorrentMetainfo" title="parseWebSeeds(metainfo: TorrentMetainfo): seq[string]">parseWebSeeds(metainfo: TorrentMetainfo): seq[string]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">recordFailure
+  <li><a class="reference" href="#recordFailure%2CWebSeed%2Cstring" title="recordFailure(seed: WebSeed; reason: string)">recordFailure(seed: WebSeed; reason: string)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recordSuccess
+  <li><a class="reference" href="#recordSuccess%2CWebSeed" title="recordSuccess(seed: WebSeed)">recordSuccess(seed: WebSeed)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">retryDelayMs
+  <li><a class="reference" href="#retryDelayMs%2CWebSeed" title="retryDelayMs(seed: WebSeed): int">retryDelayMs(seed: WebSeed): int</a></li>
+
+</ul>
 
     </ul>
   </details>
@@ -127,9 +143,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 19: HTTP/FTP Seeding (GetRight-style).</p>
 <p>Supports downloading pieces from HTTP/FTP URLs specified in the torrent. We implement BEP 19 (GetRight) style: url-list in metainfo, HTTP range requests.</p>
 <p>API: httpRangeRequest(url, start, end) — one-shot range fetch (opens + closes connection) openWebSeedConn(url) / fetchRange(conn, ...) / close(conn) — persistent connection</p>
@@ -150,9 +166,9 @@
   <span class="Identifier">failCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">lastError</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="WebSeedConn">
@@ -160,17 +176,17 @@
   <span class="Identifier">stream</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span>
   <span class="Identifier">closed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span></pre></dt>
   <dd>
-    
+
     Persistent HTTP/1.1 connection to a web seed host. Use for downloading multiple ranges without reconnecting.
-    
+
   </dd>
 </div>
 <div id="WebSeedError">
   <dt><pre><a href="webseed.html#WebSeedError"><span class="Identifier">WebSeedError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="WebSeedRange">
@@ -180,18 +196,18 @@
   <span class="Identifier">rangeEnd</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">pieceOffset</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
   <dd>
-    
+
     A single HTTP byte-range request mapped to a piece offset.
-    
+
   </dd>
 </div>
 <div id="WebSeedState">
   <dt><pre><a href="webseed.html#WebSeedState"><span class="Identifier">WebSeedState</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">wssIdle</span><span class="Other">,</span> <span class="Identifier">wssDownloading</span><span class="Other">,</span> <span class="Identifier">wssFailed</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -206,9 +222,9 @@
                       <span class="Identifier">pieceIdx</span><span class="Other">,</span> <span class="Identifier">pieceLength</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">maxChunk</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">16384</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
     <a href="webseed.html#WebSeedRange"><span class="Identifier">WebSeedRange</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WebSeedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Build byte-range requests covering an entire piece. Handles multi-file torrents where a piece spans file boundaries.
-    
+
   </dd>
 </div>
 
@@ -219,9 +235,20 @@
                    <span class="Identifier">pieceIdx</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="webseed.html#WebSeedRange"><span class="Identifier">WebSeedRange</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WebSeedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Map a piece+offset+length to a URL and HTTP byte range. Single-file: range over the whole file. Multi-file: range within the file containing the offset.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="canReuse-procs-all">
+  <div id="canReuse,WebSeedConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canReuse%2CWebSeedConn"><span class="Identifier">canReuse</span></a><span class="Other">(</span><span class="Identifier">conn</span><span class="Other">:</span> <a href="webseed.html#WebSeedConn"><span class="Identifier">WebSeedConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Only a completed, exactly framed response can be followed by another GET.
+
   </dd>
 </div>
 
@@ -231,9 +258,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#close%2CWebSeedConn"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">conn</span><span class="Other">:</span> <a href="webseed.html#WebSeedConn"><span class="Identifier">WebSeedConn</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
                                 <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Close the web seed connection.
-    
+
+    Close the web seed connection and interrupt an outstanding HTTP read.
+
   </dd>
 </div>
 
@@ -243,9 +270,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#fetchRange%2CWebSeedConn%2Cstring%2Cint64%2Cint64"><span class="Identifier">fetchRange</span></a><span class="Other">(</span><span class="Identifier">conn</span><span class="Other">:</span> <a href="webseed.html#WebSeedConn"><span class="Identifier">WebSeedConn</span></a><span class="Other">;</span> <span class="Identifier">url</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">rangeStart</span><span class="Other">,</span> <span class="Identifier">rangeEnd</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
     <span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Fetch a byte range. Only retain a connection after a fully consumed body.
+
   </dd>
 </div>
 
@@ -255,9 +282,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#httpRangeRequest%2Cstring%2Cint64%2Cint64"><span class="Identifier">httpRangeRequest</span></a><span class="Other">(</span><span class="Identifier">url</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">rangeStart</span><span class="Other">,</span> <span class="Identifier">rangeEnd</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
     <span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -266,9 +293,9 @@
   <div id="newWebSeed,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#newWebSeed%2Cstring"><span class="Identifier">newWebSeed</span></a><span class="Other">(</span><span class="Identifier">url</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="webseed.html#WebSeed"><span class="Identifier">WebSeed</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a new web seed.
-    
+
   </dd>
 </div>
 
@@ -278,9 +305,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#openWebSeedConn%2Cstring"><span class="Identifier">openWebSeedConn</span></a><span class="Other">(</span><span class="Identifier">url</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="webseed.html#WebSeedConn"><span class="Identifier">WebSeedConn</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Open a persistent HTTP/1.1 connection. Cancelling during DNS, TCP or TLS aborts the active operation and releases any socket it already acquired.
+
   </dd>
 </div>
 
@@ -290,9 +317,44 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parseWebSeeds%2CTorrentMetainfo"><span class="Identifier">parseWebSeeds</span></a><span class="Other">(</span><span class="Identifier">metainfo</span><span class="Other">:</span> <a href="metainfo.html#TorrentMetainfo"><span class="Identifier">TorrentMetainfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Extract web seed URLs from torrent metainfo (url-list).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="recordFailure-procs-all">
+  <div id="recordFailure,WebSeed,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordFailure%2CWebSeed%2Cstring"><span class="Identifier">recordFailure</span></a><span class="Other">(</span><span class="Identifier">seed</span><span class="Other">:</span> <a href="webseed.html#WebSeed"><span class="Identifier">WebSeed</span></a><span class="Other">;</span> <span class="Identifier">reason</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Retry transient failures after 0.5, 1, 2, ... seconds, up to a minute.
+
+  </dd>
+</div>
+
+</div>
+<div id="recordSuccess-procs-all">
+  <div id="recordSuccess,WebSeed">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordSuccess%2CWebSeed"><span class="Identifier">recordSuccess</span></a><span class="Other">(</span><span class="Identifier">seed</span><span class="Other">:</span> <a href="webseed.html#WebSeed"><span class="Identifier">WebSeed</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A successful transfer starts a new retry interval.
+
+  </dd>
+</div>
+
+</div>
+<div id="retryDelayMs-procs-all">
+  <div id="retryDelayMs,WebSeed">
+  <dt><pre><span class="Keyword">proc</span> <a href="#retryDelayMs%2CWebSeed"><span class="Identifier">retryDelayMs</span></a><span class="Other">(</span><span class="Identifier">seed</span><span class="Other">:</span> <a href="webseed.html#WebSeed"><span class="Identifier">WebSeed</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Monotonic time remaining before the next request.
+
   </dd>
 </div>
 
@@ -307,10 +369,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:31 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

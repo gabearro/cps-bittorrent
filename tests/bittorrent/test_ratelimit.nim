@@ -145,9 +145,15 @@ block test_burst_minimum:
     "burst at least MinBurstBytes: " & $limiter.buckets[Upload].capacity
   echo "PASS: burst minimum"
 
+block test_burst_window:
+  ## At 10 MB/s, the 250 ms burst window fits under the cap.
+  let limiter = newBandwidthLimiter(uploadBps = 10_000_000, percent = 100)
+  assert limiter.buckets[Upload].capacity == 2_500_000.0
+  echo "PASS: burst window"
+
 block test_burst_maximum:
-  ## At high rates, burst is capped at MaxBurstBytes.
-  let limiter = newBandwidthLimiter(uploadBps = 10_000_000, percent = 100)  # 10 MB/s
+  ## At 32 MiB/s the uncapped burst would be 8 MiB.
+  let limiter = newBandwidthLimiter(uploadBps = 32 * 1024 * 1024, percent = 100)
   assert limiter.buckets[Upload].capacity == MaxBurstBytes.float,
     "burst capped at MaxBurstBytes: " & $limiter.buckets[Upload].capacity
   echo "PASS: burst maximum"

@@ -1,0 +1,15 @@
+nimTitle	fast_resume	cps/bittorrent/fast_resume.html	module cps/bittorrent/fast_resume		0
+nim	ResumeTracker	cps/bittorrent/fast_resume.html#ResumeTracker	type ResumeTracker		13
+nim	Unknown	cps/bittorrent/fast_resume.html#Unknown	const Unknown		25
+nim	Missing	cps/bittorrent/fast_resume.html#Missing	const Missing		26
+nim	Present	cps/bittorrent/fast_resume.html#Present	const Present		27
+nim	Written	cps/bittorrent/fast_resume.html#Written	const Written		28
+nim	startResume	cps/bittorrent/fast_resume.html#startResume,TorrentInfo,string,string,string	proc startResume(info: TorrentInfo; base, directory, volume: string): ResumeTracker		149
+nim	recordSparseFile	cps/bittorrent/fast_resume.html#recordSparseFile,ResumeTracker,int,File	proc recordSparseFile(tracker: ResumeTracker; index: int; f: File)		195
+nim	beginValidation	cps/bittorrent/fast_resume.html#beginValidation,ResumeTracker,TorrentInfo,bool,proc)	proc beginValidation(tracker: ResumeTracker; info: TorrentInfo; fast: bool;\n                cancelled: proc (): bool {.gcsafe.}): bool		205
+nim	safeToRestore	cps/bittorrent/fast_resume.html#safeToRestore,ResumeTracker,TorrentInfo,proc)	proc safeToRestore(tracker: ResumeTracker; info: TorrentInfo;\n              cancelled: proc (): bool {.gcsafe.}): bool		236
+nim	beforeWrite	cps/bittorrent/fast_resume.html#beforeWrite,ResumeTracker,int,File	proc beforeWrite(tracker: ResumeTracker; index: int; f: File)		247
+nim	afterWrite	cps/bittorrent/fast_resume.html#afterWrite,ResumeTracker,int,File,bool	proc afterWrite(tracker: ResumeTracker; index: int; f: File; flushed: bool)		255
+nim	state	cps/bittorrent/fast_resume.html#state,ResumeTracker,int	proc state(tracker: ResumeTracker; piece: int): int		263
+nim	remember	cps/bittorrent/fast_resume.html#remember,ResumeTracker,int,int	proc remember(tracker: ResumeTracker; piece: int; state: int)		267
+nim	saveResume	cps/bittorrent/fast_resume.html#saveResume,ResumeTracker,TorrentInfo	proc saveResume(tracker: ResumeTracker; info: TorrentInfo): bool		273

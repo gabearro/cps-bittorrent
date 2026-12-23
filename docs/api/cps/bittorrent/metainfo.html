@@ -60,10 +60,15 @@
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#FileEntry" title="FileEntry = object
   path*: string              ## Relative path (joined with /)
-  length*: int64             ## File size in bytes">FileEntry</a></li>
+  length*: int64             ## File size in bytes
+  padLength*: int64          ## Alignment gap after this file, never written to disk
+  piecesRoot*: Hash256       ## BEP 52 root for a non-empty file">FileEntry</a></li>
 <li><a class="reference" href="#MetainfoError" title="MetainfoError = object of CatchableError">MetainfoError</a></li>
 <li><a class="reference" href="#TorrentInfo" title="TorrentInfo = object
-  infoHash*: array[20, byte] ## SHA1 of raw bencoded info dict
+  infoHash*: array[20, byte] ## Routing key (v1 hash, or truncated v2)
+  infoHashV1*: array[20, byte] ## V1 identity even when a v2-only magnet selected a hybrid
+  infoHashV2*: Hash256       ## Full SHA-256 identity of v2 or hybrid metadata
+  metaVersion*: int          ## 2 for BEP 52, zero for BEP 3
   name*: string              ## Suggested name for file/directory
   pieceLength*: int          ## Bytes per piece
   pieces*: string            ## Concatenated SHA1 hashes (20 bytes each)
@@ -78,6 +83,7 @@
   createdBy*: string
   creationDate*: int64
   rawInfoDict*: string       ## Raw bencoded info dict (for BEP 9 metadata serving)
+  rawPieceLayers*: string    ## Encoded BEP 52 piece layers for cache/export
   urlList*: seq[string]      ## BEP 19: Web seed URLs
   httpSeeds*: seq[string]    ## BEP 17: HTTP seed URLs">TorrentMetainfo</a></li>
 
@@ -88,7 +94,39 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">infoHashHex
+      <ul class="simple nested-toc-section">alternateInfoHash
+  <li><a class="reference" href="#alternateInfoHash%2CTorrentInfo" title="alternateInfoHash(info: TorrentInfo): array[20, byte]">alternateInfoHash(info: TorrentInfo): array[20, byte]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">encodePieceLayers
+  <li><a class="reference" href="#encodePieceLayers%2CTorrentInfo" title="encodePieceLayers(info: TorrentInfo): string">encodePieceLayers(info: TorrentInfo): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">fileForPiece
+  <li><a class="reference" href="#fileForPiece%2CTorrentInfo%2Cint" title="fileForPiece(info: TorrentInfo; index: int): int">fileForPiece(info: TorrentInfo; index: int): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">fileForRoot
+  <li><a class="reference" href="#fileForRoot%2CTorrentInfo%2CHash256" title="fileForRoot(info: TorrentInfo; root: Hash256): int">fileForRoot(info: TorrentInfo; root: Hash256): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">fileOffset
+  <li><a class="reference" href="#fileOffset%2CTorrentInfo%2Cint" title="fileOffset(info: TorrentInfo; fileIndex: int): int64">fileOffset(info: TorrentInfo; fileIndex: int): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">hasLayer
+  <li><a class="reference" href="#hasLayer%2CTorrentInfo%2CHash256" title="hasLayer(info: TorrentInfo; root: Hash256): bool">hasLayer(info: TorrentInfo; root: Hash256): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">hasShortTails
+  <li><a class="reference" href="#hasShortTails%2CTorrentInfo" title="hasShortTails(info: TorrentInfo): bool">hasShortTails(info: TorrentInfo): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">hasV1
+  <li><a class="reference" href="#hasV1%2CTorrentInfo" title="hasV1(info: TorrentInfo): bool">hasV1(info: TorrentInfo): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">infoHashHex
   <li><a class="reference" href="#infoHashHex%2CTorrentInfo" title="infoHashHex(info: TorrentInfo): string">infoHashHex(info: TorrentInfo): string</a></li>
 
 </ul>
@@ -96,12 +134,22 @@
   <li><a class="reference" href="#infoHashUrlEncoded%2CTorrentInfo" title="infoHashUrlEncoded(info: TorrentInfo): string">infoHashUrlEncoded(info: TorrentInfo): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">installPieceLayer
+  <li><a class="reference" href="#installPieceLayer%2CTorrentInfo%2CHash256%2Csinkstring" title="installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)">installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">lastPieceLength
   <li><a class="reference" href="#lastPieceLength%2CTorrentInfo" title="lastPieceLength(info: TorrentInfo): int">lastPieceLength(info: TorrentInfo): int</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">layersComplete
+  <li><a class="reference" href="#layersComplete%2CTorrentInfo" title="layersComplete(info: TorrentInfo): bool">layersComplete(info: TorrentInfo): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">parseRawInfoDict
-  <li><a class="reference" href="#parseRawInfoDict%2Cstring%2Carray%5B%2Cbyte%5D" title="parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte]): TorrentInfo">parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte]): TorrentInfo</a></li>
+  <li><a class="reference" href="#parseRawInfoDict%2Cstring%2Carray%5B%2Cbyte%5D" title="parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];
+                 allowV1Fallback = false): TorrentInfo">parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];
+                 allowV1Fallback = false): TorrentInfo</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">parseTorrent
@@ -112,6 +160,14 @@
   <li><a class="reference" href="#parseTorrentFile%2Cstring" title="parseTorrentFile(path: string): TorrentMetainfo">parseTorrentFile(path: string): TorrentMetainfo</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">payloadPathKey
+  <li><a class="reference" href="#payloadPathKey%2Cstring%2Cbool" title="payloadPathKey(path: string; ignoreCase: bool): string">payloadPathKey(path: string; ignoreCase: bool): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">pieceCheck
+  <li><a class="reference" href="#pieceCheck%2CTorrentInfo%2Cint" title="pieceCheck(info: TorrentInfo; index: int): PieceCheck">pieceCheck(info: TorrentInfo; index: int): PieceCheck</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">pieceCount
   <li><a class="reference" href="#pieceCount%2CTorrentInfo" title="pieceCount(info: TorrentInfo): int">pieceCount(info: TorrentInfo): int</a></li>
 
@@ -120,29 +176,50 @@
   <li><a class="reference" href="#pieceHash%2CTorrentInfo%2Cint" title="pieceHash(info: TorrentInfo; index: int): array[20, byte]">pieceHash(info: TorrentInfo; index: int): array[20, byte]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">pieceNode
+  <li><a class="reference" href="#pieceNode%2CTorrentInfo%2Cint%2Cint%2Cint" title="pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256">pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">pieceSize
   <li><a class="reference" href="#pieceSize%2CTorrentInfo%2Cint" title="pieceSize(info: TorrentInfo; index: int): int">pieceSize(info: TorrentInfo; index: int): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">pieceSpanSize
+  <li><a class="reference" href="#pieceSpanSize%2CTorrentInfo%2Cint" title="pieceSpanSize(info: TorrentInfo; index: int): int">pieceSpanSize(info: TorrentInfo; index: int): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">usesV1Fallback
+  <li><a class="reference" href="#usesV1Fallback%2CTorrentInfo" title="usesV1Fallback(info: TorrentInfo): bool">usesV1Fallback(info: TorrentInfo): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">validatePayloadPaths
+  <li><a class="reference" href="#validatePayloadPaths%2CopenArray%5BFileEntry%5D" title="validatePayloadPaths(files: openArray[FileEntry]; ignoreCase = false;
+                     forStorage = false)">validatePayloadPaths(files: openArray[FileEntry]; ignoreCase = false;
+                     forStorage = false)</a></li>
 
 </ul>
 
     </ul>
   </details>
 </li>
+<li>
+  <a class="reference reference-toplevel" href="#19" id="69">Exports</a>
+</li>
 
 </ul>
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Torrent metainfo (.torrent file) parser.</p>
-<p>Parses BEP 3 torrent files and computes info hashes.</p>
+<p>Parses BEP 3, BEP 47 padded, BEP 52 and hybrid torrents, retaining their wire identities.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="sha1.html">sha1</a>
+    <a class="reference external" href="private/darwin_names.html">private/darwin_names</a>, <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="sha1.html">sha1</a>, <a class="reference external" href="merkle.html">merkle</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -151,24 +228,29 @@
     <div id="FileEntry">
   <dt><pre><a href="metainfo.html#FileEntry"><span class="Identifier">FileEntry</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">path</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## Relative path (joined with /)</span>
-  <span class="Identifier">length</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>             <span class="Comment">## File size in bytes</span></pre></dt>
+  <span class="Identifier">length</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>             <span class="Comment">## File size in bytes</span>
+  <span class="Identifier">padLength</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>          <span class="Comment">## Alignment gap after this file, never written to disk</span>
+  <span class="Identifier">piecesRoot</span><span class="Operator">*</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a>       <span class="Comment">## BEP 52 root for a non-empty file</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="MetainfoError">
   <dt><pre><a href="metainfo.html#MetainfoError"><span class="Identifier">MetainfoError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TorrentInfo">
   <dt><pre><a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">infoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> <span class="Comment">## SHA1 of raw bencoded info dict</span>
+  <span class="Identifier">infoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> <span class="Comment">## Routing key (v1 hash, or truncated v2)</span>
+  <span class="Identifier">infoHashV1</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> <span class="Comment">## V1 identity even when a v2-only magnet selected a hybrid</span>
+  <span class="Identifier">infoHashV2</span><span class="Operator">*</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a>       <span class="Comment">## Full SHA-256 identity of v2 or hybrid metadata</span>
+  <span class="Identifier">metaVersion</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>          <span class="Comment">## 2 for BEP 52, zero for BEP 3</span>
   <span class="Identifier">name</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## Suggested name for file/directory</span>
   <span class="Identifier">pieceLength</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>          <span class="Comment">## Bytes per piece</span>
   <span class="Identifier">pieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>            <span class="Comment">## Concatenated SHA1 hashes (20 bytes each)</span>
@@ -176,9 +258,9 @@
   <span class="Identifier">files</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="metainfo.html#FileEntry"><span class="Identifier">FileEntry</span></a><span class="Other">]</span>     <span class="Comment">## File list (single file = 1 entry)</span>
   <span class="Identifier">isPrivate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>           <span class="Comment">## Private tracker flag</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TorrentMetainfo">
@@ -190,12 +272,13 @@
   <span class="Identifier">createdBy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">creationDate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">rawInfoDict</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Raw bencoded info dict (for BEP 9 metadata serving)</span>
+  <span class="Identifier">rawPieceLayers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>    <span class="Comment">## Encoded BEP 52 piece layers for cache/export</span>
   <span class="Identifier">urlList</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>      <span class="Comment">## BEP 19: Web seed URLs</span>
   <span class="Identifier">httpSeeds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>    <span class="Comment">## BEP 17: HTTP seed URLs</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -204,13 +287,108 @@
 <div class="section" id="12">
   <h1><a class="toc-backref" href="#12">Procs</a></h1>
   <dl class="item">
-    <div id="infoHashHex-procs-all">
+    <div id="alternateInfoHash-procs-all">
+  <div id="alternateInfoHash,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#alternateInfoHash%2CTorrentInfo"><span class="Identifier">alternateInfoHash</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Secondary routing key for hybrid torrents, or the primary when absent.
+
+  </dd>
+</div>
+
+</div>
+<div id="encodePieceLayers-procs-all">
+  <div id="encodePieceLayers,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#encodePieceLayers%2CTorrentInfo"><span class="Identifier">encodePieceLayers</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Export authenticated layers for a BEP 9 metadata cache.
+
+  </dd>
+</div>
+
+</div>
+<div id="fileForPiece-procs-all">
+  <div id="fileForPiece,TorrentInfo,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#fileForPiece%2CTorrentInfo%2Cint"><span class="Identifier">fileForPiece</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Find the single file covering a v2 piece, or return -1 for an invalid index.
+
+  </dd>
+</div>
+
+</div>
+<div id="fileForRoot-procs-all">
+  <div id="fileForRoot,TorrentInfo,Hash256">
+  <dt><pre><span class="Keyword">proc</span> <a href="#fileForRoot%2CTorrentInfo%2CHash256"><span class="Identifier">fileForRoot</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">root</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Resolve an authenticated BEP 52 file root for hash exchange.
+
+  </dd>
+</div>
+
+</div>
+<div id="fileOffset-procs-all">
+  <div id="fileOffset,TorrentInfo,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#fileOffset%2CTorrentInfo%2Cint"><span class="Identifier">fileOffset</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">fileIndex</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Start of a file in logical piece space, including earlier alignment gaps.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasLayer-procs-all">
+  <div id="hasLayer,TorrentInfo,Hash256">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasLayer%2CTorrentInfo%2CHash256"><span class="Identifier">hasLayer</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">root</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Return whether the requested multi-piece layer has been authenticated.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasShortTails-procs-all">
+  <div id="hasShortTails,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasShortTails%2CTorrentInfo"><span class="Identifier">hasShortTails</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Pieces other than the last may end in an alignment gap.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasV1-procs-all">
+  <div id="hasV1,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasV1%2CTorrentInfo"><span class="Identifier">hasV1</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True for BEP 3 and dual-hash hybrid torrents.
+
+  </dd>
+</div>
+
+</div>
+<div id="infoHashHex-procs-all">
   <div id="infoHashHex,TorrentInfo">
   <dt><pre><span class="Keyword">proc</span> <a href="#infoHashHex%2CTorrentInfo"><span class="Identifier">infoHashHex</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Info hash as lowercase hex string.
-    
+
   </dd>
 </div>
 
@@ -220,33 +398,58 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#infoHashUrlEncoded%2CTorrentInfo"><span class="Identifier">infoHashUrlEncoded</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Info hash as URL-encoded string for tracker requests.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="installPieceLayer-procs-all">
+  <div id="installPieceLayer,TorrentInfo,Hash256,sinkstring">
+  <dt><pre><span class="Keyword">proc</span> <a href="#installPieceLayer%2CTorrentInfo%2CHash256%2Csinkstring"><span class="Identifier">installPieceLayer</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">root</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a><span class="Other">;</span> <span class="Identifier">layer</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Authenticate a complete BEP 52 layer before allowing pieces to use it. Only mutate the layout during metadata assembly, before sharing with storage.
+
   </dd>
 </div>
 
 </div>
 <div id="lastPieceLength-procs-all">
   <div id="lastPieceLength,TorrentInfo">
-  <dt><pre><span class="Keyword">proc</span> <a href="#lastPieceLength%2CTorrentInfo"><span class="Identifier">lastPieceLength</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#lastPieceLength%2CTorrentInfo"><span class="Identifier">lastPieceLength</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Size of the last piece (may be smaller than pieceLength).
-    
+
+    Payload size of the last piece (may be smaller than pieceLength).
+
+  </dd>
+</div>
+
+</div>
+<div id="layersComplete-procs-all">
+  <div id="layersComplete,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#layersComplete%2CTorrentInfo"><span class="Identifier">layersComplete</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A BEP 9 response omits the top-level piece layers.
+
   </dd>
 </div>
 
 </div>
 <div id="parseRawInfoDict-procs-all">
   <div id="parseRawInfoDict,string,array[,byte]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#parseRawInfoDict%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">parseRawInfoDict</span></a><span class="Other">(</span><span class="Identifier">rawInfoDict</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#parseRawInfoDict%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">parseRawInfoDict</span></a><span class="Other">(</span><span class="Identifier">rawInfoDict</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                      <span class="Identifier">allowV1Fallback</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse a raw bencoded info dict into TorrentInfo. Used for BEP 9 metadata exchange (magnet links).
-    
+
   </dd>
 </div>
 
@@ -254,12 +457,11 @@
 <div id="parseTorrent-procs-all">
   <div id="parseTorrent,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#parseTorrent%2Cstring"><span class="Identifier">parseTorrent</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="metainfo.html#TorrentMetainfo"><span class="Identifier">TorrentMetainfo</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse a .torrent file from raw bytes.
-    
+
   </dd>
 </div>
 
@@ -267,12 +469,36 @@
 <div id="parseTorrentFile-procs-all">
   <div id="parseTorrentFile,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#parseTorrentFile%2Cstring"><span class="Identifier">parseTorrentFile</span></a><span class="Other">(</span><span class="Identifier">path</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="metainfo.html#TorrentMetainfo"><span class="Identifier">TorrentMetainfo</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse a .torrent file from disk (blocking I/O).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="payloadPathKey-procs-all">
+  <div id="payloadPathKey,string,bool">
+  <dt><pre><span class="Keyword">proc</span> <a href="#payloadPathKey%2Cstring%2Cbool"><span class="Identifier">payloadPathKey</span></a><span class="Other">(</span><span class="Identifier">path</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ignoreCase</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A disk comparison key only. On macOS, canonically equivalent Unicode spellings can refer to the same entry even with case-sensitive lookup.
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceCheck-procs-all">
+  <div id="pieceCheck,TorrentInfo,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceCheck%2CTorrentInfo%2Cint"><span class="Identifier">pieceCheck</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="merkle.html#PieceCheck"><span class="Identifier">PieceCheck</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Copy only the expected digests and sizes to the verification worker.
+
   </dd>
 </div>
 
@@ -281,9 +507,9 @@
   <div id="pieceCount,TorrentInfo">
   <dt><pre><span class="Keyword">proc</span> <a href="#pieceCount%2CTorrentInfo"><span class="Identifier">pieceCount</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Number of pieces in the torrent.
-    
+
   </dd>
 </div>
 
@@ -293,26 +519,81 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#pieceHash%2CTorrentInfo%2Cint"><span class="Identifier">pieceHash</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get the expected SHA1 hash for a piece.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceNode-procs-all">
+  <div id="pieceNode,TorrentInfo,int,int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceNode%2CTorrentInfo%2Cint%2Cint%2Cint"><span class="Identifier">pieceNode</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">fileIndex</span><span class="Other">,</span> <span class="Identifier">height</span><span class="Other">,</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read an authenticated hash at or above the BEP 52 piece layer.
+
   </dd>
 </div>
 
 </div>
 <div id="pieceSize-procs-all">
   <div id="pieceSize,TorrentInfo,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#pieceSize%2CTorrentInfo%2Cint"><span class="Identifier">pieceSize</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceSize%2CTorrentInfo%2Cint"><span class="Identifier">pieceSize</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Actual file bytes to request and store, excluding any alignment suffix.
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceSpanSize-procs-all">
+  <div id="pieceSpanSize,TorrentInfo,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceSpanSize%2CTorrentInfo%2Cint"><span class="Identifier">pieceSpanSize</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Uploads to v1 peers may include the synthetic zero suffix.
+
+  </dd>
+</div>
+
+</div>
+<div id="usesV1Fallback-procs-all">
+  <div id="usesV1Fallback,TorrentInfo">
+  <dt><pre><span class="Keyword">proc</span> <a href="#usesV1Fallback%2CTorrentInfo"><span class="Identifier">usesV1Fallback</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Size of a specific piece.
-    
+
+    A BTIH-only magnet may resolve to a hybrid on a legacy connection. No v2 swarm activity is allowed without authenticating the layers.
+
+  </dd>
+</div>
+
+</div>
+<div id="validatePayloadPaths-procs-all">
+  <div id="validatePayloadPaths,openArray[FileEntry]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#validatePayloadPaths%2CopenArray%5BFileEntry%5D"><span class="Identifier">validatePayloadPaths</span></a><span class="Other">(</span><span class="Identifier">files</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><a href="metainfo.html#FileEntry"><span class="Identifier">FileEntry</span></a><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">ignoreCase</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span>
+                          <span class="Identifier">forStorage</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Check all declared files before creating any of them. A path component under a given parent is either one file (-1) or one directory (&gt;0). Enable ignoreCase only when the target volume folds case. Parsing preserves valid names that are distinct on a case-sensitive volume.
+
   </dd>
 </div>
 
 </div>
 
+  </dl>
+</div>
+<div class="section" id="19">
+  <h1><a class="toc-backref" href="#19">Exports</a></h1>
+  <dl class="item">
+    <a href="merkle.html#MaxHashRange"><span class="Identifier">MaxHashRange</span></a>, <a href="merkle.html#readHash,string,int"><span class="Identifier">readHash</span></a>, <a href="merkle.html#MerkleBlockSize"><span class="Identifier">MerkleBlockSize</span></a>, <a href="merkle.html#layerRoot,string,int"><span class="Identifier">layerRoot</span></a>, <a href="merkle.html#truncated,Hash256"><span class="Identifier">truncated</span></a>, <a href="merkle.html#zeroNode,int"><span class="Identifier">zeroNode</span></a>, <a href="merkle.html#pieceRoot,openArray[char],int"><span class="Identifier">pieceRoot</span></a>, <a href="merkle.html#hashBytes,Hash256"><span class="Identifier">hashBytes</span></a>, <a href="merkle.html#pieceLevel,int"><span class="Identifier">pieceLevel</span></a>, <a href="merkle.html#PieceCheck"><span class="Identifier">PieceCheck</span></a>, <a href="merkle.html#HashRequest"><span class="Identifier">HashRequest</span></a>, <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a>, <a href="merkle.html#sha256,openArray[char]"><span class="Identifier">sha256</span></a>, <a href="merkle.html#checkPiece,PieceCheck,openArray[char]"><span class="Identifier">checkPiece</span></a>, <a href="merkle.html#treeHeight,int"><span class="Identifier">treeHeight</span></a>, <a href="merkle.html#merkleParent,Hash256,Hash256"><span class="Identifier">merkleParent</span></a>
   </dl>
 </div>
 
@@ -322,10 +603,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:18 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

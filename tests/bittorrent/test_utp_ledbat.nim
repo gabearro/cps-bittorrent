@@ -1,8 +1,17 @@
 ## Tests for uTP LEDBAT congestion control: timestampDiff, base delay tracking,
 ## queuing delay computation, slow start, and loss event deduplication.
 
-import std/[deques, times]
+import std/[deques, strutils, times]
 import cps/bittorrent/utp
+
+proc ackData(sock: UtpSocket, sample: uint32) =
+  # Drive the actual ACK path, only substituting the peer's measurement.
+  let packet = decodeHeader(sock.makeDataPacket(repeat('x', 1000)))
+  let ack = UtpPacketHeader(packetType: StState, version: UtpVersion,
+    connectionId: sock.connectionId, ackNr: packet.seqNr,
+    timestamp: 12345, timestampDiff: sample, windowSize: DefaultWindowSize)
+  discard sock.processIncoming(encodeHeader(ack))
+  doAssert sock.outBuffer.len == 0 and sock.curWindow == 0
 
 # === timestampDiff population ===
 
@@ -58,6 +67,24 @@ block test_timestampdiff_in_data_and_ack:
   assert ackHdr.timestampDiff < 1_000_000'u32,
     "ACK timestampDiff small: " & $ackHdr.timestampDiff
   echo "PASS: timestampDiff in data and ack"
+
+block frozen_echo:
+  let sock = newUtpSocket(301)
+  sock.state = usConnected
+  # A packet arrived at local time 1s, 100us behind the peer clock.
+  # Sending much later must echo the original difference, modulo 2^32.
+  sock.observeTimestamp(1_000_100, receivedAt = 1.0)
+  let frozen = 0'u32 - 100'u32
+  doAssert sock.computeTimestampDiff() == frozen
+  doAssert decodeHeader(sock.makeStatePacket()).timestampDiff == frozen
+  doAssert decodeHeader(sock.makeDataPacket("later")).timestampDiff == frozen
+  let incoming = UtpPacketHeader(packetType: StState, version: UtpVersion,
+    connectionId: sock.connectionId, timestamp: 0xf0000000'u32)
+  discard sock.processIncoming(encodeHeader(incoming))
+  let atReceipt = uint32((sock.lastRecvTime * 1_000_000).int64 and 0xffffffff'i64)
+  doAssert sock.computeTimestampDiff() == atReceipt - incoming.timestamp
+  doAssert decodeHeader(sock.makeStatePacket()).timestampDiff == atReceipt - incoming.timestamp
+  echo "PASS: delayed ACK and DATA echo the receive-time difference"
 
 # === Base delay tracking ===
 
@@ -116,13 +143,76 @@ block test_base_delay_old_slots_replaced:
   assert sock.baseDelayValid == BaseDelaySlots
   echo "PASS: base delay old slots replaced"
 
-block test_base_delay_discards_anomalous:
-  ## Delay samples > MaxDelayMicros are discarded.
+block rolling_delay_wrap_and_expiration:
   let sock = newUtpSocket(800)
-  sock.updateBaseDelay(50_000'u32)
-  sock.updateBaseDelay(MaxDelayMicros + 1)  # Too large
-  assert sock.getBaseDelay() == 50_000'u32, "anomalous sample ignored"
-  echo "PASS: base delay discards anomalous samples"
+  let earlier = 0'u32 - 10_000'u32
+  sock.updateBaseDelay(1_000)
+  sock.baseDelayTime -= BaseDelayInterval
+  sock.updateBaseDelay(earlier)
+  doAssert sock.getBaseDelay() == earlier
+  sock.baseDelayTime -= 8 * BaseDelayInterval
+  sock.updateBaseDelay(15_000)
+  doAssert sock.getBaseDelay() == earlier
+  sock.baseDelayTime -= 5 * BaseDelayInterval
+  sock.updateBaseDelay(20_000)
+  doAssert sock.getBaseDelay() == 15_000
+  sock.baseDelayTime -= BaseDelaySlots.float * BaseDelayInterval
+  sock.updateBaseDelay(0xc0000000'u32)
+  doAssert sock.baseDelayValid == 1 and sock.getBaseDelay() == 0xc0000000'u32
+  sock.baseDelayTime = epochTime() + 60
+  sock.updateBaseDelay(55_000)
+  doAssert sock.getBaseDelay() == 55_000
+  echo "PASS: wrapped rolling minima, skipped slots, long idle and local clock rollback"
+
+block relative_delay_across_clock_origins:
+  for base in [120_000_000'u32, 0x7ffffff0'u32, 0x80000000'u32,
+               0xc1234567'u32, 0xffffe000'u32, high(uint32)]:
+    let sock = newUtpSocket(801)
+    sock.state = usConnected
+    let initial = sock.maxWindow
+    sock.ackData(base)
+    sock.ackData(base + 20_000)
+    doAssert sock.slowStart and sock.maxWindow == initial + 2000
+    let grown = sock.maxWindow
+    sock.ackData(base + 160_000)
+    doAssert sock.getBaseDelay() == base
+    doAssert not sock.slowStart and sock.maxWindow < grown
+    let reduced = sock.maxWindow
+    sock.ackData(base + 100)
+    doAssert sock.maxWindow > reduced
+  echo "PASS: real ACK growth and congestion response across clock offsets and wrap"
+
+block distinguish_initial_zero_from_wrap:
+  let sock = newUtpSocket(802)
+  sock.state = usConnected
+  let initial = sock.maxWindow
+  sock.ackData(0)
+  doAssert sock.baseDelayValid == 0 and sock.maxWindow == initial
+  sock.ackData(0'u32 - 30_000'u32)
+  sock.ackData(0)
+  doAssert sock.maxWindow == initial + 2000
+  sock.ackData(80_000)
+  doAssert not sock.slowStart
+  echo "PASS: zero is initially unspecified and then a valid wrapped measurement"
+
+block relative_outliers_and_clock_steps:
+  let sock = newUtpSocket(803)
+  sock.state = usConnected
+  let base = 125_000_000'u32
+  sock.ackData(base)
+  let initial = sock.maxWindow
+  for delta in [MaxDelayMicros + 1, 0x80000000'u32, 0'u32 - MaxDelayMicros - 1]:
+    sock.ackData(base + delta)
+    doAssert sock.getBaseDelay() == base and sock.maxWindow == initial
+  sock.ackData(base + 100)
+  doAssert sock.maxWindow == initial + 1000 and sock.slowStart
+  for jump in [1_500_000_000'u32, 50_000'u32]:
+    let before = sock.maxWindow
+    sock.ackData(jump)
+    doAssert sock.maxWindow == before
+    sock.ackData(jump + 200)
+    doAssert sock.maxWindow == before + 1000 and sock.getBaseDelay() == jump
+  echo "PASS: skip isolated relative outliers and recover from persistent clock steps"
 
 # === LEDBAT formula ===
 
@@ -338,7 +428,7 @@ block test_loss_dedup_single_halving:
     sock.outBuffer[i].sentAt = epochTime() - 2.0
 
   let retrans = sock.checkTimeouts()
-  assert retrans.len == 4, "all 4 packets retransmitted"
+  assert retrans.len == 1, "only the oldest packet probes an expired flight"
   assert sock.maxWindow == 10_000,
     "window halved once (not 4 times): " & $sock.maxWindow
   echo "PASS: loss dedup single halving"

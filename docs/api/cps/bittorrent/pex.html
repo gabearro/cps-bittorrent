@@ -136,9 +136,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 11: Peer Exchange (PEX).</p>
 <p>Allows peers to exchange peer lists without contacting the tracker. Uses the extension protocol (BEP 10) with extension name &quot;ut_pex&quot;.</p>
 Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compare two values for equality.Return the human-readable representation of this value.</p>
@@ -154,9 +154,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
     <div id="PexFlags">
   <dt><pre><a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a> <span class="Other">=</span> <span class="Keyword">distinct</span> <span class="Identifier">uint8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="PexMessage">
@@ -168,9 +168,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <span class="Identifier">added6Flags</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint8</span><span class="Other">]</span>
   <span class="Identifier">dropped6</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -182,73 +182,73 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
     <div id="MaxPexPeers">
   <dt><pre><a href="pex.html#MaxPexPeers"><span class="Identifier">MaxPexPeers</span></a> <span class="Other">=</span> <span class="DecNumber">50</span></pre></dt>
   <dd>
-    
+
     Max peers to send in a single PEX message
-    
+
   </dd>
 </div>
 <div id="pexEncryption">
   <dt><pre><a href="pex.html#pexEncryption"><span class="Identifier">pexEncryption</span></a> <span class="Other">=</span> <span class="DecNumber">1'u</span></pre></dt>
   <dd>
-    
+
     Peer supports encryption
-    
+
   </dd>
 </div>
 <div id="pexHolepunch">
   <dt><pre><a href="pex.html#pexHolepunch"><span class="Identifier">pexHolepunch</span></a> <span class="Other">=</span> <span class="DecNumber">8'u</span></pre></dt>
   <dd>
-    
+
     Peer supports holepunch
-    
+
   </dd>
 </div>
 <div id="PexIntervalMs">
   <dt><pre><a href="pex.html#PexIntervalMs"><span class="Identifier">PexIntervalMs</span></a> <span class="Other">=</span> <span class="DecNumber">60000</span></pre></dt>
   <dd>
-    
+
     Send PEX messages every 60s
-    
+
   </dd>
 </div>
 <div id="pexNone">
   <dt><pre><a href="pex.html#pexNone"><span class="Identifier">pexNone</span></a> <span class="Other">=</span> <span class="DecNumber">0'u</span></pre></dt>
   <dd>
-    
+
     No flags set
-    
+
   </dd>
 </div>
 <div id="pexOutgoing">
   <dt><pre><a href="pex.html#pexOutgoing"><span class="Identifier">pexOutgoing</span></a> <span class="Other">=</span> <span class="DecNumber">16'u</span></pre></dt>
   <dd>
-    
+
     Outgoing connection
-    
+
   </dd>
 </div>
 <div id="pexSeedOnly">
   <dt><pre><a href="pex.html#pexSeedOnly"><span class="Identifier">pexSeedOnly</span></a> <span class="Other">=</span> <span class="DecNumber">2'u</span></pre></dt>
   <dd>
-    
+
     Peer is a seed/upload-only
-    
+
   </dd>
 </div>
 <div id="pexUtp">
   <dt><pre><a href="pex.html#pexUtp"><span class="Identifier">pexUtp</span></a> <span class="Other">=</span> <span class="DecNumber">4'u</span></pre></dt>
   <dd>
-    
+
     Peer supports uTP
-    
+
   </dd>
 </div>
 <div id="UtPexName">
   <dt><pre><a href="pex.html#UtPexName"><span class="Identifier">UtPexName</span></a> <span class="Other">=</span> <span class="StringLit">&quot;ut_pex&quot;</span></pre></dt>
   <dd>
-    
+
     Extension name for BEP 11
-    
+
   </dd>
 </div>
 
@@ -261,9 +261,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <div id="$,PexFlags">
   <dt><pre><span class="Keyword">proc</span> <a href="#%24%2CPexFlags"><span class="Identifier">`$`</span></a><span class="Other">(</span><span class="Identifier">f</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -272,9 +272,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <div id="==,PexFlags,PexFlags">
   <dt><pre><span class="Keyword">proc</span> <a href="#%3D%3D%2CPexFlags%2CPexFlags"><span class="Identifier">`==`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">borrow</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -283,9 +283,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <div id="and,PexFlags,PexFlags">
   <dt><pre><span class="Keyword">proc</span> <a href="#and%2CPexFlags%2CPexFlags"><span class="Identifier">`and`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a><span class="Other">)</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a> {.<span class="Identifier">borrow</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -296,9 +296,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a PEX message payload.
-    
+
   </dd>
 </div>
 
@@ -313,9 +313,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
                       <span class="Identifier">dropped6</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span> <span class="Other">=</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a PEX message payload (bencoded dict).
-    
+
   </dd>
 </div>
 
@@ -324,9 +324,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <div id="not,PexFlags">
   <dt><pre><span class="Keyword">proc</span> <a href="#not%2CPexFlags"><span class="Identifier">`not`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a><span class="Other">)</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a> {.<span class="Identifier">borrow</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -335,9 +335,9 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
   <div id="or,PexFlags,PexFlags">
   <dt><pre><span class="Keyword">proc</span> <a href="#or%2CPexFlags%2CPexFlags"><span class="Identifier">`or`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a><span class="Other">)</span><span class="Other">:</span> <a href="pex.html#PexFlags"><span class="Identifier">PexFlags</span></a> {.<span class="Identifier">borrow</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -352,10 +352,10 @@ Combine two flag sets.Intersect two flag sets.Invert the current flag set.Compar
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:23 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

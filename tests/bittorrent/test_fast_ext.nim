@@ -1,6 +1,6 @@
 ## Tests for BEP 6: Fast Extension and BEP 11: PEX and BEP 14: LSD.
 
-import std/[strutils, os, times]
+import std/[strutils, os, tempfiles]
 import cps/runtime
 import cps/transform
 import cps/eventloop
@@ -8,6 +8,7 @@ import cps/io/streams
 import cps/io/tcp
 import cps/io/buffered
 import cps/io/timeouts
+import cps/io/nat
 import cps/bittorrent/peer_protocol
 import cps/bittorrent/fast_extension
 import cps/bittorrent/utils
@@ -59,7 +60,7 @@ proc encodeHandshakeFastMode(infoHash: array[20, byte], peerId: array[20, byte],
 proc observeInitialAvailability(fastSupported: bool): CpsFuture[MessageId] {.cps.} =
   ## Connect to a local seeding client and capture the first availability message.
   let fixture = makeSeedFixture()
-  let tempDir = "/tmp/cps_bt_fast_compat_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-fast-", "")
   var client: TorrentClient = nil
   var clientFut: CpsVoidFuture = nil
   var leecher: TcpStream = nil
@@ -67,7 +68,6 @@ proc observeInitialAvailability(fastSupported: bool): CpsFuture[MessageId] {.cps
   var foundAvailability = false
 
   try:
-    createDir(tempDir)
     let torrentDir = tempDir / fixture.meta.info.name
     createDir(torrentDir)
     writeFile(torrentDir / fixture.meta.info.files[0].path, fixture.data)
@@ -83,6 +83,7 @@ proc observeInitialAvailability(fastSupported: bool): CpsFuture[MessageId] {.cps
     cfg.enableWebSeed = false
     cfg.enableTrackerScrape = false
     cfg.enableHolepunch = false
+    cfg.sharedNatMgr = newNatManager()  # Never probe a real gateway.
 
     client = newTorrentClient(fixture.meta, cfg)
     clientFut = start(client)
@@ -120,6 +121,8 @@ proc observeInitialAvailability(fastSupported: bool): CpsFuture[MessageId] {.cps
       let payload = await withTimeout(reader.readExact(msgLen), 10000)
       let msg = decodeMessage(payload)
       case msg.id
+      of msgAllowedFast:
+        doAssert false, "allowed_fast arrived before initial availability"
       of msgHaveAll, msgHaveNone, msgBitfield:
         observed = msg.id
         foundAvailability = true
@@ -134,9 +137,8 @@ proc observeInitialAvailability(fastSupported: bool): CpsFuture[MessageId] {.cps
       leecher.close()
     if client != nil:
       client.stop()
-      await cpsSleep(200)
-    if clientFut != nil and not clientFut.finished:
-      clientFut.cancel()
+    if clientFut != nil:
+      await withTimeout(clientFut, 3000)
     if dirExists(tempDir):
       removeDir(tempDir)
   return observed

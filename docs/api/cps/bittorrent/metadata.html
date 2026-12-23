@@ -58,12 +58,22 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#MetadataExchange" title="MetadataExchange = ref object
+      <li><a class="reference" href="#MagnetLink" title="MagnetLink = object
+  infoHash*: array[20, byte] ## Routing key for the initial swarm
+  infoHashV2*: Hash256
+  hasV1*: bool
+  displayName*: string
+  trackers*: seq[string]
+  selectedFiles*: seq[int]">MagnetLink</a></li>
+<li><a class="reference" href="#MetadataExchange" title="MetadataExchange = ref object
   infoHash*: array[20, byte]
+  infoHashV2*: Hash256
+  hasV1*: bool
   totalSize*: int            ## Total metadata size in bytes
   numPieces*: int            ## Number of metadata pieces
   pieces*: seq[string]       ## Downloaded metadata pieces
   received*: seq[bool]       ## Which pieces we have
+  receivedCount*: int        ## Count distinct pieces without rescanning the bitmap
   complete*: bool            ## All pieces received and verified">MetadataExchange</a></li>
 <li><a class="reference" href="#MetadataMsgType" title="MetadataMsgType = enum
   mtRequest = 0, mtData = 1, mtReject = 2">MetadataMsgType</a></li>
@@ -75,7 +85,8 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#10" id="60">Consts</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#MetadataBlockSize" title="MetadataBlockSize = 16384">MetadataBlockSize</a></li>
+      <li><a class="reference" href="#MaxMetadataSize" title="MaxMetadataSize = 67108864">MaxMetadataSize</a></li>
+<li><a class="reference" href="#MetadataBlockSize" title="MetadataBlockSize = 16384">MetadataBlockSize</a></li>
 <li><a class="reference" href="#UtMetadataName" title="UtMetadataName = &quot;ut_metadata&quot;">UtMetadataName</a></li>
 
     </ul>
@@ -120,7 +131,13 @@
 
 </ul>
 <ul class="simple nested-toc-section">newMetadataExchange
-  <li><a class="reference" href="#newMetadataExchange%2Carray%5B%2Cbyte%5D" title="newMetadataExchange(infoHash: array[20, byte]): MetadataExchange">newMetadataExchange(infoHash: array[20, byte]): MetadataExchange</a></li>
+  <li><a class="reference" href="#newMetadataExchange%2Carray%5B%2Cbyte%5D" title="newMetadataExchange(infoHash: array[20, byte]; infoHashV2 = default(Hash256);
+                    hasV1 = true): MetadataExchange">newMetadataExchange(infoHash: array[20, byte]; infoHashV2 = default(Hash256);
+                    hasV1 = true): MetadataExchange</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">parseMagnet
+  <li><a class="reference" href="#parseMagnet%2Cstring" title="parseMagnet(uri: string): MagnetLink">parseMagnet(uri: string): MagnetLink</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">parseMagnetLink
@@ -144,42 +161,59 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 9: Extension for Peers to Send Metadata Files.</p>
 <p>Allows peers to exchange torrent metadata (info dict) over the wire. Essential for magnet link support - download metadata from peers instead of requiring a .torrent file.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="sha1.html">sha1</a>, <a class="reference external" href="utils.html">utils</a>
+    <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="sha1.html">sha1</a>, <a class="reference external" href="merkle.html">merkle</a>, <a class="reference external" href="utils.html">utils</a>
   </dl>
 </div>
 <div class="section" id="7">
   <h1><a class="toc-backref" href="#7">Types</a></h1>
   <dl class="item">
-    <div id="MetadataExchange">
+    <div id="MagnetLink">
+  <dt><pre><a href="metadata.html#MagnetLink"><span class="Identifier">MagnetLink</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">infoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> <span class="Comment">## Routing key for the initial swarm</span>
+  <span class="Identifier">infoHashV2</span><span class="Operator">*</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a>
+  <span class="Identifier">hasV1</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">displayName</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">trackers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>
+  <span class="Identifier">selectedFiles</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span></pre></dt>
+  <dd>
+
+    Full BEP 9 identity. Hybrid links bind both exact topics.
+
+  </dd>
+</div>
+<div id="MetadataExchange">
   <dt><pre><a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
   <span class="Identifier">infoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span>
+  <span class="Identifier">infoHashV2</span><span class="Operator">*</span><span class="Other">:</span> <a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a>
+  <span class="Identifier">hasV1</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">totalSize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>            <span class="Comment">## Total metadata size in bytes</span>
   <span class="Identifier">numPieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>            <span class="Comment">## Number of metadata pieces</span>
   <span class="Identifier">pieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>       <span class="Comment">## Downloaded metadata pieces</span>
   <span class="Identifier">received</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>       <span class="Comment">## Which pieces we have</span>
+  <span class="Identifier">receivedCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>        <span class="Comment">## Count distinct pieces without rescanning the bitmap</span>
   <span class="Identifier">complete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>            <span class="Comment">## All pieces received and verified</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="MetadataMsgType">
   <dt><pre><a href="metadata.html#MetadataMsgType"><span class="Identifier">MetadataMsgType</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">mtRequest</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">,</span> <span class="Identifier">mtData</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">,</span> <span class="Identifier">mtReject</span> <span class="Other">=</span> <span class="DecNumber">2</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -188,20 +222,28 @@
 <div class="section" id="10">
   <h1><a class="toc-backref" href="#10">Consts</a></h1>
   <dl class="item">
-    <div id="MetadataBlockSize">
+    <div id="MaxMetadataSize">
+  <dt><pre><a href="metadata.html#MaxMetadataSize"><span class="Identifier">MaxMetadataSize</span></a> <span class="Other">=</span> <span class="DecNumber">67108864</span></pre></dt>
+  <dd>
+
+    Bound magnet assembly to 4096 pieces
+
+  </dd>
+</div>
+<div id="MetadataBlockSize">
   <dt><pre><a href="metadata.html#MetadataBlockSize"><span class="Identifier">MetadataBlockSize</span></a> <span class="Other">=</span> <span class="DecNumber">16384</span></pre></dt>
   <dd>
-    
+
     16 KiB per metadata piece
-    
+
   </dd>
 </div>
 <div id="UtMetadataName">
   <dt><pre><a href="metadata.html#UtMetadataName"><span class="Identifier">UtMetadataName</span></a> <span class="Other">=</span> <span class="StringLit">&quot;ut_metadata&quot;</span></pre></dt>
   <dd>
-    
+
     Extension name for BEP 9
-    
+
   </dd>
 </div>
 
@@ -212,12 +254,12 @@
   <dl class="item">
     <div id="assembleAndVerify-procs-all">
   <div id="assembleAndVerify,MetadataExchange">
-  <dt><pre><span class="Keyword">proc</span> <a href="#assembleAndVerify%2CMetadataExchange"><span class="Identifier">assembleAndVerify</span></a><span class="Other">(</span><span class="Identifier">me</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#assembleAndVerify%2CMetadataExchange"><span class="Identifier">assembleAndVerify</span></a><span class="Other">(</span><span class="Identifier">me</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Assemble metadata from pieces and verify against info hash. Returns the raw info dict on success, empty string on failure.
-    
+
   </dd>
 </div>
 
@@ -229,9 +271,9 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a metadata exchange message. For mtData, the raw metadata piece follows the bencoded dict.
-    
+
   </dd>
 </div>
 
@@ -241,9 +283,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeMetadataData%2Cint%2Cint%2Cstring"><span class="Identifier">encodeMetadataData</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">totalSize</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a metadata data message (dict + raw data appended).
-    
+
   </dd>
 </div>
 
@@ -253,9 +295,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeMetadataReject%2Cint"><span class="Identifier">encodeMetadataReject</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a metadata reject message.
-    
+
   </dd>
 </div>
 
@@ -265,9 +307,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeMetadataRequest%2Cint"><span class="Identifier">encodeMetadataRequest</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a metadata request message.
-    
+
   </dd>
 </div>
 
@@ -277,9 +319,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#getMetadataPiece%2Cstring%2Cint"><span class="Identifier">getMetadataPiece</span></a><span class="Other">(</span><span class="Identifier">infoDict</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Extract a metadata piece from the complete info dict (for serving to peers).
-    
+
   </dd>
 </div>
 
@@ -289,9 +331,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#getNeededPieces%2CMetadataExchange"><span class="Identifier">getNeededPieces</span></a><span class="Other">(</span><span class="Identifier">me</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get list of pieces we still need.
-    
+
   </dd>
 </div>
 
@@ -301,21 +343,34 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#initFromSize%2CMetadataExchange%2Cint"><span class="Identifier">initFromSize</span></a><span class="Other">(</span><span class="Identifier">me</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a><span class="Other">;</span> <span class="Identifier">size</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Initialize piece tracking once we know the metadata size.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="newMetadataExchange-procs-all">
   <div id="newMetadataExchange,array[,byte]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newMetadataExchange%2Carray%5B%2Cbyte%5D"><span class="Identifier">newMetadataExchange</span></a><span class="Other">(</span><span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a> {.
+  <dt><pre><span class="Keyword">proc</span> <a href="#newMetadataExchange%2Carray%5B%2Cbyte%5D"><span class="Identifier">newMetadataExchange</span></a><span class="Other">(</span><span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                         <span class="Identifier">infoHashV2</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><a href="merkle.html#Hash256"><span class="Identifier">Hash256</span></a><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">hasV1</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Create a new metadata exchange.
-    
+
+    Retain every supplied identity throughout metadata retries.
+
+  </dd>
+</div>
+
+</div>
+<div id="parseMagnet-procs-all">
+  <div id="parseMagnet,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#parseMagnet%2Cstring"><span class="Identifier">parseMagnet</span></a><span class="Other">(</span><span class="Identifier">uri</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="metadata.html#MagnetLink"><span class="Identifier">MagnetLink</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Parse BEP 9 v1, v2 or hybrid exact topics, preserving the full v2 digest. BEP 53: <tt class="docutils literal"><span class="pre"><span class="Identifier">so</span></span></tt> parameter specifies file indices to download (comma-separated, supports ranges like &quot;0-4,6,8&quot;). Tracker URLs and file indices keep their first occurrence. Invalid BTIH values, invalid selections, and more than one million expanded indices (including duplicates) raise ValueError.
+
   </dd>
 </div>
 
@@ -326,9 +381,9 @@
     <span class="Identifier">displayName</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">trackers</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">selectedFiles</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Parse a magnet link URI. Format: magnet:?xt=urn:btih:&lt;hash&gt;&amp;dn=&lt;name&gt;&amp;tr=&lt;tracker&gt;&amp;so=&lt;file-indices&gt; BEP 53: <tt class="docutils literal"><span class="pre"><span class="Identifier">so</span></span></tt> parameter specifies file indices to download (comma-separated, supports ranges like &quot;0-4,6,8&quot;).
-    
+
+    Legacy v1 tuple. Use parseMagnet for full v2 and hybrid identities.
+
   </dd>
 </div>
 
@@ -338,9 +393,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#receivePiece%2CMetadataExchange%2Cint%2Cstring"><span class="Identifier">receivePiece</span></a><span class="Other">(</span><span class="Identifier">me</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Store a received metadata piece. Returns true if all pieces received.
-    
+
   </dd>
 </div>
 
@@ -355,10 +410,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:17 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

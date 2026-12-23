@@ -62,17 +62,19 @@
   infoHash*: array[20, byte]
   peerId*: array[20, byte]
   port*: uint16
+  resolvePort*: proc (ip: string): uint16 {.closure, gcsafe.} ## Optional TCP listen port as seen by the connected tracker.
   uploaded*: int64
   downloaded*: int64
   left*: int64
   event*: TrackerEvent
   compact*: bool
   numWant*: int
-  ipv6*: string              ## BEP 7: client's IPv6 address (triggers peers6 response)">AnnounceParams</a></li>
+  ipv6*: string              ## BEP 7: client's IPv6 address (triggers peers6 response)
+  trackerId*: string         ## Opaque session ID from this URL and swarm">AnnounceParams</a></li>
 <li><a class="reference" href="#ScrapeInfo" title="ScrapeInfo = object
-  complete*: int             ## Number of seeders
-  incomplete*: int           ## Number of leechers
-  downloaded*: int           ## Number of completed downloads">ScrapeInfo</a></li>
+  complete*: int             ## Seeders, -1 if omitted
+  incomplete*: int           ## Leechers, -1 if omitted
+  downloaded*: int           ## Completed downloads, -1 if omitted">ScrapeInfo</a></li>
 <li><a class="reference" href="#TrackerError" title="TrackerError = object of CatchableError">TrackerError</a></li>
 <li><a class="reference" href="#TrackerEvent" title="TrackerEvent = enum
   teNone = &quot;&quot;, teStarted = &quot;started&quot;, teStopped = &quot;stopped&quot;,
@@ -86,8 +88,8 @@
   interval*: int             ## Re-announce interval in seconds
   minInterval*: int          ## Minimum re-announce interval
   trackerId*: string         ## Tracker session ID
-  complete*: int             ## Seeders
-  incomplete*: int           ## Leechers
+  complete*: int             ## Seeders, -1 if omitted
+  incomplete*: int           ## Leechers, -1 if omitted
   peers*: seq[TrackerPeer]
   warningMessage*: string
   failureReason*: string">TrackerResponse</a></li>
@@ -101,6 +103,10 @@
     <ul class="simple simple-toc-section">
       <ul class="simple nested-toc-section">announce
   <li><a class="reference" href="#announce%2Cstring%2CAnnounceParams" title="announce(announceUrl: string; params: AnnounceParams): CpsFuture[TrackerResponse]">announce(announceUrl: string; params: AnnounceParams): CpsFuture[TrackerResponse]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">announceDelaySeconds
+  <li><a class="reference" href="#announceDelaySeconds%2CTrackerResponse%2Cint" title="announceDelaySeconds(response: TrackerResponse; fallback: int): int">announceDelaySeconds(response: TrackerResponse; fallback: int): int</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">announceToAll
@@ -130,25 +136,27 @@
 
 </ul>
 <ul class="simple nested-toc-section">httpAnnounce
-  <li><a class="reference" href="#httpAnnounce%2Cstring%2CAnnounceParams" title="httpAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]">httpAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]</a></li>
+  <li><a class="reference" href="#httpAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture" title="httpAnnounce(announceUrl: string; params: AnnounceParams;
+             cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]">httpAnnounce(announceUrl: string; params: AnnounceParams;
+             cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">httpsAnnounce
-  <li><a class="reference" href="#httpsAnnounce%2Cstring%2CAnnounceParams" title="httpsAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]">httpsAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]</a></li>
+  <li><a class="reference" href="#httpsAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture" title="httpsAnnounce(announceUrl: string; params: AnnounceParams;
+              cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]">httpsAnnounce(announceUrl: string; params: AnnounceParams;
+              cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">httpScrape
-  <li><a class="reference" href="#httpScrape%2Cstring%2Carray%5B%2Cbyte%5D" title="httpScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[ScrapeInfo]">httpScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[ScrapeInfo]</a></li>
+  <li><a class="reference" href="#httpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture" title="httpScrape(announceUrl: string; infoHash: array[20, byte];
+           cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]">httpScrape(announceUrl: string; infoHash: array[20, byte];
+           cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">httpsScrape
-  <li><a class="reference" href="#httpsScrape%2Cstring%2Carray%5B%2Cbyte%5D" title="httpsScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[
-    ScrapeInfo]">httpsScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[
-    ScrapeInfo]</a></li>
+  <li><a class="reference" href="#httpsScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture" title="httpsScrape(announceUrl: string; infoHash: array[20, byte];
+            cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]">httpsScrape(announceUrl: string; infoHash: array[20, byte];
+            cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">parseCompactPeers
@@ -176,13 +184,15 @@
 
 </ul>
 <ul class="simple nested-toc-section">udpAnnounce
-  <li><a class="reference" href="#udpAnnounce%2Cstring%2CAnnounceParams" title="udpAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]">udpAnnounce(announceUrl: string; params: AnnounceParams): CpsFuture[
-    TrackerResponse]</a></li>
+  <li><a class="reference" href="#udpAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture" title="udpAnnounce(announceUrl: string; params: AnnounceParams;
+            cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]">udpAnnounce(announceUrl: string; params: AnnounceParams;
+            cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">udpScrape
-  <li><a class="reference" href="#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D" title="udpScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[ScrapeInfo]">udpScrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[ScrapeInfo]</a></li>
+  <li><a class="reference" href="#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture" title="udpScrape(announceUrl: string; infoHash: array[20, byte];
+          cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]">udpScrape(announceUrl: string; infoHash: array[20, byte];
+          cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]</a></li>
 
 </ul>
 
@@ -194,9 +204,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BitTorrent tracker client (BEP 3 HTTP/HTTPS, BEP 15 UDP).</p>
 <p>Announces to trackers and returns peer lists.</p>
 </p>
@@ -214,36 +224,38 @@
   <span class="Identifier">infoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span>
   <span class="Identifier">peerId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span>
   <span class="Identifier">port</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
+  <span class="Identifier">resolvePort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint16</span> {.<span class="Identifier">closure</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Comment">## Optional TCP listen port as seen by the connected tracker.</span>
   <span class="Identifier">uploaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">downloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">left</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">event</span><span class="Operator">*</span><span class="Other">:</span> <a href="tracker.html#TrackerEvent"><span class="Identifier">TrackerEvent</span></a>
   <span class="Identifier">compact</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">numWant</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">ipv6</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## BEP 7: client's IPv6 address (triggers peers6 response)</span></pre></dt>
+  <span class="Identifier">ipv6</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## BEP 7: client's IPv6 address (triggers peers6 response)</span>
+  <span class="Identifier">trackerId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>         <span class="Comment">## Opaque session ID from this URL and swarm</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="ScrapeInfo">
   <dt><pre><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">complete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Number of seeders</span>
-  <span class="Identifier">incomplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Number of leechers</span>
-  <span class="Identifier">downloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Number of completed downloads</span></pre></dt>
+  <span class="Identifier">complete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Seeders, -1 if omitted</span>
+  <span class="Identifier">incomplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Leechers, -1 if omitted</span>
+  <span class="Identifier">downloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Completed downloads, -1 if omitted</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TrackerError">
   <dt><pre><a href="tracker.html#TrackerError"><span class="Identifier">TrackerError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TrackerEvent">
@@ -251,9 +263,9 @@
   <span class="Identifier">teNone</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">,</span> <span class="Identifier">teStarted</span> <span class="Other">=</span> <span class="StringLit">&quot;started&quot;</span><span class="Other">,</span> <span class="Identifier">teStopped</span> <span class="Other">=</span> <span class="StringLit">&quot;stopped&quot;</span><span class="Other">,</span>
   <span class="Identifier">teCompleted</span> <span class="Other">=</span> <span class="StringLit">&quot;completed&quot;</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TrackerPeer">
@@ -262,17 +274,17 @@
   <span class="Identifier">port</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">peerId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TrackerRedirect">
   <dt><pre><a href="tracker.html#TrackerRedirect"><span class="Identifier">TrackerRedirect</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
+
     HTTP→HTTPS redirect; msg = new URL
-    
+
   </dd>
 </div>
 <div id="TrackerResponse">
@@ -280,15 +292,15 @@
   <span class="Identifier">interval</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Re-announce interval in seconds</span>
   <span class="Identifier">minInterval</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>          <span class="Comment">## Minimum re-announce interval</span>
   <span class="Identifier">trackerId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>         <span class="Comment">## Tracker session ID</span>
-  <span class="Identifier">complete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Seeders</span>
-  <span class="Identifier">incomplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Leechers</span>
+  <span class="Identifier">complete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Seeders, -1 if omitted</span>
+  <span class="Identifier">incomplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Leechers, -1 if omitted</span>
   <span class="Identifier">peers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="tracker.html#TrackerPeer"><span class="Identifier">TrackerPeer</span></a><span class="Other">]</span>
   <span class="Identifier">warningMessage</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">failureReason</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -300,12 +312,23 @@
     <div id="announce-procs-all">
   <div id="announce,string,AnnounceParams">
   <dt><pre><span class="Keyword">proc</span> <a href="#announce%2Cstring%2CAnnounceParams"><span class="Identifier">announce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Announce by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
+
+  </dd>
+</div>
+
+</div>
+<div id="announceDelaySeconds-procs-all">
+  <div id="announceDelaySeconds,TrackerResponse,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#announceDelaySeconds%2CTrackerResponse%2Cint"><span class="Identifier">announceDelaySeconds</span></a><span class="Other">(</span><span class="Identifier">response</span><span class="Other">:</span> <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">;</span> <span class="Identifier">fallback</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Honor both interval fields even on a refusal. A missing interval should never result in an immediate retry loop.
+
   </dd>
 </div>
 
@@ -316,9 +339,9 @@
     <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -329,9 +352,9 @@
     <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -341,9 +364,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#announceToScrapeUrl%2Cstring"><span class="Identifier">announceToScrapeUrl</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TrackerError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Derive scrape URL from announce URL by replacing last &quot;announce&quot; with &quot;scrape&quot;.
-    
+
   </dd>
 </div>
 
@@ -353,9 +376,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#buildAnnounceUrl%2Cstring%2CAnnounceParams"><span class="Identifier">buildAnnounceUrl</span></a><span class="Other">(</span><span class="Identifier">baseUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Build announce url from the supplied state.
-    
+
   </dd>
 </div>
 
@@ -366,59 +389,61 @@
                            <span class="Identifier">listenPort</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the default announce params.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="httpAnnounce-procs-all">
-  <div id="httpAnnounce,string,AnnounceParams">
-  <dt><pre><span class="Keyword">proc</span> <a href="#httpAnnounce%2Cstring%2CAnnounceParams"><span class="Identifier">httpAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="httpAnnounce,string,AnnounceParams,CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#httpAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture"><span class="Identifier">httpAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">;</span>
+                  <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.
+    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
 </div>
 <div id="httpsAnnounce-procs-all">
-  <div id="httpsAnnounce,string,AnnounceParams">
-  <dt><pre><span class="Keyword">proc</span> <a href="#httpsAnnounce%2Cstring%2CAnnounceParams"><span class="Identifier">httpsAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="httpsAnnounce,string,AnnounceParams,CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#httpsAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture"><span class="Identifier">httpsAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">;</span>
+                   <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.
+    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
 </div>
 <div id="httpScrape-procs-all">
-  <div id="httpScrape,string,array[,byte]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#httpScrape%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">httpScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="httpScrape,string,array[,byte],CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#httpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture"><span class="Identifier">httpScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.
+    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
 </div>
 <div id="httpsScrape-procs-all">
-  <div id="httpsScrape,string,array[,byte]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#httpsScrape%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">httpsScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="httpsScrape,string,array[,byte],CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#httpsScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture"><span class="Identifier">httpsScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                 <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.
+    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -428,9 +453,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parseCompactPeers%2Cstring"><span class="Identifier">parseCompactPeers</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="tracker.html#TrackerPeer"><span class="Identifier">TrackerPeer</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TrackerError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse compact peer format (6 bytes per peer: 4 IP + 2 port).
-    
+
   </dd>
 </div>
 
@@ -440,9 +465,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parseCompactPeers6%2Cstring"><span class="Identifier">parseCompactPeers6</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="tracker.html#TrackerPeer"><span class="Identifier">TrackerPeer</span></a><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TrackerError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse compact IPv6 peer format (BEP 7: 18 bytes per peer: 16 IP + 2 port).
-    
+
   </dd>
 </div>
 
@@ -452,9 +477,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parseDictPeers%2CBencodeValue"><span class="Identifier">parseDictPeers</span></a><span class="Other">(</span><span class="Identifier">list</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="tracker.html#TrackerPeer"><span class="Identifier">TrackerPeer</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse dictionary peer format.
-    
+
   </dd>
 </div>
 
@@ -465,9 +490,9 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">TrackerError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse scrape response from its encoded representation.
-    
+
   </dd>
 </div>
 
@@ -478,9 +503,9 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">TrackerError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse tracker response from its encoded representation.
-    
+
   </dd>
 </div>
 
@@ -488,36 +513,37 @@
 <div id="scrape-procs-all">
   <div id="scrape,string,array[,byte]">
   <dt><pre><span class="Keyword">proc</span> <a href="#scrape%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">scrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Scrape by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
+
   </dd>
 </div>
 
 </div>
 <div id="udpAnnounce-procs-all">
-  <div id="udpAnnounce,string,AnnounceParams">
-  <dt><pre><span class="Keyword">proc</span> <a href="#udpAnnounce%2Cstring%2CAnnounceParams"><span class="Identifier">udpAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="udpAnnounce,string,AnnounceParams,CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#udpAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture"><span class="Identifier">udpAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">;</span>
+                 <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.
+    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
 </div>
 <div id="udpScrape-procs-all">
-  <div id="udpScrape,string,array[,byte]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D"><span class="Identifier">udpScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
-    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="udpScrape,string,array[,byte],CpsVoidFuture">
+  <dt><pre><span class="Keyword">proc</span> <a href="#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture"><span class="Identifier">udpScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+               <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -532,10 +558,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:27 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

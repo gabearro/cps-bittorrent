@@ -58,10 +58,19 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#StorageError" title="StorageError = object of CatchableError">StorageError</a></li>
+      <li><a class="reference" href="#FileCacheBudget" title="FileCacheBudget = ref object">FileCacheBudget</a></li>
+<li><a class="reference" href="#ResumeStats" title="ResumeStats = object
+  hits*, misses*: int
+  bytesSkipped*, bytesHashed*: int64
+  checkpointLoaded*, checkpointSaved*: bool
+  fallbackReason*: string    ## Filesystem limitation, empty on ordinary cache misses.">ResumeStats</a></li>
+<li><a class="reference" href="#SeedSourceKind" title="SeedSourceKind = enum
+  sskNone, sskFile, sskFolder">SeedSourceKind</a></li>
+<li><a class="reference" href="#StorageError" title="StorageError = object of CatchableError">StorageError</a></li>
 <li><a class="reference" href="#StorageManager" title="StorageManager = ref object
   baseDir*: string
-  info*: TorrentInfo">StorageManager</a></li>
+  info*: TorrentInfo
+  when defined(macosx):">StorageManager</a></li>
 
     </ul>
   </details>
@@ -70,16 +79,50 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">closeFiles
+      <ul class="simple nested-toc-section">allocatedForSelection
+  <li><a class="reference" href="#allocatedForSelection%2CStorageManager%2Cseq%5Bbool%5D%2Cstring%2Cuint64" title="allocatedForSelection(sm: StorageManager; selected: seq[bool];
+                      expectedVolumeId: string; deviceId: uint64 = 0): int64">allocatedForSelection(sm: StorageManager; selected: seq[bool];
+                      expectedVolumeId: string; deviceId: uint64 = 0): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">allocatedWantedBytes
+  <li><a class="reference" href="#allocatedWantedBytes%2CStorageManager" title="allocatedWantedBytes(sm: StorageManager): int64">allocatedWantedBytes(sm: StorageManager): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">closeFiles
   <li><a class="reference" href="#closeFiles%2CStorageManager" title="closeFiles(sm: StorageManager)">closeFiles(sm: StorageManager)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">closeWithResume
+  <li><a class="reference" href="#closeWithResume%2CStorageManager%2Cseq%5Bbyte%5D" title="closeWithResume(sm: StorageManager; verified: seq[byte])">closeWithResume(sm: StorageManager; verified: seq[byte])</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">inspectStoredPieces
+  <li><a class="reference" href="#inspectStoredPieces%2CStorageManager%2Cproc%29" title="inspectStoredPieces(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil): seq[
+    bool]">inspectStoredPieces(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil): seq[
+    bool]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">newFileCacheBudget
+  <li><a class="reference" href="#newFileCacheBudget%2Cint" title="newFileCacheBudget(limit: int): FileCacheBudget">newFileCacheBudget(limit: int): FileCacheBudget</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">newStorageManager
-  <li><a class="reference" href="#newStorageManager%2CTorrentInfo%2Cstring" title="newStorageManager(info: TorrentInfo; baseDir: string): StorageManager">newStorageManager(info: TorrentInfo; baseDir: string): StorageManager</a></li>
+  <li><a class="reference" href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget" title="newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager">newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">openAndVerify
+  <li><a class="reference" href="#openAndVerify%2CStorageManager%2Cstring%2Cseq%5Bbool%5D%2Cproc%29" title="openAndVerify(sm: StorageManager; resumeDir = &quot;&quot;; selected: seq[bool] = @[];
+              cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]">openAndVerify(sm: StorageManager; resumeDir = &quot;&quot;; selected: seq[bool] = @[];
+              cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">openFiles
-  <li><a class="reference" href="#openFiles%2CStorageManager" title="openFiles(sm: StorageManager)">openFiles(sm: StorageManager)</a></li>
+  <li><a class="reference" href="#openFiles%2CStorageManager%2Cproc%29%2Cseq%5Bbool%5D" title="openFiles(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil;
+          selected: seq[bool] = @[])">openFiles(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil;
+          selected: seq[bool] = @[])</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">readBlock
@@ -90,8 +133,32 @@
   <li><a class="reference" href="#readPiece%2CStorageManager%2Cint%2Cint" title="readPiece(sm: StorageManager; pieceIdx: int; length: int): string">readPiece(sm: StorageManager; pieceIdx: int; length: int): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">resumeStats
+  <li><a class="reference" href="#resumeStats%2CStorageManager" title="resumeStats(sm: StorageManager): ResumeStats">resumeStats(sm: StorageManager): ResumeStats</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">selectionRevision
+  <li><a class="reference" href="#selectionRevision%2CStorageManager" title="selectionRevision(sm: StorageManager): uint64">selectionRevision(sm: StorageManager): uint64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">storageVolumeId
+  <li><a class="reference" href="#storageVolumeId%2Cstring" title="storageVolumeId(path: string): string">storageVolumeId(path: string): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">updateSelection
+  <li><a class="reference" href="#updateSelection%2CStorageManager%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cproc%29" title="updateSelection(sm: StorageManager; selected, verified: seq[bool];
+                cancelled: proc (): bool {.gcsafe.} = nil): seq[int]">updateSelection(sm: StorageManager; selected, verified: seq[bool];
+                cancelled: proc (): bool {.gcsafe.} = nil): seq[int]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">verificationProgress
+  <li><a class="reference" href="#verificationProgress%2CStorageManager" title="verificationProgress(sm: StorageManager): tuple[checked, total: int]">verificationProgress(sm: StorageManager): tuple[checked, total: int]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">verifyExistingFiles
-  <li><a class="reference" href="#verifyExistingFiles%2CStorageManager%2CTorrentInfo" title="verifyExistingFiles(sm: StorageManager; info: TorrentInfo): seq[bool]">verifyExistingFiles(sm: StorageManager; info: TorrentInfo): seq[bool]</a></li>
+  <li><a class="reference" href="#verifyExistingFiles%2CStorageManager%2CTorrentInfo%2Cproc%29" title="verifyExistingFiles(sm: StorageManager; info: TorrentInfo;
+                    cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]">verifyExistingFiles(sm: StorageManager; info: TorrentInfo;
+                    cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">writePiece
@@ -107,37 +174,67 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Disk storage for BitTorrent downloads.</p>
 <p>Maps pieces to file regions and handles reading/writing to disk. Supports both single-file and multi-file torrents.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="sha1.html">sha1</a>
+    <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="fast_resume.html">fast_resume</a>, <a class="reference external" href="sha1.html">sha1</a>
   </dl>
 </div>
 <div class="section" id="7">
   <h1><a class="toc-backref" href="#7">Types</a></h1>
   <dl class="item">
-    <div id="StorageError">
+    <div id="FileCacheBudget">
+  <dt><pre><a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span></pre></dt>
+  <dd>
+
+    Shared across storage managers. Individual managers still require serialized access, but different managers may run on different workers.
+
+  </dd>
+</div>
+<div id="ResumeStats">
+  <dt><pre><a href="storage.html#ResumeStats"><span class="Identifier">ResumeStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">hits</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">misses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">bytesSkipped</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">bytesHashed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
+  <span class="Identifier">checkpointLoaded</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">checkpointSaved</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">fallbackReason</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>    <span class="Comment">## Filesystem limitation, empty on ordinary cache misses.</span></pre></dt>
+  <dd>
+
+    Latest completed disk scan. A miss means no checkpoint state was reused. Absent, truncated or newly sparse ranges may require no payload hash, so bytesHashed can be less than the size of all misses.
+
+  </dd>
+</div>
+<div id="SeedSourceKind">
+  <dt><pre><a href="storage.html#SeedSourceKind"><span class="Identifier">SeedSourceKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
+  <span class="Identifier">sskNone</span><span class="Other">,</span> <span class="Identifier">sskFile</span><span class="Other">,</span> <span class="Identifier">sskFolder</span></pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+<div id="StorageError">
   <dt><pre><a href="storage.html#StorageError"><span class="Identifier">StorageError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="StorageManager">
   <dt><pre><a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
   <span class="Identifier">baseDir</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">info</span><span class="Operator">*</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a></pre></dt>
+  <span class="Identifier">info</span><span class="Operator">*</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a>
+  <span class="Keyword">when</span> <span class="Identifier">defined</span><span class="Other">(</span><span class="Identifier">macosx</span><span class="Other">)</span><span class="Other">:</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -146,37 +243,121 @@
 <div class="section" id="12">
   <h1><a class="toc-backref" href="#12">Procs</a></h1>
   <dl class="item">
-    <div id="closeFiles-procs-all">
+    <div id="allocatedForSelection-procs-all">
+  <div id="allocatedForSelection,StorageManager,seq[bool],string,uint64">
+  <dt><pre><span class="Keyword">proc</span> <a href="#allocatedForSelection%2CStorageManager%2Cseq%5Bbool%5D%2Cstring%2Cuint64"><span class="Identifier">allocatedForSelection</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">selected</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span><span class="Other">;</span>
+                           <span class="Identifier">expectedVolumeId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">deviceId</span><span class="Other">:</span> <span class="Identifier">uint64</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Measure allocation for an immutable mask on a worker. Only immutable layout fields are read, so this may overlap writes or a priority edit. Empty masks select all files. Unknown and absent mounts count as zero.
+
+  </dd>
+</div>
+
+</div>
+<div id="allocatedWantedBytes-procs-all">
+  <div id="allocatedWantedBytes,StorageManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#allocatedWantedBytes%2CStorageManager"><span class="Identifier">allocatedWantedBytes</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Estimate disk blocks already allocated to selected files, including preallocation. Run on a worker while the selection is stable.
+
+  </dd>
+</div>
+
+</div>
+<div id="closeFiles-procs-all">
   <div id="closeFiles,StorageManager">
   <dt><pre><span class="Keyword">proc</span> <a href="#closeFiles%2CStorageManager"><span class="Identifier">closeFiles</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Close all file handles. Safe to call multiple times.
-    
+
+    Close all cached handles and disable reads and writes until reopened.
+
+  </dd>
+</div>
+
+</div>
+<div id="closeWithResume-procs-all">
+  <div id="closeWithResume,StorageManager,seq[byte]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#closeWithResume%2CStorageManager%2Cseq%5Bbyte%5D"><span class="Identifier">closeWithResume</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">verified</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Close a fully drained transfer and checkpoint only committed pieces. Pass the peer-protocol bitfield from the piece manager. Interrupted scans, dirty files or a failed cache write always fall back to hashing.
+
+  </dd>
+</div>
+
+</div>
+<div id="inspectStoredPieces-procs-all">
+  <div id="inspectStoredPieces,StorageManager,proc)">
+  <dt><pre><span class="Keyword">proc</span> <a href="#inspectStoredPieces%2CStorageManager%2Cproc%29"><span class="Identifier">inspectStoredPieces</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span>
+                         <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span>
+                     <span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span>
+    <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Inspect an inactive transfer without creating or changing payload files, empty directories or boundary fragments. Use a fresh storage manager on the blocking pool. Returns one bit per piece, or no bits on cancellation.
+
+  </dd>
+</div>
+
+</div>
+<div id="newFileCacheBudget-procs-all">
+  <div id="newFileCacheBudget,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newFileCacheBudget%2Cint"><span class="Identifier">newFileCacheBudget</span></a><span class="Other">(</span><span class="Identifier">limit</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Cap retained payload handles across all managers using this budget. A nonpositive limit disables caching. When full, each active worker may open one additional payload file for the duration of a region.
+
   </dd>
 </div>
 
 </div>
 <div id="newStorageManager-procs-all">
-  <div id="newStorageManager,TorrentInfo,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newStorageManager%2CTorrentInfo%2Cstring"><span class="Identifier">newStorageManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">baseDir</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="newStorageManager,TorrentInfo,string,string,FileCacheBudget">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget"><span class="Identifier">newStorageManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">baseDir</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                       <span class="Identifier">expectedVolumeId</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">seedSource</span> <span class="Other">=</span> <span class="Identifier">sskNone</span><span class="Other">;</span>
+                       <span class="Identifier">fileCacheBudget</span><span class="Other">:</span> <a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Create a new storage manager.
-    
+
+    Create a new storage manager. Supply a previously saved storageVolumeId to require the same drive. For sskFile, baseDir is the original file named by info.name. For sskFolder it is the original directory containing the declared paths. Both modes require every original file, including skipped and empty files. They never repair files, use boundary fragments or save resume records. Reopening or rechecking always hashes the entire source. Keep originals unchanged while seeding. Subsequent reads check file identity, size and timestamps, which may have limited resolution. Choose the actual source, without symlinks at or below its root. Share a fileCacheBudget to limit retained handles across torrents. Without one, only this manager's own cache size applies.
+
+  </dd>
+</div>
+
+</div>
+<div id="openAndVerify-procs-all">
+  <div id="openAndVerify,StorageManager,string,seq[bool],proc)">
+  <dt><pre><span class="Keyword">proc</span> <a href="#openAndVerify%2CStorageManager%2Cstring%2Cseq%5Bbool%5D%2Cproc%29"><span class="Identifier">openAndVerify</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">resumeDir</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
+                   <span class="Identifier">selected</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                   <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span>
+    <span class="Identifier">ReadEnvEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Initial startup only. Consume an optional clean checkpoint before writing any payload files. A cancelled check returns no partial state.
+
   </dd>
 </div>
 
 </div>
 <div id="openFiles-procs-all">
-  <div id="openFiles,StorageManager">
-  <dt><pre><span class="Keyword">proc</span> <a href="#openFiles%2CStorageManager"><span class="Identifier">openFiles</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteDirEffect</span><span class="Other">,</span>
-    <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="openFiles,StorageManager,proc),seq[bool]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#openFiles%2CStorageManager%2Cproc%29%2Cseq%5Bbool%5D"><span class="Identifier">openFiles</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">;</span>
+               <span class="Identifier">selected</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">,</span>
+    <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span>
+    <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Create directories and open all files for read/write. Cleans up already-opened files on failure.
-    
+
+    Create files selected in metainfo order. An empty mask selects all. Shared bytes from skipped files go into compact fragments in a hidden torrent-specific directory. Existing payloads remain readable. Reopen handles on demand after eviction. Release all handles on failure or when the optional cancellation check returns true between files. Read-only sources always undergo a full verification before opening.
+
   </dd>
 </div>
 
@@ -184,11 +365,13 @@
 <div id="readBlock-procs-all">
   <div id="readBlock,StorageManager,int,int,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#readBlock%2CStorageManager%2Cint%2Cint%2Cint"><span class="Identifier">readBlock</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a block from a piece on disk.
-    
+
   </dd>
 </div>
 
@@ -196,23 +379,91 @@
 <div id="readPiece-procs-all">
   <div id="readPiece,StorageManager,int,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#readPiece%2CStorageManager%2Cint%2Cint"><span class="Identifier">readPiece</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a complete piece from disk.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="resumeStats-procs-all">
+  <div id="resumeStats,StorageManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#resumeStats%2CStorageManager"><span class="Identifier">resumeStats</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#ResumeStats"><span class="Identifier">ResumeStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A coherent snapshot even while a blocking worker is scanning the files.
+
+  </dd>
+</div>
+
+</div>
+<div id="selectionRevision-procs-all">
+  <div id="selectionRevision,StorageManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#selectionRevision%2CStorageManager"><span class="Identifier">selectionRevision</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint64</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Changes when opening the files or committing a selection. Compare only within this manager, even if the old and new sets have equal byte totals.
+
+  </dd>
+</div>
+
+</div>
+<div id="storageVolumeId-procs-all">
+  <div id="storageVolumeId,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#storageVolumeId%2Cstring"><span class="Identifier">storageVolumeId</span></a><span class="Other">(</span><span class="Identifier">path</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Check the mount for a macOS /Volumes download path and return an opaque ID to save with the transfer. Raises StorageError for a missing mount. Returns an empty string on other platforms, for local folders, or when the filesystem has no UUID. Call on the blocking pool for GUI use.
+
+  </dd>
+</div>
+
+</div>
+<div id="updateSelection-procs-all">
+  <div id="updateSelection,StorageManager,seq[bool],seq[bool],proc)">
+  <dt><pre><span class="Keyword">proc</span> <a href="#updateSelection%2CStorageManager%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cproc%29"><span class="Identifier">updateSelection</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">selected</span><span class="Other">,</span> <span class="Identifier">verified</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span><span class="Other">;</span>
+                     <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Switch the file mask and return previously verified pieces invalidated by checking newly selected files, in ascending order. An empty selection mask means all files. An empty verified mask means no trusted pieces. On cancellation the previous mask stays active. Run with exclusive access to storage, on the blocking pool when used from the GUI.
+
+  </dd>
+</div>
+
+</div>
+<div id="verificationProgress-procs-all">
+  <div id="verificationProgress,StorageManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#verificationProgress%2CStorageManager"><span class="Identifier">verificationProgress</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">checked</span><span class="Other">,</span> <span class="Identifier">total</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Sample an in-flight disk check without taking the file handles' lock. Returns (0, 0) when idle. Checked pieces include missing or invalid data.
+
   </dd>
 </div>
 
 </div>
 <div id="verifyExistingFiles-procs-all">
-  <div id="verifyExistingFiles,StorageManager,TorrentInfo">
-  <dt><pre><span class="Keyword">proc</span> <a href="#verifyExistingFiles%2CStorageManager%2CTorrentInfo"><span class="Identifier">verifyExistingFiles</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="verifyExistingFiles,StorageManager,TorrentInfo,proc)">
+  <dt><pre><span class="Keyword">proc</span> <a href="#verifyExistingFiles%2CStorageManager%2CTorrentInfo%2Cproc%29"><span class="Identifier">verifyExistingFiles</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span>
+                         <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.} <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">IOError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Check which pieces already exist and are valid on disk. Uses a single reusable buffer and OpenSSL SHA1 for speed.
-    
+
+    Check the open transfer and repair selected files from valid fragments. Return an empty sequence on cancellation, discarding partial results. Read-only sources never use fragments. A failed or cancelled source recheck closes the files until another openAndVerify succeeds.
+
   </dd>
 </div>
 
@@ -220,11 +471,13 @@
 <div id="writePiece-procs-all">
   <div id="writePiece,StorageManager,int,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#writePiece%2CStorageManager%2Cint%2Cstring"><span class="Identifier">writePiece</span></a><span class="Other">(</span><span class="Identifier">sm</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">flush</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">,</span> <span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span>
+    <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">ReadEnvEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Write a complete piece to disk.
-    
+
+    Write exactly one complete piece. Reject mismatches before any disk I/O.
+
   </dd>
 </div>
 
@@ -239,10 +492,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:26 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

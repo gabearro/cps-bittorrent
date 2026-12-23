@@ -1,30 +1,32 @@
 ## Integration tests for the BitTorrent client orchestrator.
 ##
 ## Tests the new features: DHT integration, choking algorithm, endgame mode.
-## Uses unit-level validation (no network access required).
+## All TCP and DHT traffic stays on ephemeral IPv4 loopback endpoints.
 
-import std/[tables, times, os, algorithm]
-import cps/runtime
-import cps/transform
-import cps/eventloop
-import cps/io/streams
-import cps/io/tcp
-import cps/io/buffered
-import cps/io/timeouts
-import cps/concurrency/channels
-import cps/bittorrent/metainfo
-import cps/bittorrent/peer_protocol
-import cps/bittorrent/pieces
-import cps/bittorrent/peer
-import cps/bittorrent/extensions
-import cps/bittorrent/peerid
+# Even tracker-free DHT sessions normally perform a route selection lookup.
+proc getLocalIpv6(): string = ""
+include cps/bittorrent/client
+import std/[tempfiles, algorithm]
 import cps/bittorrent/sha1
-import cps/bittorrent/utils
-import cps/bittorrent/dht
-import cps/bittorrent/holepunch
-import cps/bittorrent/metadata
-import cps/bittorrent/pex
-import cps/bittorrent/client
+import cps/io/buffered
+
+const Loopback = "127.0.0.1"
+
+proc localConfig(dir: string, listener: TcpListener, dht: DhtService = nil): ClientConfig =
+  # Advertise no services or discovery mechanisms beyond the supplied DHT.
+  ClientConfig(downloadDir: dir, listenPort: listener.localPort.uint16,
+    maxPeers: 8, sharedListener: listener, sharedNatMgr: NatManager(protocol: npNone),
+    encryptionMode: emPreferPlaintext, enableDht: dht != nil, sharedDht: dht)
+
+proc openLeecher(tc: TorrentClient, listener: TcpListener): CpsFuture[TcpStream] {.cps.} =
+  let event = await withTimeout(tc.events.recv(), 5000)
+  doAssert event.kind == cekStarted and tc.state == csSeeding
+  let remote = await withTimeout(tcpConnectIp(Loopback, listener.localPort), 3000)
+  let stream = await withTimeout(listener.accept(), 3000)
+  let ep = stream.peerEndpoint()
+  doAssert ep.ip == Loopback
+  tc.handleIncomingPeer(stream.AsyncStream, ep.ip, ep.port)
+  return remote
 
 proc makeMetainfoForClientTests(isPrivate = false): TorrentMetainfo =
   ## Build a small deterministic metainfo with two files (1 piece each).
@@ -37,8 +39,6 @@ proc makeMetainfoForClientTests(isPrivate = false): TorrentMetainfo =
   result.info.totalLength = 32768
   result.info.pieces = newString(40) # 2 pieces * 20-byte SHA1
   result.info.isPrivate = isPrivate
-  result.announce = "http://tracker.example/announce"
-  result.announceList = @[@["http://tracker.example/announce"]]
 
 proc applyFilePriority(tc: TorrentClient, fileIdx: int, priority: string): CpsVoidFuture {.cps.} =
   await tc.setFilePriority(fileIdx, priority)
@@ -69,43 +69,20 @@ proc makeSeedingFixture(pieceCount: int = 16): tuple[meta: TorrentMetainfo, data
 proc incomingSeederUploadRegression(): CpsVoidFuture {.cps.} =
   ## Regression: incoming peer should receive availability and download from us.
   let fixture = makeSeedingFixture()
-  let tempDir = "/tmp/cps_bt_incoming_seed_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-seed-", "")
+  let listener = tcpListen(Loopback, 0)
   var client: TorrentClient = nil
   var clientFut: CpsVoidFuture = nil
   var leecher: TcpStream = nil
 
   try:
-    createDir(tempDir)
     let torrentDir = tempDir / fixture.meta.info.name
     createDir(torrentDir)
     writeFile(torrentDir / fixture.meta.info.files[0].path, fixture.data)
 
-    var cfg = defaultConfig()
-    cfg.downloadDir = tempDir
-    cfg.listenPort = 0
-    cfg.maxPeers = 8
-    cfg.enableDht = false
-    cfg.enablePex = false
-    cfg.enableLsd = false
-    cfg.enableUtp = false
-    cfg.enableWebSeed = false
-    cfg.enableTrackerScrape = false
-    cfg.enableHolepunch = false
-
-    client = newTorrentClient(fixture.meta, cfg)
+    client = newTorrentClient(fixture.meta, localConfig(tempDir, listener))
     clientFut = start(client)
-
-    var ready = false
-    var spins = 0
-    while spins < 200:
-      if client.state == csSeeding and client.config.listenPort > 0:
-        ready = true
-        break
-      await cpsSleep(50)
-      inc spins
-    assert ready, "seeding client did not become ready"
-
-    leecher = await withTimeout(tcpConnect("127.0.0.1", client.config.listenPort.int), 3000)
+    leecher = await client.openLeecher(listener)
     let stream = leecher.AsyncStream
     let reader = newBufferedReader(stream, 65536)
 
@@ -177,55 +154,30 @@ proc incomingSeederUploadRegression(): CpsVoidFuture {.cps.} =
   finally:
     if leecher != nil:
       leecher.close()
-    if client != nil:
-      client.stop()
-      await cpsSleep(200)
-    if clientFut != nil and not clientFut.finished:
-      clientFut.cancel()
+    if client != nil: client.stop()
+    listener.close()
+    if clientFut != nil: await withTimeout(clientFut, 3000)
     if dirExists(tempDir):
       removeDir(tempDir)
 
 proc incomingSeederInterestedUnchokeRegression(): CpsVoidFuture {.cps.} =
-  ## Regression: fast-capable incoming leecher should see bitfield first,
-  ## then fast hints, and receive unchoke+piece after sending interested.
+  ## A fast-capable leecher sees HAVE_ALL in place of BITFIELD, followed
+  ## by allowed-fast hints and an unchoke permitting ordinary requests.
   let fixture = makeSeedingFixture()
-  let tempDir = "/tmp/cps_bt_incoming_seed_interest_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-seed-", "")
+  let listener = tcpListen(Loopback, 0)
   var client: TorrentClient = nil
   var clientFut: CpsVoidFuture = nil
   var leecher: TcpStream = nil
 
   try:
-    createDir(tempDir)
     let torrentDir = tempDir / fixture.meta.info.name
     createDir(torrentDir)
     writeFile(torrentDir / fixture.meta.info.files[0].path, fixture.data)
 
-    var cfg = defaultConfig()
-    cfg.downloadDir = tempDir
-    cfg.listenPort = 0
-    cfg.maxPeers = 8
-    cfg.enableDht = false
-    cfg.enablePex = false
-    cfg.enableLsd = false
-    cfg.enableUtp = false
-    cfg.enableWebSeed = false
-    cfg.enableTrackerScrape = false
-    cfg.enableHolepunch = false
-
-    client = newTorrentClient(fixture.meta, cfg)
+    client = newTorrentClient(fixture.meta, localConfig(tempDir, listener))
     clientFut = start(client)
-
-    var ready = false
-    var spins = 0
-    while spins < 200:
-      if client.state == csSeeding and client.config.listenPort > 0:
-        ready = true
-        break
-      await cpsSleep(50)
-      inc spins
-    assert ready, "seeding client did not become ready"
-
-    leecher = await withTimeout(tcpConnect("127.0.0.1", client.config.listenPort.int), 3000)
+    leecher = await client.openLeecher(listener)
     let stream = leecher.AsyncStream
     let reader = newBufferedReader(stream, 65536)
 
@@ -239,10 +191,9 @@ proc incomingSeederInterestedUnchokeRegression(): CpsVoidFuture {.cps.} =
     assert hs.infoHash == fixture.meta.info.infoHash
 
     var allowedPieces: seq[int]
-    var sawBitfield = false
-    var sawFastHint = false
+    var sawHaveAll = false
     var msgCount = 0
-    while msgCount < 96 and (not sawBitfield or not sawFastHint or allowedPieces.len == 0):
+    while msgCount < 96 and allowedPieces.len < 10:
       let lenData = await withTimeout(reader.readExact(4), 3000)
       let msgLen = int(readUint32BE(lenData, 0))
       if msgLen == 0:
@@ -251,19 +202,19 @@ proc incomingSeederInterestedUnchokeRegression(): CpsVoidFuture {.cps.} =
       let payload = await withTimeout(reader.readExact(msgLen), 3000)
       let msg = decodeMessage(payload)
       case msg.id
-      of msgBitfield:
-        sawBitfield = true
-      of msgHaveAll, msgHaveNone:
-        sawFastHint = true
+      of msgHaveAll:
+        doAssert not sawHaveAll
+        sawHaveAll = true
+      of msgHaveNone, msgBitfield:
+        doAssert false, "full fast seed must use exactly one HAVE_ALL"
       of msgAllowedFast:
+        doAssert sawHaveAll and msg.fastPieceIndex.int notin allowedPieces
         allowedPieces.add(msg.fastPieceIndex.int)
       else:
         discard
       inc msgCount
 
-    assert sawBitfield, "incoming peer did not receive bitfield availability"
-    assert sawFastHint, "incoming peer did not receive have_all/have_none fast hint"
-    assert allowedPieces.len > 0, "did not receive allowed_fast hints"
+    doAssert sawHaveAll and allowedPieces.len == 10
 
     var requestPiece = -1
     var pi = 0
@@ -292,6 +243,8 @@ proc incomingSeederInterestedUnchokeRegression(): CpsVoidFuture {.cps.} =
       let payload = await withTimeout(reader.readExact(msgLen), 3000)
       let msg = decodeMessage(payload)
       case msg.id
+      of msgHaveAll, msgHaveNone, msgBitfield:
+        doAssert false, "duplicate initial availability"
       of msgUnchoke:
         gotUnchoke = true
         if not sentRequest:
@@ -319,11 +272,9 @@ proc incomingSeederInterestedUnchokeRegression(): CpsVoidFuture {.cps.} =
   finally:
     if leecher != nil:
       leecher.close()
-    if client != nil:
-      client.stop()
-      await cpsSleep(200)
-    if clientFut != nil and not clientFut.finished:
-      clientFut.cancel()
+    if client != nil: client.stop()
+    listener.close()
+    if clientFut != nil: await withTimeout(clientFut, 3000)
     if dirExists(tempDir):
       removeDir(tempDir)
 
@@ -340,33 +291,32 @@ proc makeDhtStopFixture(): TorrentMetainfo =
 
 proc dhtStopRegression(): CpsVoidFuture {.cps.} =
   ## Regression: stopping while DHT workers are running should finish promptly.
-  let tempDir = "/tmp/cps_bt_dht_stop_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-dht-stop-", "")
+  let listener = tcpListen(Loopback, 0)
   try:
-    createDir(tempDir)
     let meta = makeDhtStopFixture()
     var iter = 0
     while iter < 4:
-      var cfg = defaultConfig()
-      cfg.downloadDir = tempDir
-      cfg.listenPort = 0
-      cfg.maxPeers = 16
-      cfg.enableDht = true
-      cfg.enablePex = false
-      cfg.enableLsd = false
-      cfg.enableUtp = false
-      cfg.enableWebSeed = false
-      cfg.enableTrackerScrape = false
-      cfg.enableHolepunch = false
-
-      let client = newTorrentClient(meta, cfg)
+      let root = newUdpSocket()
+      root.bindAddr(Loopback, 0)
+      let service = newDhtService(bindAddress = Loopback,
+        bootstrapNodes = @[DhtNode(ip: Loopback, port: root.localPort.uint16)])
+      let client = newTorrentClient(meta, localConfig(tempDir, listener, service))
       let clientFut = start(client)
-
-      await cpsSleep(120)
-      client.stop()
-      await withTimeout(clientFut, 2000)
+      try:
+        # Stop while the bootstrap ping is outstanding, independent of CPU speed.
+        let packet = await withTimeout(root.recvFrom(4096), 5000)
+        doAssert packet.address == Loopback
+        let ping = decodeDhtMessage(packet.data)
+        doAssert ping.isQuery and ping.queryType == "ping"
+      finally:
+        client.stop()
+        root.close()
+        await withTimeout(clientFut, 2000)
       assert client.state == csStopped, "client should reach csStopped after stop()"
       iter += 1
   finally:
+    listener.close()
     if dirExists(tempDir):
       removeDir(tempDir)
 
@@ -394,22 +344,12 @@ block test_endgame_detection_few_pieces_all_requested:
   info.pieces = newString(20 * 3)
   let pm = newPieceManager(info)
   # Mark first 2 pieces as verified (simulate download progress)
-  for blk in pm.pieces[0].blocks.mitems:
-    blk.state = bsReceived
-  pm.pieces[0].state = psComplete
-  pm.completedCount += 1
-  pm.pieces[0].receivedBytes = 16384
-  discard pm.verifyPiece(0)  # will fail SHA1 check but that's ok
-  # Manually set verified for testing
-  pm.pieces[0].state = psVerified
-  pm.verifiedCount = 1
-
-  pm.pieces[1].state = psVerified
-  pm.verifiedCount = 2
+  pm.restoreVerifiedPiece(0)
+  pm.restoreVerifiedPiece(1)
 
   # Piece 2 has all blocks requested (but not received)
-  for blk in pm.pieces[2].blocks.mitems:
-    blk.state = bsRequested
+  for blk in pm.pieces[2].blocks:
+    pm.markBlockRequested(2, blk.offset)
 
   assert pm.piecesRemaining == 1
   assert pm.inEndgame(), "endgame with 1 piece remaining, all requested"
@@ -425,13 +365,11 @@ block test_endgame_not_when_unrequested_blocks:
   info.pieces = newString(20 * 3)
   let pm = newPieceManager(info)
 
-  pm.pieces[0].state = psVerified
-  pm.verifiedCount = 1
-  pm.pieces[1].state = psVerified
-  pm.verifiedCount = 2
+  pm.restoreVerifiedPiece(0)
+  pm.restoreVerifiedPiece(1)
 
   # Piece 2: first block requested, second block empty
-  pm.pieces[2].blocks[0].state = bsRequested
+  pm.markBlockRequested(2, 0)
   # blocks[1] is still bsEmpty
 
   assert not pm.inEndgame(), "not endgame when unrequested blocks exist"
@@ -447,12 +385,10 @@ block test_endgame_blocks:
   info.pieces = newString(20 * 2)
   let pm = newPieceManager(info)
 
-  pm.pieces[0].state = psVerified
-  pm.verifiedCount = 1
-
+  pm.restoreVerifiedPiece(0)
   # Piece 1: all blocks requested
-  for blk in pm.pieces[1].blocks.mitems:
-    blk.state = bsRequested
+  for blk in pm.pieces[1].blocks:
+    pm.markBlockRequested(1, blk.offset)
 
   var bf = newBitfield(2)
   setPiece(bf, 0)
@@ -587,9 +523,7 @@ block test_partial_piece_preferred:
   let pm = newPieceManager(info)
 
   # Make piece 1 partially downloaded
-  pm.pieces[1].blocks[0].state = bsReceived
-  pm.pieces[1].receivedBytes = 16384
-  pm.pieces[1].state = psPartial
+  discard pm.receiveBlock(1, 0, newString(BlockSize))
 
   var bf = newBitfield(3)
   for i in 0 ..< 3:
@@ -614,12 +548,10 @@ block test_pieces_remaining_count:
 
   assert pm.piecesRemaining() == 10
 
-  pm.pieces[0].state = psVerified
-  pm.verifiedCount = 1
+  pm.restoreVerifiedPiece(0)
   assert pm.piecesRemaining() == 9
 
-  pm.pieces[1].state = psVerified
-  pm.verifiedCount = 2
+  pm.restoreVerifiedPiece(1)
   assert pm.piecesRemaining() == 8
   echo "PASS: pieces remaining count"
 
@@ -667,15 +599,21 @@ block test_file_priority_scheduler_masks:
   echo "PASS: file priority scheduler masks"
 
 block test_incoming_seeder_upload_regression:
-  runCps(incomingSeederUploadRegression())
+  let f = incomingSeederUploadRegression()
+  runCps(f)
+  f.read()
   echo "PASS: incoming seeding upload regression"
 
 block test_incoming_seeder_interested_unchoke_regression:
-  runCps(incomingSeederInterestedUnchokeRegression())
+  let f = incomingSeederInterestedUnchokeRegression()
+  runCps(f)
+  f.read()
   echo "PASS: incoming seeding interested/unchoke regression"
 
 block test_dht_stop_regression:
-  runCps(dhtStopRegression())
+  let f = dhtStopRegression()
+  runCps(f)
+  f.read()
   echo "PASS: DHT stop regression"
 
 block test_dht_pending_key_includes_endpoint:

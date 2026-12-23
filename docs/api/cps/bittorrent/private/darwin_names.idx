@@ -1,0 +1,2 @@
+nimTitle	darwin_names	cps/bittorrent/private/darwin_names.html	module cps/bittorrent/private/darwin_names		0
+nim	normalizedFilename	cps/bittorrent/private/darwin_names.html#normalizedFilename,string,bool	proc normalizedFilename(path: string; ignoreCase: bool): string		32

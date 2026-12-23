@@ -125,6 +125,10 @@
   <li><a class="reference" href="#supportsExtension%2CExtensionRegistry%2Cstring" title="supportsExtension(reg: ExtensionRegistry; name: string): bool">supportsExtension(reg: ExtensionRegistry; name: string): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">unregisterExtension
+  <li><a class="reference" href="#unregisterExtension%2CExtensionRegistry%2Cstring" title="unregisterExtension(reg: var ExtensionRegistry; name: string)">unregisterExtension(reg: var ExtensionRegistry; name: string)</a></li>
+
+</ul>
 
     </ul>
   </details>
@@ -146,9 +150,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 10: Extension Protocol.</p>
 <p>Provides a framework for extending the BitTorrent protocol. Each extension registers a name and gets a local message ID. Extension handshake messages exchange supported extensions and metadata.</p>
 </p>
@@ -164,9 +168,9 @@
     <div id="ExtensionId">
   <dt><pre><a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a> <span class="Other">=</span> <span class="Identifier">uint8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="ExtensionRegistry">
@@ -178,9 +182,9 @@
   <span class="Identifier">reqq</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                 <span class="Comment">## Request queue size (from remote)</span>
   <span class="Identifier">uploadOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>          <span class="Comment">## BEP 21: remote is a partial seed (upload only)</span></pre></dt>
   <dd>
-    
+
     Tracks local and remote extension ID mappings.
-    
+
   </dd>
 </div>
 
@@ -192,25 +196,25 @@
     <div id="ExtHandshakeId">
   <dt><pre><a href="extensions.html#ExtHandshakeId"><span class="Identifier">ExtHandshakeId</span></a> <span class="Other">=</span> <span class="DecNumber">0'u8</span></pre></dt>
   <dd>
-    
+
     Extension handshake message ID
-    
+
   </dd>
 </div>
 <div id="ExtLtDontHave">
   <dt><pre><a href="extensions.html#ExtLtDontHave"><span class="Identifier">ExtLtDontHave</span></a> <span class="Other">=</span> <span class="StringLit">&quot;lt_donthave&quot;</span></pre></dt>
   <dd>
-    
+
     BEP 54
-    
+
   </dd>
 </div>
 <div id="ExtUploadOnly">
   <dt><pre><a href="extensions.html#ExtUploadOnly"><span class="Identifier">ExtUploadOnly</span></a> <span class="Other">=</span> <span class="StringLit">&quot;upload_only&quot;</span></pre></dt>
   <dd>
-    
+
     BEP 21
-    
+
   </dd>
 </div>
 
@@ -225,9 +229,9 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode and process a remote extension handshake.
-    
+
   </dd>
 </div>
 
@@ -239,9 +243,9 @@
                         <span class="Identifier">clientName</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">uploadOnly</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode an extension handshake message (BEP 10). This is the payload for extended message ID 0.
-    
+
   </dd>
 </div>
 
@@ -251,9 +255,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#localId%2CExtensionRegistry%2Cstring"><span class="Identifier">localId</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get the local ID for an extension, or 0 if not registered.
-    
+
   </dd>
 </div>
 
@@ -263,9 +267,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#lookupLocalName%2CExtensionRegistry%2CExtensionId"><span class="Identifier">lookupLocalName</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">id</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Look up the extension name for a local ID. Returns &quot;&quot; if not found.
-    
+
   </dd>
 </div>
 
@@ -275,9 +279,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#lookupRemoteName%2CExtensionRegistry%2CExtensionId"><span class="Identifier">lookupRemoteName</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">id</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Look up the extension name for a remote ID. Returns &quot;&quot; if not found.
-    
+
   </dd>
 </div>
 
@@ -287,9 +291,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#newExtensionRegistry"><span class="Identifier">newExtensionRegistry</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a new extension registry.
-    
+
   </dd>
 </div>
 
@@ -299,9 +303,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#registerExtension%2CExtensionRegistry%2Cstring"><span class="Identifier">registerExtension</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Register a local extension. Returns the local ID assigned.
-    
+
   </dd>
 </div>
 
@@ -311,9 +315,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#remoteId%2CExtensionRegistry%2Cstring"><span class="Identifier">remoteId</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get the remote peer's ID for an extension, or 0 if not supported.
-    
+
   </dd>
 </div>
 
@@ -323,9 +327,21 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#supportsExtension%2CExtensionRegistry%2Cstring"><span class="Identifier">supportsExtension</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Check if the remote peer supports a given extension. ID 0 means the peer explicitly disabled the extension (BEP 10).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="unregisterExtension-procs-all">
+  <div id="unregisterExtension,ExtensionRegistry,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#unregisterExtension%2CExtensionRegistry%2Cstring"><span class="Identifier">unregisterExtension</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Stop dispatching this extension. Include an explicit zero in later handshakes so existing peers also withdraw the old ID (BEP 10).
+
   </dd>
 </div>
 
@@ -341,9 +357,9 @@
   <dt><pre><span class="Keyword">iterator</span> <a href="#localExtensions.i%2CExtensionRegistry"><span class="Identifier">localExtensions</span></a><span class="Other">(</span><span class="Identifier">reg</span><span class="Other">:</span> <a href="extensions.html#ExtensionRegistry"><span class="Identifier">ExtensionRegistry</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span>
     <span class="Identifier">id</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Iterate over locally registered extensions.
-    
+
   </dd>
 </div>
 
@@ -358,10 +374,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:15 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

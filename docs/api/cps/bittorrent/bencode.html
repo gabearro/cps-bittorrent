@@ -113,6 +113,10 @@
   <li><a class="reference" href="#decode%2Cstring" title="decode(data: string): BencodeValue">decode(data: string): BencodeValue</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">decodeMetainfo
+  <li><a class="reference" href="#decodeMetainfo%2Cstring" title="decodeMetainfo(data: string): tuple[value: BencodeValue, rawInfo: string]">decodeMetainfo(data: string): tuple[value: BencodeValue, rawInfo: string]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">decodePartial
   <li><a class="reference" href="#decodePartial%2Cstring%2Cint" title="decodePartial(data: string; startPos: int = 0): tuple[value: BencodeValue,
     endPos: int]">decodePartial(data: string; startPos: int = 0): tuple[value: BencodeValue,
@@ -184,9 +188,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Bencode encoder/decoder for BitTorrent protocol.</p>
 <p>Bencode supports four data types:</p>
 <ul class="simple"><li>Integers: i42e</li>
@@ -201,18 +205,18 @@ Replace the value selected by the supplied index or key.</p>
     <div id="BencodeError">
   <dt><pre><a href="bencode.html#BencodeError"><span class="Identifier">BencodeError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BencodeKind">
   <dt><pre><a href="bencode.html#BencodeKind"><span class="Identifier">BencodeKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">bkInt</span><span class="Other">,</span> <span class="Identifier">bkStr</span><span class="Other">,</span> <span class="Identifier">bkList</span><span class="Other">,</span> <span class="Identifier">bkDict</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BencodeValue">
@@ -227,9 +231,9 @@ Replace the value selected by the supplied index or key.</p>
   <span class="Keyword">of</span> <span class="Identifier">bkDict</span><span class="Other">:</span>
     <span class="Identifier">dictVal</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">OrderedTable</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -242,9 +246,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="$,BencodeValue">
   <dt><pre><span class="Keyword">proc</span> <a href="#%24%2CBencodeValue"><span class="Identifier">`$`</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the human-readable representation of this value.
-    
+
   </dd>
 </div>
 
@@ -254,9 +258,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#%5B%5D%2CBencodeValue%2Cstring"><span class="Identifier">`[]`</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -266,9 +270,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#%5B%5D%3D%2CBencodeValue%2Cstring%2CBencodeValue"><span class="Identifier">`[]=`</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">val</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -277,18 +281,18 @@ Replace the value selected by the supplied index or key.</p>
   <div id="bDict">
   <dt><pre><span class="Keyword">proc</span> <a href="#bDict"><span class="Identifier">bDict</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Construct a bencoded dictionary value.
-    
+
   </dd>
 </div>
 <div id="bDict,Table[string,BencodeValue]">
   <dt><pre><span class="Keyword">proc</span> <a href="#bDict%2CTable%5Bstring%2CBencodeValue%5D"><span class="Identifier">bDict</span></a><span class="Other">(</span><span class="Identifier">t</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Construct a bencoded dictionary value.
-    
+
   </dd>
 </div>
 
@@ -297,9 +301,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="bInt,int64">
   <dt><pre><span class="Keyword">proc</span> <a href="#bInt%2Cint64"><span class="Identifier">bInt</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Construct a bencoded integer value.
-    
+
   </dd>
 </div>
 
@@ -309,9 +313,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#bList%2Cvarargs%5BBencodeValue%5D"><span class="Identifier">bList</span></a><span class="Other">(</span><span class="Identifier">items</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Construct a bencoded list value.
-    
+
   </dd>
 </div>
 
@@ -320,9 +324,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="bStr,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#bStr%2Cstring"><span class="Identifier">bStr</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Construct a bencoded byte-string value.
-    
+
   </dd>
 </div>
 
@@ -332,9 +336,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#contains%2CBencodeValue%2Cstring"><span class="Identifier">contains</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return whether the bencoded dictionary contains the key.
-    
+
   </dd>
 </div>
 
@@ -345,9 +349,22 @@ Replace the value selected by the supplied index or key.</p>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode bencode from its wire representation.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="decodeMetainfo-procs-all">
+  <div id="decodeMetainfo,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#decodeMetainfo%2Cstring"><span class="Identifier">decodeMetainfo</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">value</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">,</span> <span class="Identifier">rawInfo</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Decode once, reject ambiguous keys and retain the original info bytes. Hashing these exact bytes also supports legacy unsorted dictionaries.
+
   </dd>
 </div>
 
@@ -358,9 +375,9 @@ Replace the value selected by the supplied index or key.</p>
     <span class="Identifier">endPos</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
                    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a bencode value starting at startPos, returning value and end position.
-    
+
   </dd>
 </div>
 
@@ -369,9 +386,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="encode,BencodeValue">
   <dt><pre><span class="Keyword">proc</span> <a href="#encode%2CBencodeValue"><span class="Identifier">encode</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode bencode into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -381,9 +398,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeInto%2CBencodeValue%2Cstring"><span class="Identifier">encodeInto</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">result</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a BencodeValue, appending to <tt class="docutils literal"><span class="pre"><span class="Identifier">result</span></span></tt>. Zero intermediate allocations.
-    
+
   </dd>
 </div>
 
@@ -394,9 +411,9 @@ Replace the value selected by the supplied index or key.</p>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Find a top-level dict key and return the raw bencoded bytes of its value. Used to extract the raw &quot;info&quot; dict for SHA1 hashing.
-    
+
   </dd>
 </div>
 
@@ -406,9 +423,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#getOrDefault%2CBencodeValue%2Cstring"><span class="Identifier">getOrDefault</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the dictionary value or nil when the key is absent.
-    
+
   </dd>
 </div>
 
@@ -417,9 +434,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="len,BencodeValue">
   <dt><pre><span class="Keyword">proc</span> <a href="#len%2CBencodeValue"><span class="Identifier">len</span></a><span class="Other">(</span><span class="Identifier">v</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the number of values in this bencode.
-    
+
   </dd>
 </div>
 
@@ -429,9 +446,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#optInt%2CBencodeValue%2Cstring"><span class="Identifier">optInt</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get an optional integer field, returning 0 if missing.
-    
+
   </dd>
 </div>
 
@@ -441,9 +458,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#optStr%2CBencodeValue%2Cstring"><span class="Identifier">optStr</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get an optional string field, returning &quot;&quot; if missing.
-    
+
   </dd>
 </div>
 
@@ -453,9 +470,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#optStrList%2CBencodeValue%2Cstring"><span class="Identifier">optStrList</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get an optional list-of-strings field. Also accepts a single string.
-    
+
   </dd>
 </div>
 
@@ -465,9 +482,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#requireDict%2CBencodeValue%2Cstring%2Cstring"><span class="Identifier">requireDict</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">context</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get a required dict field, raising BencodeError if missing or wrong type.
-    
+
   </dd>
 </div>
 
@@ -477,9 +494,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#requireInt%2CBencodeValue%2Cstring%2Cstring"><span class="Identifier">requireInt</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">context</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get a required integer field, raising BencodeError if missing or wrong type.
-    
+
   </dd>
 </div>
 
@@ -489,9 +506,9 @@ Replace the value selected by the supplied index or key.</p>
   <dt><pre><span class="Keyword">proc</span> <a href="#requireStr%2CBencodeValue%2Cstring%2Cstring"><span class="Identifier">requireStr</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">context</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get a required string field, raising BencodeError if missing or wrong type.
-    
+
   </dd>
 </div>
 
@@ -506,9 +523,9 @@ Replace the value selected by the supplied index or key.</p>
   <div id="dictKeys.i,BencodeValue">
   <dt><pre><span class="Keyword">iterator</span> <a href="#dictKeys.i%2CBencodeValue"><span class="Identifier">dictKeys</span></a><span class="Other">(</span><span class="Identifier">d</span><span class="Other">:</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Iterate over dictionary keys.
-    
+
   </dd>
 </div>
 
@@ -523,10 +540,10 @@ Replace the value selected by the supplied index or key.</p>
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:10 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

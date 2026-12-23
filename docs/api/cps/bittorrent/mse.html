@@ -156,9 +156,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BitTorrent Message Stream Encryption (MSE/PE).</p>
 <p>Traffic obfuscation using DH key exchange (768-bit) + RC4 stream cipher. Protects against passive deep packet inspection (DPI) by ISPs.</p>
 <p>Protocol: DH exchange → derive RC4 keys → negotiate crypto mode → wrap stream with RC4 (or continue plaintext after handshake).</p>
@@ -179,9 +179,9 @@
   <span class="Identifier">emPreferPlaintext</span><span class="Other">,</span>        <span class="Comment">## No MSE attempt</span>
   <span class="Identifier">emForceRc4</span>                 <span class="Comment">## Require full RC4</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="MseResult">
@@ -192,9 +192,9 @@
   <span class="Identifier">initialPayload</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>    <span class="Comment">## IA from initiator (responder only)</span>
   <span class="Identifier">matchedInfoHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> <span class="Comment">## Which info hash matched (multi-hash respond)</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="MseStream">
@@ -203,17 +203,17 @@
   <span class="Identifier">enc</span><span class="Operator">*</span><span class="Other">:</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a>
   <span class="Identifier">dec</span><span class="Operator">*</span><span class="Other">:</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="Rc4State">
   <dt><pre><a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a> <span class="Other">=</span> <span class="Keyword">object</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -225,25 +225,25 @@
     <div id="DhKeyLen">
   <dt><pre><a href="mse.html#DhKeyLen"><span class="Identifier">DhKeyLen</span></a> <span class="Other">=</span> <span class="DecNumber">96</span></pre></dt>
   <dd>
-    
+
     768-bit DH public key
-    
+
   </dd>
 </div>
 <div id="MseCryptoPlaintext">
   <dt><pre><a href="mse.html#MseCryptoPlaintext"><span class="Identifier">MseCryptoPlaintext</span></a> <span class="Other">=</span> <span class="DecNumber">0x00000001'u32</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="MseCryptoRc4">
   <dt><pre><a href="mse.html#MseCryptoRc4"><span class="Identifier">MseCryptoRc4</span></a> <span class="Other">=</span> <span class="DecNumber">0x00000002'u32</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -257,9 +257,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#dhComputeSecret%2CopenArray%5Bbyte%5D%2Cseq%5Bbyte%5D"><span class="Identifier">dhComputeSecret</span></a><span class="Other">(</span><span class="Identifier">remotePub</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">privKey</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span>
     <span class="Identifier">DhKeyLen</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">CatchableError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compute the MSE Diffie-Hellman shared secret.
-    
+
   </dd>
 </div>
 
@@ -270,9 +270,9 @@
                                 <span class="Identifier">pubKey</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="Identifier">DhKeyLen</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">CatchableError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate an MSE Diffie-Hellman key pair.
-    
+
   </dd>
 </div>
 
@@ -282,9 +282,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#discardBytes%2CRc4State%2Cint"><span class="Identifier">discardBytes</span></a><span class="Other">(</span><span class="Identifier">state</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a><span class="Other">;</span> <span class="Identifier">n</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Advance the MSE cipher by discarding keystream bytes.
-    
+
   </dd>
 </div>
 
@@ -293,9 +293,9 @@
   <div id="initRc4,openArray[byte]">
   <dt><pre><span class="Keyword">proc</span> <a href="#initRc4%2CopenArray%5Bbyte%5D"><span class="Identifier">initRc4</span></a><span class="Other">(</span><span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Initialize rc4.
-    
+
   </dd>
 </div>
 
@@ -306,9 +306,9 @@
                  <span class="Identifier">cryptoProvide</span><span class="Other">:</span> <span class="Identifier">uint32</span> <span class="Other">=</span> <span class="DecNumber">0x00000002'u32</span> <span class="Keyword">or</span> <span class="DecNumber">0x00000001'u32</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
     <a href="mse.html#MseResult"><span class="Identifier">MseResult</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -319,9 +319,9 @@
                 <span class="Identifier">preferRc4</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="mse.html#MseResult"><span class="Identifier">MseResult</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -332,9 +332,9 @@
                      <span class="Identifier">yaData</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">preferRc4</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
     <a href="mse.html#MseResult"><span class="Identifier">MseResult</span></a><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -344,9 +344,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#newMseStream%2CAsyncStream%2CRc4State%2CRc4State"><span class="Identifier">newMseStream</span></a><span class="Other">(</span><span class="Identifier">inner</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span> <span class="Identifier">enc</span><span class="Other">,</span> <span class="Identifier">dec</span><span class="Other">:</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a><span class="Other">)</span><span class="Other">:</span> <a href="mse.html#MseStream"><span class="Identifier">MseStream</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a new mse stream.
-    
+
   </dd>
 </div>
 
@@ -356,9 +356,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#nextByte%2CRc4State"><span class="Identifier">nextByte</span></a><span class="Other">(</span><span class="Identifier">state</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">byte</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the next byte from the MSE stream cipher.
-    
+
   </dd>
 </div>
 
@@ -368,9 +368,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#processInPlace%2CRc4State%2Cstring"><span class="Identifier">processInPlace</span></a><span class="Other">(</span><span class="Identifier">state</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="mse.html#Rc4State"><span class="Identifier">Rc4State</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encrypt or decrypt a buffer in place with the MSE cipher.
-    
+
   </dd>
 </div>
 
@@ -380,9 +380,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#readExactRaw%2CAsyncStream%2Cint"><span class="Identifier">readExactRaw</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span> <span class="Identifier">size</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.<span class="Identifier">nosinks</span><span class="Other">,</span>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -397,10 +397,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:19 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

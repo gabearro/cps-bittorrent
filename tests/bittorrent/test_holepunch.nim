@@ -113,4 +113,48 @@ block test_constants:
   assert HpError == 0x02
   echo "PASS: constants"
 
+block deferredConnect:
+  var hp = initHolepunchState()
+  let relay: RelayRef = ("[::1]:65001", 3'u32)
+  let other: RelayRef = ("[::1]:65002", 4'u32)
+  var swarm: array[20, byte]
+  swarm[0] = 4
+  let key = "[::1]:1234"
+  const start = 1000.0
+  hp.rememberConnect(key, relay, swarm, start, start)
+  hp.rememberConnect(key, other, swarm, start + 1, start + 1)
+  doAssert not hp.isExpected(key, start + 1) and not hp.isInFlight(key)
+  doAssert not hp.isBackedOff(key, start + 1) and hp.attempts == 0
+  doAssert not hp.claimDeferredConnect("[::1]:1235", start + 1)
+  doAssert hp.claimDeferredConnect(key, start + 1.99)
+  doAssert hp.introducer(key) == relay and hp.introducedOn(key, swarm)
+  doAssert not hp.introducedOn(key, default(array[20, byte]))
+  doAssert hp.attempts == 1 and hp.successes == 0
+  hp.removeTarget(key)
+  doAssert not hp.claimDeferredConnect(key, start + 1.99)
+  hp.rememberConnect(key, relay, swarm, start, start)
+  hp.rememberConnect(key, other, swarm, start + 1, start + 1)
+  doAssert not hp.claimDeferredConnect(key, start + 2)
+  hp.rememberConnect(key, relay, swarm, start, start)
+  hp.dropDeferredConnect(key)
+  doAssert not hp.claimDeferredConnect(key, start + 0.1)
+  hp.rememberConnect(key, relay, swarm, start, start)
+  hp.clearPending()
+  doAssert not hp.claimDeferredConnect(key, start + 0.1)
+  doAssert hp.attempts == 1 and hp.successes == 0
+  echo "PASS: exact short-lived CONNECT attribution and shutdown cleanup"
+
+block deferredLimit:
+  var hp = initHolepunchState()
+  let relay: RelayRef = ("[::1]:6111", 1'u32)
+  let swarm = default(array[20, byte])
+  for i in 0 .. 16:
+    let received = 1000.0 + 0.01 * i.float
+    hp.rememberConnect("target" & $i, relay, swarm, received, received)
+  doAssert not hp.claimDeferredConnect("target0", 1000.5)
+  for i in 1 .. 16:
+    doAssert hp.claimDeferredConnect("target" & $i, 1000.5)
+  doAssert hp.attempts == 16 and hp.successes == 0
+  echo "PASS: bounded deferred CONNECTs evict the oldest invitation"
+
 echo "All holepunch tests passed!"

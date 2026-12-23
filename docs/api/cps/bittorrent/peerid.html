@@ -105,9 +105,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 20: Peer ID Conventions.</p>
 <p>Defines the two standard peer ID formats:</p>
 <ul class="simple"><li>Azureus-style: -XX0000-xxxxxxxxxxxx (8 prefix + 12 random)</li>
@@ -130,18 +130,18 @@
   <span class="Identifier">version</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">style</span><span class="Operator">*</span><span class="Other">:</span> <a href="peerid.html#PeerIdStyle"><span class="Identifier">PeerIdStyle</span></a></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="PeerIdStyle">
   <dt><pre><a href="peerid.html#PeerIdStyle"><span class="Identifier">PeerIdStyle</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">pisAzureus</span> <span class="Other">=</span> <span class="StringLit">&quot;azureus&quot;</span><span class="Other">,</span> <span class="Identifier">pisShadow</span> <span class="Other">=</span> <span class="StringLit">&quot;shadow&quot;</span><span class="Other">,</span> <span class="Identifier">pisUnknown</span> <span class="Other">=</span> <span class="StringLit">&quot;unknown&quot;</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -153,33 +153,33 @@
     <div id="ClientId">
   <dt><pre><a href="peerid.html#ClientId"><span class="Identifier">ClientId</span></a> <span class="Other">=</span> <span class="StringLit">&quot;NC&quot;</span></pre></dt>
   <dd>
-    
+
     NimCPS client identifier
-    
+
   </dd>
 </div>
 <div id="VersionMajor">
   <dt><pre><a href="peerid.html#VersionMajor"><span class="Identifier">VersionMajor</span></a> <span class="Other">=</span> <span class="DecNumber">0</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="VersionMinor">
   <dt><pre><a href="peerid.html#VersionMinor"><span class="Identifier">VersionMinor</span></a> <span class="Other">=</span> <span class="DecNumber">1</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="VersionPatch">
   <dt><pre><a href="peerid.html#VersionPatch"><span class="Identifier">VersionPatch</span></a> <span class="Other">=</span> <span class="DecNumber">0</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -193,9 +193,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#generatePeerId"><span class="Identifier">generatePeerId</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate an Azureus-style peer ID: -NC0100-&lt;12 random bytes&gt;
-    
+
   </dd>
 </div>
 
@@ -205,9 +205,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parsePeerId%2Carray%5B%2Cbyte%5D"><span class="Identifier">parsePeerId</span></a><span class="Other">(</span><span class="Identifier">peerId</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="peerid.html#PeerIdInfo"><span class="Identifier">PeerIdInfo</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse a peer ID and try to identify the client.
-    
+
   </dd>
 </div>
 
@@ -217,9 +217,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#peerIdToString%2Carray%5B%2Cbyte%5D"><span class="Identifier">peerIdToString</span></a><span class="Other">(</span><span class="Identifier">peerId</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Convert peer ID to a printable string (hex for non-printable bytes).
-    
+
   </dd>
 </div>
 
@@ -234,10 +234,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:22 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

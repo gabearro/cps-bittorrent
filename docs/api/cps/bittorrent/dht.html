@@ -115,6 +115,7 @@
 <li><a class="reference" href="#BucketRefreshInterval" title="BucketRefreshInterval = 900">BucketRefreshInterval</a></li>
 <li><a class="reference" href="#DhtPort" title="DhtPort = 6881">DhtPort</a></li>
 <li><a class="reference" href="#K" title="K = 8">K</a></li>
+<li><a class="reference" href="#MaxStoredInfoHashes" title="MaxStoredInfoHashes = 1024">MaxStoredInfoHashes</a></li>
 <li><a class="reference" href="#MaxTokenAge" title="MaxTokenAge = 600">MaxTokenAge</a></li>
 <li><a class="reference" href="#NodeIdLen" title="NodeIdLen = 20">NodeIdLen</a></li>
 <li><a class="reference" href="#TokenLifetime" title="TokenLifetime = 600">TokenLifetime</a></li>
@@ -263,7 +264,8 @@
 
 </ul>
 <ul class="simple nested-toc-section">markFailed
-  <li><a class="reference" href="#markFailed%2CRoutingTable%2CNodeId" title="markFailed(rt: var RoutingTable; id: NodeId)">markFailed(rt: var RoutingTable; id: NodeId)</a></li>
+  <li><a class="reference" href="#markFailed%2CRoutingTable%2CDhtNode" title="markFailed(rt: var RoutingTable; expected: DhtNode): bool">markFailed(rt: var RoutingTable; expected: DhtNode): bool</a></li>
+<li><a class="reference" href="#markFailed%2CRoutingTable%2CNodeId" title="markFailed(rt: var RoutingTable; id: NodeId)">markFailed(rt: var RoutingTable; id: NodeId)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">midpoint
@@ -315,9 +317,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 5: DHT Protocol (Distributed Hash Table).</p>
 <p>Implements the Kademlia-based DHT for trackerless peer discovery. Supports: ping, find_node, get_peers, announce_peer.</p>
 Compare two values for equality.Compare two values using their inclusive protocol ordering.</p>
@@ -337,9 +339,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <span class="Identifier">nodes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">]</span>
   <span class="Identifier">lastChanged</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="CompactNodeInfo">
@@ -348,9 +350,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <span class="Identifier">ip</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">port</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="DhtMessage">
@@ -374,9 +376,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
     <span class="Identifier">errorCode</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
     <span class="Identifier">errorMsg</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="DhtNode">
@@ -388,44 +390,44 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <span class="Identifier">lastQueried</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
   <span class="Identifier">failCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="DhtPeerStore">
   <dt><pre><a href="dht.html#DhtPeerStore"><span class="Identifier">DhtPeerStore</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">peers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">,</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">,</span> <span class="Identifier">addedAt</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">]</span><span class="Other">]</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="DhtQueryKind">
   <dt><pre><a href="dht.html#DhtQueryKind"><span class="Identifier">DhtQueryKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">dqPing</span><span class="Other">,</span> <span class="Identifier">dqFindNode</span><span class="Other">,</span> <span class="Identifier">dqGetPeers</span><span class="Other">,</span> <span class="Identifier">dqAnnouncePeer</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="DhtResponseKind">
   <dt><pre><a href="dht.html#DhtResponseKind"><span class="Identifier">DhtResponseKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">drPing</span><span class="Other">,</span> <span class="Identifier">drFindNode</span><span class="Other">,</span> <span class="Identifier">drGetPeers</span><span class="Other">,</span> <span class="Identifier">drAnnouncePeer</span><span class="Other">,</span> <span class="Identifier">drError</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="NodeId">
   <dt><pre><a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> <span class="Other">=</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="RoutingTable">
@@ -433,9 +435,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <span class="Identifier">ownId</span><span class="Operator">*</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a>
   <span class="Identifier">buckets</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#Bucket"><span class="Identifier">Bucket</span></a><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -447,57 +449,65 @@ Compare two values for equality.Compare two values using their inclusive protoco
     <div id="Alpha">
   <dt><pre><a href="dht.html#Alpha"><span class="Identifier">Alpha</span></a> <span class="Other">=</span> <span class="DecNumber">3</span></pre></dt>
   <dd>
-    
+
     Concurrency parameter for lookups
-    
+
   </dd>
 </div>
 <div id="BucketRefreshInterval">
   <dt><pre><a href="dht.html#BucketRefreshInterval"><span class="Identifier">BucketRefreshInterval</span></a> <span class="Other">=</span> <span class="DecNumber">900</span></pre></dt>
   <dd>
-    
+
     Refresh buckets every 15 min
-    
+
   </dd>
 </div>
 <div id="DhtPort">
   <dt><pre><a href="dht.html#DhtPort"><span class="Identifier">DhtPort</span></a> <span class="Other">=</span> <span class="DecNumber">6881</span></pre></dt>
   <dd>
-    
+
     Default DHT port
-    
+
   </dd>
 </div>
 <div id="K">
   <dt><pre><a href="dht.html#K"><span class="Identifier">K</span></a> <span class="Other">=</span> <span class="DecNumber">8</span></pre></dt>
   <dd>
-    
+
     Bucket size (max nodes per bucket)
-    
+
+  </dd>
+</div>
+<div id="MaxStoredInfoHashes">
+  <dt><pre><a href="dht.html#MaxStoredInfoHashes"><span class="Identifier">MaxStoredInfoHashes</span></a> <span class="Other">=</span> <span class="DecNumber">1024</span></pre></dt>
+  <dd>
+
+    Max distinct swarms in a DHT peer store.
+
   </dd>
 </div>
 <div id="MaxTokenAge">
   <dt><pre><a href="dht.html#MaxTokenAge"><span class="Identifier">MaxTokenAge</span></a> <span class="Other">=</span> <span class="DecNumber">600</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="NodeIdLen">
   <dt><pre><a href="dht.html#NodeIdLen"><span class="Identifier">NodeIdLen</span></a> <span class="Other">=</span> <span class="DecNumber">20</span></pre></dt>
   <dd>
-    
+
     Length of node IDs in bytes
-    
+
   </dd>
 </div>
 <div id="TokenLifetime">
   <dt><pre><a href="dht.html#TokenLifetime"><span class="Identifier">TokenLifetime</span></a> <span class="Other">=</span> <span class="DecNumber">600</span></pre></dt>
   <dd>
-    
+
     Token validity in seconds (10 min)
-    
+
   </dd>
 </div>
 
@@ -510,9 +520,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="<,NodeId,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#%3C%2CNodeId%2CNodeId"><span class="Identifier">`&lt;`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compare two values using their protocol ordering.
-    
+
   </dd>
 </div>
 
@@ -521,9 +531,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="<=,NodeId,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#%3C%3D%2CNodeId%2CNodeId"><span class="Identifier">`&lt;=`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -532,9 +542,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="==,NodeId,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#%3D%3D%2CNodeId%2CNodeId"><span class="Identifier">`==`</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -544,9 +554,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#addNode%2CRoutingTable%2CDhtNode"><span class="Identifier">addNode</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">node</span><span class="Other">:</span> <a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Add or update a node in the routing table. Returns true if added.
-    
+
   </dd>
 </div>
 
@@ -556,9 +566,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#addPeer%2CDhtPeerStore%2CNodeId%2Cstring%2Cuint16"><span class="Identifier">addPeer</span></a><span class="Other">(</span><span class="Identifier">store</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#DhtPeerStore"><span class="Identifier">DhtPeerStore</span></a><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Record a peer endpoint for the info hash.
-    
+
   </dd>
 </div>
 
@@ -568,9 +578,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#bucketIndex%2CNodeId%2CNodeId"><span class="Identifier">bucketIndex</span></a><span class="Other">(</span><span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">nodeId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Calculate the bucket index for a node based on XOR distance. Returns the index of the highest differing bit (0-159).
-    
+
   </dd>
 </div>
 
@@ -580,9 +590,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#decodeCompactNodes%2Cstring"><span class="Identifier">decodeCompactNodes</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode compact node info (26 bytes per node, IPv4).
-    
+
   </dd>
 </div>
 
@@ -592,9 +602,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#decodeCompactNodes6%2Cstring"><span class="Identifier">decodeCompactNodes6</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode compact node info (38 bytes per node, IPv6, BEP 32).
-    
+
   </dd>
 </div>
 
@@ -605,9 +615,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">BencodeError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a KRPC message from bencoded data.
-    
+
   </dd>
 </div>
 
@@ -619,9 +629,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
                              <span class="Identifier">impliedPort</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode announce peer query into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -631,9 +641,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeCompactNode%2CCompactNodeInfo"><span class="Identifier">encodeCompactNode</span></a><span class="Other">(</span><span class="Identifier">node</span><span class="Other">:</span> <a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a node as 26 bytes: 20 byte id + 4 byte IP + 2 byte port (IPv4).
-    
+
   </dd>
 </div>
 
@@ -643,9 +653,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeCompactNode6%2CCompactNodeInfo"><span class="Identifier">encodeCompactNode6</span></a><span class="Other">(</span><span class="Identifier">node</span><span class="Other">:</span> <a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a node as 38 bytes: 20 byte id + 16 byte IPv6 + 2 byte port (BEP 32).
-    
+
   </dd>
 </div>
 
@@ -655,9 +665,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeDhtError%2Cstring%2Cint%2Cstring"><span class="Identifier">encodeDhtError</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">code</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">msg</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a KRPC error message.
-    
+
   </dd>
 </div>
 
@@ -668,9 +678,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
                     <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a KRPC query message.
-    
+
   </dd>
 </div>
 
@@ -680,9 +690,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeDhtResponse%2Cstring%2CTable%5Bstring%2CBencodeValue%5D"><span class="Identifier">encodeDhtResponse</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">resp</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="bencode.html#BencodeValue"><span class="Identifier">BencodeValue</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a KRPC response message.
-    
+
   </dd>
 </div>
 
@@ -692,9 +702,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeFindNodeQuery%2Cstring%2CNodeId%2CNodeId"><span class="Identifier">encodeFindNodeQuery</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode find node query into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -705,9 +715,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
                             <span class="Identifier">nodes</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode find node response into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -717,9 +727,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeGetPeersQuery%2Cstring%2CNodeId%2CNodeId"><span class="Identifier">encodeGetPeersQuery</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode get peers query into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -731,9 +741,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
                             <span class="Identifier">nodes</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#CompactNodeInfo"><span class="Identifier">CompactNodeInfo</span></a><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode get peers response into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -743,9 +753,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodePingQuery%2Cstring%2CNodeId"><span class="Identifier">encodePingQuery</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode ping query into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -755,9 +765,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#encodePingResponse%2Cstring%2CNodeId"><span class="Identifier">encodePingResponse</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode ping response into its wire representation.
-    
+
   </dd>
 </div>
 
@@ -767,9 +777,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#expirePeers%2CDhtPeerStore%2Cfloat"><span class="Identifier">expirePeers</span></a><span class="Other">(</span><span class="Identifier">store</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#DhtPeerStore"><span class="Identifier">DhtPeerStore</span></a><span class="Other">;</span> <span class="Identifier">ttlSec</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Remove peers older than ttlSec seconds.
-    
+
   </dd>
 </div>
 
@@ -779,9 +789,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#findClosest%2CRoutingTable%2CNodeId%2Cint"><span class="Identifier">findClosest</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">count</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="Identifier">K</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Find the K closest nodes to a target ID using partial selection. O(n·K) instead of O(n log n) full sort — K is typically 8.
-    
+
   </dd>
 </div>
 
@@ -790,9 +800,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="generateNodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#generateNodeId"><span class="Identifier">generateNodeId</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate a random node ID.
-    
+
   </dd>
 </div>
 
@@ -802,9 +812,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#generateSecureNodeId%2Cstring"><span class="Identifier">generateSecureNodeId</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate a BEP 42-compliant node ID from an IP address. The first 21 bits must match CRC32C of the masked IP. Supports both IPv4 and IPv6 addresses.
-    
+
   </dd>
 </div>
 
@@ -814,9 +824,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#generateToken%2Cstring%2Cstring"><span class="Identifier">generateToken</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">secret</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Generate a token for a peer to use in announce_peer.
-    
+
   </dd>
 </div>
 
@@ -826,9 +836,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#getPeers%2CDhtPeerStore%2CNodeId"><span class="Identifier">getPeers</span></a><span class="Other">(</span><span class="Identifier">store</span><span class="Other">:</span> <a href="dht.html#DhtPeerStore"><span class="Identifier">DhtPeerStore</span></a><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
     <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return known peer endpoints for the info hash.
-    
+
   </dd>
 </div>
 
@@ -837,9 +847,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="hash,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#hash%2CNodeId"><span class="Identifier">hash</span></a><span class="Other">(</span><span class="Identifier">id</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">Hash</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Hash a DHT node ID for use in keyed containers.
-    
+
   </dd>
 </div>
 
@@ -848,9 +858,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="hexToNodeId,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#hexToNodeId%2Cstring"><span class="Identifier">hexToNodeId</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a hexadecimal DHT node ID.
-    
+
   </dd>
 </div>
 
@@ -860,9 +870,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#isValidSecureNodeId%2CNodeId%2Cstring"><span class="Identifier">isValidSecureNodeId</span></a><span class="Other">(</span><span class="Identifier">nodeId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span> <span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Verify a node ID complies with BEP 42 (first 21 bits match IP-derived CRC32C). Supports both IPv4 and IPv6 addresses.
-    
+
   </dd>
 </div>
 
@@ -872,21 +882,30 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#leastRecentlySeenNode%2CRoutingTable%2Cint"><span class="Identifier">leastRecentlySeenNode</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">bucketIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the least recently seen node in a bucket (for ping-based refresh).
-    
+
   </dd>
 </div>
 
 </div>
 <div id="markFailed-procs-all">
-  <div id="markFailed,RoutingTable,NodeId">
+  <div id="markFailed,RoutingTable,DhtNode">
+  <dt><pre><span class="Keyword">proc</span> <a href="#markFailed%2CRoutingTable%2CDhtNode"><span class="Identifier">markFailed</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">expected</span><span class="Other">:</span> <a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Ignore late timeouts after a successful refresh or endpoint change. Retire unresponsive entries so a completely stale table can bootstrap.
+
+  </dd>
+</div>
+<div id="markFailed,RoutingTable,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#markFailed%2CRoutingTable%2CNodeId"><span class="Identifier">markFailed</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">id</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Mark a node as having failed a query.
-    
+
   </dd>
 </div>
 
@@ -895,9 +914,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="midpoint,NodeId,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#midpoint%2CNodeId%2CNodeId"><span class="Identifier">midpoint</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Calculate the midpoint of two node IDs (for splitting). NodeIds are big-endian byte arrays, so addition carry propagates from low index (MSB) to high index (LSB) — wait, from high index (LSB) to low index (MSB). Division carry propagates from low index (MSB) to high index (LSB). These are opposite directions, so we must do them as two separate passes.
-    
+
   </dd>
 </div>
 
@@ -907,9 +926,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#newRoutingTable%2CNodeId"><span class="Identifier">newRoutingTable</span></a><span class="Other">(</span><span class="Identifier">ownId</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a new routing table.
-    
+
   </dd>
 </div>
 
@@ -918,9 +937,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="nodeIdToHex,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#nodeIdToHex%2CNodeId"><span class="Identifier">nodeIdToHex</span></a><span class="Other">(</span><span class="Identifier">id</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a DHT node ID as hexadecimal text.
-    
+
   </dd>
 </div>
 
@@ -929,9 +948,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="nodeIdToStr,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#nodeIdToStr%2CNodeId"><span class="Identifier">nodeIdToStr</span></a><span class="Other">(</span><span class="Identifier">id</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Convert a NodeId to a 20-byte binary string (for KRPC encoding).
-    
+
   </dd>
 </div>
 
@@ -941,9 +960,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#removeNode%2CRoutingTable%2CNodeId"><span class="Identifier">removeNode</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">id</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Remove a node from the routing table.
-    
+
   </dd>
 </div>
 
@@ -953,9 +972,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#staleBuckets%2CRoutingTable%2Cfloat"><span class="Identifier">staleBuckets</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">maxAgeSec</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return indices of buckets not refreshed within maxAgeSec seconds.
-    
+
   </dd>
 </div>
 
@@ -964,9 +983,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="strToNodeId,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#strToNodeId%2Cstring"><span class="Identifier">strToNodeId</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Convert a 20-byte binary string to a NodeId.
-    
+
   </dd>
 </div>
 
@@ -975,9 +994,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="totalNodes,RoutingTable">
   <dt><pre><span class="Keyword">proc</span> <a href="#totalNodes%2CRoutingTable"><span class="Identifier">totalNodes</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the total number of nodes in the routing table.
-    
+
   </dd>
 </div>
 
@@ -987,9 +1006,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <dt><pre><span class="Keyword">proc</span> <a href="#validateToken%2Cstring%2Cstring%2Cstring%2Cstring"><span class="Identifier">validateToken</span></a><span class="Other">(</span><span class="Identifier">token</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">secret</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">prevSecret</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Validate a token from announce_peer (check against current and previous secret).
-    
+
   </dd>
 </div>
 
@@ -998,9 +1017,9 @@ Compare two values for equality.Compare two values using their inclusive protoco
   <div id="xorDistance,NodeId,NodeId">
   <dt><pre><span class="Keyword">proc</span> <a href="#xorDistance%2CNodeId%2CNodeId"><span class="Identifier">xorDistance</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the XOR distance between two DHT node IDs.
-    
+
   </dd>
 </div>
 
@@ -1015,10 +1034,10 @@ Compare two values for equality.Compare two values using their inclusive protoco
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:14 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

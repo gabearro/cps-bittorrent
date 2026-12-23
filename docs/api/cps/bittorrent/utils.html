@@ -249,6 +249,10 @@
   <li><a class="reference" href="#safeParseUint16%2Cstring%2Cuint16" title="safeParseUint16(s: string; default: uint16 = 0): uint16">safeParseUint16(s: string; default: uint16 = 0): uint16</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">unmapIpv4
+  <li><a class="reference" href="#unmapIpv4%2Cstring" title="unmapIpv4(ip: string): string">unmapIpv4(ip: string): string</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">writeInt32BE
   <li><a class="reference" href="#writeInt32BE%2Cstring%2Cint32" title="writeInt32BE(s: var string; v: int32)">writeInt32BE(s: var string; v: int32)</a></li>
 
@@ -274,9 +278,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Shared utilities for the BitTorrent client library.</p>
 <p>Contains: PRNG, CRC32C, IP parsing, compact peer format, hex encoding/decoding helpers.</p>
 </p>
@@ -286,9 +290,9 @@
     <div id="CompactPeer">
   <dt><pre><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a> <span class="Other">=</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -384,9 +388,9 @@
                                    <span class="DecNumber">2559330125'u</span><span class="Other">,</span> <span class="DecNumber">1793573966'u</span><span class="Other">,</span> <span class="DecNumber">3190661285'u</span><span class="Other">,</span>
                                    <span class="DecNumber">1279665062'u</span><span class="Other">,</span> <span class="DecNumber">1595330642'u</span><span class="Other">,</span> <span class="DecNumber">2910671697'u</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -399,9 +403,9 @@
   <div id="btRand,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#btRand%2Cint"><span class="Identifier">btRand</span></a><span class="Other">(</span><span class="Identifier">bound</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Thread-safe random in [0, bound) using the thread-local PRNG.
-    
+
   </dd>
 </div>
 
@@ -410,9 +414,9 @@
   <div id="btRandU32">
   <dt><pre><span class="Keyword">proc</span> <a href="#btRandU32"><span class="Identifier">btRandU32</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Thread-safe random uint32 using the thread-local PRNG.
-    
+
   </dd>
 </div>
 
@@ -422,9 +426,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#bytesToHex%2CopenArray%5Bbyte%5D"><span class="Identifier">bytesToHex</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode bytes as lowercase hex string.
-    
+
   </dd>
 </div>
 
@@ -434,9 +438,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#canonicalizeIpv6%2Cstring"><span class="Identifier">canonicalizeIpv6</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Canonicalize an IPv6 address to RFC 5952 compressed form. Handles expanded, partially compressed, and already compressed forms. Returns the input unchanged if it does not look like IPv6.
-    
+
   </dd>
 </div>
 
@@ -446,9 +450,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#countBitsSet%2CopenArray%5Bbyte%5D%2Cint"><span class="Identifier">countBitsSet</span></a><span class="Other">(</span><span class="Identifier">bitfield</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">totalBits</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Count the number of set bits in a bitfield, up to totalBits. Uses hardware popcount via std/bitops when available.
-    
+
   </dd>
 </div>
 
@@ -457,9 +461,9 @@
   <div id="crc32c,openArray[byte]">
   <dt><pre><span class="Keyword">proc</span> <a href="#crc32c%2CopenArray%5Bbyte%5D"><span class="Identifier">crc32c</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compute a CRC-32C checksum.
-    
+
   </dd>
 </div>
 
@@ -469,9 +473,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#decodeCompactPeers%2Cstring"><span class="Identifier">decodeCompactPeers</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode compact peer format (6 bytes per peer: 4 IP + 2 port).
-    
+
   </dd>
 </div>
 
@@ -481,9 +485,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#decodeCompactPeers6%2Cstring"><span class="Identifier">decodeCompactPeers6</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode compact IPv6 peer format (18 bytes per peer: 16 IP + 2 port).
-    
+
   </dd>
 </div>
 
@@ -493,9 +497,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeCompactPeers%2Cseq%5BCompactPeer%5D"><span class="Identifier">encodeCompactPeers</span></a><span class="Other">(</span><span class="Identifier">peers</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode peers in compact format (6 bytes per IPv4 peer).
-    
+
   </dd>
 </div>
 
@@ -505,9 +509,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeCompactPeers6%2Cseq%5BCompactPeer%5D"><span class="Identifier">encodeCompactPeers6</span></a><span class="Other">(</span><span class="Identifier">peers</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="utils.html#CompactPeer"><span class="Identifier">CompactPeer</span></a><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode peers in compact IPv6 format (18 bytes per peer).
-    
+
   </dd>
 </div>
 
@@ -516,9 +520,9 @@
   <div id="hexDigitToInt,char">
   <dt><pre><span class="Keyword">proc</span> <a href="#hexDigitToInt%2Cchar"><span class="Identifier">hexDigitToInt</span></a><span class="Other">(</span><span class="Identifier">c</span><span class="Other">:</span> <span class="Identifier">char</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode one hexadecimal digit.
-    
+
   </dd>
 </div>
 
@@ -527,9 +531,9 @@
   <div id="hexToBytes,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#hexToBytes%2Cstring"><span class="Identifier">hexToBytes</span></a><span class="Other">(</span><span class="Identifier">hex</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a hex string to bytes.
-    
+
   </dd>
 </div>
 
@@ -538,9 +542,9 @@
   <div id="ipv4ToString,array[,byte]">
   <dt><pre><span class="Keyword">proc</span> <a href="#ipv4ToString%2Carray%5B%2Cbyte%5D"><span class="Identifier">ipv4ToString</span></a><span class="Other">(</span><span class="Identifier">b</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">4</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Format an IPv4 address as dotted-decimal text.
-    
+
   </dd>
 </div>
 
@@ -549,9 +553,9 @@
   <div id="isIpv6,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#isIpv6%2Cstring"><span class="Identifier">isIpv6</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Quick check: IPv6 addresses contain colons.
-    
+
   </dd>
 </div>
 
@@ -560,9 +564,9 @@
   <div id="parseIpv4,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#parseIpv4%2Cstring"><span class="Identifier">parseIpv4</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">4</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Parse a dotted-quad IPv4 string into 4 bytes. Returns <a class="reference internal" href="#0,0,0,0">0,0,0,0</a> for non-IPv4 input (IPv6, hostnames, etc.).
-    
+
+    Parse dotted-decimal IPv4. Invalid addresses return four zero bytes.
+
   </dd>
 </div>
 
@@ -572,9 +576,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#parseIpv6Words%2Cstring"><span class="Identifier">parseIpv6Words</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">8</span><span class="Other">,</span> <span class="Identifier">uint16</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Parse an IPv6 address string into 8 uint16 groups.
-    
+
+    Parse eight network-order groups, including embedded IPv4 and brackets.
+
   </dd>
 </div>
 
@@ -583,9 +587,9 @@
   <div id="percentDecode,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#percentDecode%2Cstring"><span class="Identifier">percentDecode</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Simple percent-decoding for URL parameters.
-    
+
   </dd>
 </div>
 
@@ -595,9 +599,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#readInt32BE%2Cstring%2Cint"><span class="Identifier">readInt32BE</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a big-endian int32 from the source buffer.
-    
+
   </dd>
 </div>
 
@@ -607,9 +611,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#readUint16BE%2Cstring%2Cint"><span class="Identifier">readUint16BE</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint16</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a big-endian uint16 from the source buffer.
-    
+
   </dd>
 </div>
 
@@ -619,9 +623,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#readUint32BE%2Cstring%2Cint"><span class="Identifier">readUint32BE</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a big-endian uint32 from the source buffer.
-    
+
   </dd>
 </div>
 
@@ -631,9 +635,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#readUint64BE%2Cstring%2Cint"><span class="Identifier">readUint64BE</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Read a big-endian uint64 from the source buffer.
-    
+
   </dd>
 </div>
 
@@ -643,9 +647,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#safeParseInt%2Cstring%2Cint"><span class="Identifier">safeParseInt</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">default</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse an integer string, returning default on failure.
-    
+
   </dd>
 </div>
 
@@ -655,9 +659,20 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#safeParseUint16%2Cstring%2Cuint16"><span class="Identifier">safeParseUint16</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">default</span><span class="Other">:</span> <span class="Identifier">uint16</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint16</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Parse a uint16 from string, returning default on failure.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="unmapIpv4-procs-all">
+  <div id="unmapIpv4,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#unmapIpv4%2Cstring"><span class="Identifier">unmapIpv4</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Dual-stack sockets can report IPv4 peers as ::ffff:a.b.c.d. Compact peer lists can represent the same address as ::ffff:aabb:ccdd.
+
   </dd>
 </div>
 
@@ -666,9 +681,9 @@
   <div id="writeInt32BE,string,int32">
   <dt><pre><span class="Keyword">proc</span> <a href="#writeInt32BE%2Cstring%2Cint32"><span class="Identifier">writeInt32BE</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">int32</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Write a big-endian int32 into the destination buffer.
-    
+
   </dd>
 </div>
 
@@ -677,9 +692,9 @@
   <div id="writeUint16BE,string,uint16">
   <dt><pre><span class="Keyword">proc</span> <a href="#writeUint16BE%2Cstring%2Cuint16"><span class="Identifier">writeUint16BE</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Write a big-endian uint16 into the destination buffer.
-    
+
   </dd>
 </div>
 
@@ -688,9 +703,9 @@
   <div id="writeUint32BE,string,uint32">
   <dt><pre><span class="Keyword">proc</span> <a href="#writeUint32BE%2Cstring%2Cuint32"><span class="Identifier">writeUint32BE</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Write a big-endian uint32 into the destination buffer.
-    
+
   </dd>
 </div>
 
@@ -699,9 +714,9 @@
   <div id="writeUint64BE,string,uint64">
   <dt><pre><span class="Keyword">proc</span> <a href="#writeUint64BE%2Cstring%2Cuint64"><span class="Identifier">writeUint64BE</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">v</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Write a big-endian uint64 into the destination buffer.
-    
+
   </dd>
 </div>
 
@@ -716,10 +731,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:28 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

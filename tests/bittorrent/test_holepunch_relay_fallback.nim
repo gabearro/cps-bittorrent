@@ -91,11 +91,9 @@ block test_extension_not_in_handshake_returns_zero:
   assert not remoteReg.supportsExtension(UtHolepunchName)
   echo "PASS: extension not in handshake returns remoteId 0"
 
-block test_relay_processes_holepunch_without_support_check:
-  ## A peer can send us a holepunch message even if supportsExtension
-  ## returns false (e.g., re-handshake cleared their IDs). The relay
-  ## handler should still process the message based on state == psActive,
-  ## not on supportsExtension.
+block test_unnegotiated_holepunch:
+  ## A local ID identifies a message. The BEP 55 relay must also check
+  ## the initiating peer's extension handshake before acting on it.
   var reg = newExtensionRegistry()
   discard reg.registerExtension(UtHolepunchName)
   # Simulate remote handshake that does NOT include ut_holepunch
@@ -110,7 +108,7 @@ block test_relay_processes_holepunch_without_support_check:
   # Our local ID is still valid for receiving
   assert reg.localId(UtHolepunchName) != 0,
     "localId should still be valid for receiving messages"
-  echo "PASS: relay can process holepunch even without supportsExtension"
+  echo "PASS: a local ID alone does not establish remote holepunch support"
 
 # ============================================================
 # Task 9: uTP accept backlog

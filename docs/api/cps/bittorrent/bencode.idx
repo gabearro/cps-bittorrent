@@ -26,7 +26,8 @@ nim	len	cps/bittorrent/bencode.html#len,BencodeValue	proc len(v: BencodeValue): 
 nim	`$`	cps/bittorrent/bencode.html#$,BencodeValue	proc `$`(v: BencodeValue): string		142
 nim	encodeInto	cps/bittorrent/bencode.html#encodeInto,BencodeValue,string	proc encodeInto(v: BencodeValue; result: var string)		169
 nim	encode	cps/bittorrent/bencode.html#encode,BencodeValue	proc encode(v: BencodeValue): string		196
-nim	decode	cps/bittorrent/bencode.html#decode,string	proc decode(data: string): BencodeValue		316
-nim	decodePartial	cps/bittorrent/bencode.html#decodePartial,string,int	proc decodePartial(data: string; startPos: int = 0): tuple[value: BencodeValue,\n    endPos: int]		323
-nim	extractRawValue	cps/bittorrent/bencode.html#extractRawValue,string,string	proc extractRawValue(data: string; key: string): string		330
+nim	decode	cps/bittorrent/bencode.html#decode,string	proc decode(data: string): BencodeValue		324
+nim	decodeMetainfo	cps/bittorrent/bencode.html#decodeMetainfo,string	proc decodeMetainfo(data: string): tuple[value: BencodeValue, rawInfo: string]		331
+nim	decodePartial	cps/bittorrent/bencode.html#decodePartial,string,int	proc decodePartial(data: string; startPos: int = 0): tuple[value: BencodeValue,\n    endPos: int]		342
+nim	extractRawValue	cps/bittorrent/bencode.html#extractRawValue,string,string	proc extractRawValue(data: string; key: string): string		349
 nimgrp	bdict	cps/bittorrent/bencode.html#bDict-procs-all	proc		47

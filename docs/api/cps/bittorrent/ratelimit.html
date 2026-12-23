@@ -59,6 +59,7 @@
   buckets*: array[Direction, TokenBucket]
   percent*: int              ## Percentage of bandwidth to use (1-100)
   lock*: SpinLock            ## Protects buckets from concurrent worker access">BandwidthLimiter</a></li>
+<li><a class="reference" href="#BandwidthReservation" title="BandwidthReservation = ref object">BandwidthReservation</a></li>
 <li><a class="reference" href="#Direction" title="Direction = enum
   Upload, Download">Direction</a></li>
 <li><a class="reference" href="#TokenBucket" title="TokenBucket = object
@@ -114,12 +115,27 @@
   <li><a class="reference" href="#newBandwidthLimiter%2Cint%2Cint%2Cint" title="newBandwidthLimiter(uploadBps: int = 0; downloadBps: int = 0; percent: int = 80): BandwidthLimiter">newBandwidthLimiter(uploadBps: int = 0; downloadBps: int = 0; percent: int = 80): BandwidthLimiter</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">newTransferLimiter
+  <li><a class="reference" href="#newTransferLimiter%2CBandwidthLimiter%2Cint%2Cint%2Cint" title="newTransferLimiter(shared: BandwidthLimiter; uploadBps = 0; downloadBps = 0;
+                   weight = 1): BandwidthLimiter">newTransferLimiter(shared: BandwidthLimiter; uploadBps = 0; downloadBps = 0;
+                   weight = 1): BandwidthLimiter</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">refill
   <li><a class="reference" href="#refill%2CTokenBucket" title="refill(bucket: var TokenBucket)">refill(bucket: var TokenBucket)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">refund
   <li><a class="reference" href="#refund%2CBandwidthLimiter%2Cint%2CDirection" title="refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)">refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)</a></li>
+<li><a class="reference" href="#refund%2CBandwidthReservation" title="refund(ticket: BandwidthReservation)">refund(ticket: BandwidthReservation)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">reserveBandwidth
+  <li><a class="reference" href="#reserveBandwidth%2CBandwidthLimiter%2Cint%2CDirection" title="reserveBandwidth(limiter: BandwidthLimiter; bytes: int; dir: Direction): BandwidthReservation">reserveBandwidth(limiter: BandwidthLimiter; bytes: int; dir: Direction): BandwidthReservation</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">setTransferWeight
+  <li><a class="reference" href="#setTransferWeight%2CBandwidthLimiter%2Cint" title="setTransferWeight(limiter: BandwidthLimiter; weight: int)">setTransferWeight(limiter: BandwidthLimiter; weight: int)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">updateLimits
@@ -130,6 +146,7 @@
 </ul>
 <ul class="simple nested-toc-section">waitForBudget
   <li><a class="reference" href="#waitForBudget%2CBandwidthLimiter%2CDirection" title="waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture">waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture</a></li>
+<li><a class="reference" href="#waitForBudget%2CBandwidthReservation" title="waitForBudget(ticket: BandwidthReservation): CpsVoidFuture">waitForBudget(ticket: BandwidthReservation): CpsVoidFuture</a></li>
 
 </ul>
 
@@ -141,12 +158,12 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Global bandwidth rate limiter for BitTorrent.</p>
 <p>Token bucket with debt tracking and percentage-based bandwidth allocation. A single BandwidthLimiter is shared across all peer connections, enforcing aggregate upload and download rate limits.</p>
-<p>Key design: unconditional consume with debt. Each consume immediately deducts tokens (which may go negative), then sleeps proportionally to the debt. This prevents the thundering-herd problem where multiple peers wake simultaneously and all see the same positive token balance.</p>
+<p>A FIFO per direction shares one timer. Optional per-torrent limits admit requests to a weighted queue on the shared limiter. Only the head deducts tokens. The first debit is protected. A later weighted debit can transfer to an earlier virtual finish until its grant is published.</p>
 <p>Usage: let limiter = newBandwidthLimiter( uploadBps = 10_000_000,     # 10 MB/s total upload downloadBps = 100_000_000,  # 100 MB/s total download percent = 80                # Use up to 80% of each ) # In peer write loop: await limiter.consume(data.len, Upload) # In peer read loop: await limiter.consume(bytesRead, Download)</p>
 </p>
     <div class="section" id="7">
@@ -158,18 +175,26 @@
   <span class="Identifier">percent</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>              <span class="Comment">## Percentage of bandwidth to use (1-100)</span>
   <span class="Identifier">lock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SpinLock</span>            <span class="Comment">## Protects buckets from concurrent worker access</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
+  </dd>
+</div>
+<div id="BandwidthReservation">
+  <dt><pre><a href="ratelimit.html#BandwidthReservation"><span class="Identifier">BandwidthReservation</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span></pre></dt>
+  <dd>
+
+
+
   </dd>
 </div>
 <div id="Direction">
   <dt><pre><a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">Upload</span><span class="Other">,</span> <span class="Identifier">Download</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TokenBucket">
@@ -180,9 +205,9 @@
   <span class="Identifier">baseBps</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>              <span class="Comment">## Original user-provided bytes/sec (before percent scaling)</span>
   <span class="Identifier">lastRefill</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">MonoTime</span>      <span class="Comment">## Monotonic time of last refill</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -194,25 +219,25 @@
     <div id="MaxBurstBytes">
   <dt><pre><a href="ratelimit.html#MaxBurstBytes"><span class="Identifier">MaxBurstBytes</span></a> <span class="Other">=</span> <span class="DecNumber">4194304</span></pre></dt>
   <dd>
-    
+
     Maximum burst size (4 MiB) — large enough for high-rate links
-    
+
   </dd>
 </div>
 <div id="MaxSleepMs">
   <dt><pre><a href="ratelimit.html#MaxSleepMs"><span class="Identifier">MaxSleepMs</span></a> <span class="Other">=</span> <span class="DecNumber">1000</span></pre></dt>
   <dd>
-    
+
     Cap sleep to 1s to stay responsive
-    
+
   </dd>
 </div>
 <div id="MinBurstBytes">
   <dt><pre><a href="ratelimit.html#MinBurstBytes"><span class="Identifier">MinBurstBytes</span></a> <span class="Other">=</span> <span class="DecNumber">16384</span></pre></dt>
   <dd>
-    
+
     Minimum burst size (16 KiB) — prevents micro-sleeps
-    
+
   </dd>
 </div>
 
@@ -224,11 +249,12 @@
     <div id="consume-procs-all">
   <div id="consume,BandwidthLimiter,int,Direction">
   <dt><pre><span class="Keyword">proc</span> <a href="#consume%2CBandwidthLimiter%2Cint%2CDirection"><span class="Identifier">consume</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">bytes</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Consume bytes in arrival order. Cancelling a pending wait withdraws that charge, without delaying unrelated consumers.
+
   </dd>
 </div>
 
@@ -238,11 +264,11 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#consumeWithDebt%2CTokenBucket%2Cint"><span class="Identifier">consumeWithDebt</span></a><span class="Other">(</span><span class="Identifier">bucket</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="ratelimit.html#TokenBucket"><span class="Identifier">TokenBucket</span></a><span class="Other">;</span> <span class="Identifier">bytes</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     <p>Consume tokens unconditionally — tokens may go negative (debt). Returns the number of milliseconds to sleep before the debt is repaid. Returns 0 if no wait needed.</p>
 <p>This is the key primitive: by always consuming immediately, each caller sees the cumulative debt from prior callers and gets a proportionally longer sleep. No two callers can race on the same positive balance.</p>
 
-    
+
   </dd>
 </div>
 
@@ -252,9 +278,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#debtSleepMs%2CTokenBucket"><span class="Identifier">debtSleepMs</span></a><span class="Other">(</span><span class="Identifier">bucket</span><span class="Other">:</span> <a href="ratelimit.html#TokenBucket"><span class="Identifier">TokenBucket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compute milliseconds to sleep for current debt. Returns 0 if no sleep needed (tokens non-negative or debt is sub-millisecond — absorbed by next refill).
-    
+
   </dd>
 </div>
 
@@ -264,9 +290,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#effectiveRate%2CBandwidthLimiter%2CDirection"><span class="Identifier">effectiveRate</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span class="Identifier">inline</span><span class="Other">,</span>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the rate limit currently available to consumers.
-    
+
   </dd>
 </div>
 
@@ -276,9 +302,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#initTokenBucket%2Cint%2Cint"><span class="Identifier">initTokenBucket</span></a><span class="Other">(</span><span class="Identifier">bps</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">percent</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="ratelimit.html#TokenBucket"><span class="Identifier">TokenBucket</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a token bucket for the given bandwidth (bytes/sec) and percentage.
-    
+
   </dd>
 </div>
 
@@ -288,9 +314,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#isLimited%2CBandwidthLimiter%2CDirection"><span class="Identifier">isLimited</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return whether the rate limiter is currently constraining traffic.
-    
+
   </dd>
 </div>
 
@@ -301,13 +327,26 @@
                          <span class="Identifier">percent</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">80</span><span class="Other">)</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a bandwidth limiter.<ul class="simple"><li><tt class="docutils literal"><span class="pre"><span class="Identifier">uploadBps</span></span></tt>: Total upload bandwidth in bytes/sec (0 = unlimited)</li>
 <li><tt class="docutils literal"><span class="pre"><span class="Identifier">downloadBps</span></span></tt>: Total download bandwidth in bytes/sec (0 = unlimited)</li>
 <li><tt class="docutils literal"><span class="pre"><span class="Identifier">percent</span></span></tt>: Percentage of bandwidth to allocate (1-100)</li>
 </ul>
 
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="newTransferLimiter-procs-all">
+  <div id="newTransferLimiter,BandwidthLimiter,int,int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newTransferLimiter%2CBandwidthLimiter%2Cint%2Cint%2Cint"><span class="Identifier">newTransferLimiter</span></a><span class="Other">(</span><span class="Identifier">shared</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">uploadBps</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span>
+                        <span class="Identifier">downloadBps</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">weight</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Limit a torrent independently while consuming the application's budget. The optional limits are absolute bytes/s, independent of global presets. Weight affects sharing only when multiple transfers are waiting.
+
   </dd>
 </div>
 
@@ -317,21 +356,57 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#refill%2CTokenBucket"><span class="Identifier">refill</span></a><span class="Other">(</span><span class="Identifier">bucket</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="ratelimit.html#TokenBucket"><span class="Identifier">TokenBucket</span></a><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Refill tokens based on elapsed time since last refill. Tokens are clamped to capacity (debt is recovered gradually, not instantly).
-    
+
   </dd>
 </div>
 
 </div>
 <div id="refund-procs-all">
   <div id="refund,BandwidthLimiter,int,Direction">
-  <dt><pre><span class="Keyword">proc</span> <a href="#refund%2CBandwidthLimiter%2Cint%2CDirection"><span class="Identifier">refund</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">bytes</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span>
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#refund%2CBandwidthLimiter%2Cint%2CDirection"><span class="Identifier">refund</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">bytes</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Return tokens to the bucket (e.g., when pre-consumed estimate was too high). Does not wake sleepers — just adjusts the token count.
-    
+
+    Return unused bytes to a bucket and advance its waiting head.
+
+  </dd>
+</div>
+<div id="refund,BandwidthReservation">
+  <dt><pre><span class="Keyword">proc</span> <a href="#refund%2CBandwidthReservation"><span class="Identifier">refund</span></a><span class="Other">(</span><span class="Identifier">ticket</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthReservation"><span class="Identifier">BandwidthReservation</span></a><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Withdraw an unused reservation exactly once. A waiting owner wakes normally and must recheck its stream or command before transferring.
+
+  </dd>
+</div>
+
+</div>
+<div id="reserveBandwidth-procs-all">
+  <div id="reserveBandwidth,BandwidthLimiter,int,Direction">
+  <dt><pre><span class="Keyword">proc</span> <a href="#reserveBandwidth%2CBandwidthLimiter%2Cint%2CDirection"><span class="Identifier">reserveBandwidth</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">bytes</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthReservation"><span class="Identifier">BandwidthReservation</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Reserve a framed transfer that can still be cancelled before I/O. Wait for its budget, then either transfer the bytes or refund it. An unlimited direction returns nil, accepted by both operations.
+
+  </dd>
+</div>
+
+</div>
+<div id="setTransferWeight-procs-all">
+  <div id="setTransferWeight,BandwidthLimiter,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#setTransferWeight%2CBandwidthLimiter%2Cint"><span class="Identifier">setTransferWeight</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">weight</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Assign a relative weight to future requests. Existing grants are valid.
+
   </dd>
 </div>
 
@@ -339,12 +414,13 @@
 <div id="updateLimits-procs-all">
   <div id="updateLimits,BandwidthLimiter,int,int,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#updateLimits%2CBandwidthLimiter%2Cint%2Cint%2Cint"><span class="Identifier">updateLimits</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">uploadBps</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span>
-                  <span class="Identifier">downloadBps</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">percent</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                  <span class="Identifier">downloadBps</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">percent</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Update rate limits at runtime (e.g., user changes settings). Pass 0 for any parameter to leave it unchanged. Pass -1 for uploadBps/downloadBps to disable that limit.
-    
+
+    Update rate limits at runtime. Zero preserves a setting and -1 disables a direction. A live rate change preserves existing credit or debt.
+
   </dd>
 </div>
 
@@ -352,11 +428,21 @@
 <div id="waitForBudget-procs-all">
   <div id="waitForBudget,BandwidthLimiter,Direction">
   <dt><pre><span class="Keyword">proc</span> <a href="#waitForBudget%2CBandwidthLimiter%2CDirection"><span class="Identifier">waitForBudget</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Wait for earlier charges without deducting any new bytes.
+
+  </dd>
+</div>
+<div id="waitForBudget,BandwidthReservation">
+  <dt><pre><span class="Keyword">proc</span> <a href="#waitForBudget%2CBandwidthReservation"><span class="Identifier">waitForBudget</span></a><span class="Other">(</span><span class="Identifier">ticket</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthReservation"><span class="Identifier">BandwidthReservation</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Wait for this transfer's turn. A refunded ticket also wakes its owner.
+
   </dd>
 </div>
 
@@ -371,10 +457,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:25 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

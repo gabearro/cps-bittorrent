@@ -33,6 +33,9 @@ proc makeBlockData(pieceIdx: int, offset: int, length: int, pieceLength: int): s
 
 const BlockSize = 16384
 
+proc peerId(n: byte): array[20, byte] =
+  result[0] = n
+
 # ============================================================
 # Test: consensus initialization on first block receipt
 # ============================================================
@@ -58,7 +61,7 @@ block testCrcRecording:
   let pm = newPieceManager(info, trackAgreement = true)
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
 
   let expectedCrc = crc32c(blk0.toOpenArrayByte(0, blk0.len - 1))
   assert pm.pieces[0].consensus.blockAgreements[0].crc == expectedCrc
@@ -75,16 +78,25 @@ block testAgreementMatch:
   let pm = newPieceManager(info, trackAgreement = true)
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
 
   # Simulate racing duplicate with identical data
-  let agreed = pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1))
+  let agreed = pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1), peerId(2))
   assert agreed, "identical data should agree"
   assert pm.pieces[0].consensus.blockAgreements[0].agreeCount == 1
   assert pm.pieces[0].consensus.agreedBlockCount == 1
 
+  # A replay, the original source, an anonymous peer and malformed offsets
+  # must not turn a single match into multiple independent votes.
+  for id in 0'u8 .. 2'u8:
+    doAssert not pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.high), peerId(id))
+  doAssert not pm.checkBlockAgreement(0, 1, blk0.toOpenArrayByte(0, blk0.high), peerId(3))
+  doAssert not pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, 5), peerId(3))
+  doAssert pm.pieces[0].blockNeedsAgreement(0, 3)
+  pm.pieces[0].consensus.blockAgreements[0].crc = 0
+
   # Second agreement from a third peer
-  let agreed2 = pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1))
+  let agreed2 = pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1), peerId(3))
   assert agreed2
   assert pm.pieces[0].consensus.blockAgreements[0].agreeCount == 2
 
@@ -98,13 +110,14 @@ block testAgreementMismatch:
   let pm = newPieceManager(info, trackAgreement = true)
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
 
-  # Simulate racing duplicate with different data
+  # A checksum collision cannot turn different bytes into a match.
   var badData = newString(BlockSize)
   for i in 0 ..< BlockSize:
     badData[i] = 'X'
-  let agreed = pm.checkBlockAgreement(0, 0, badData.toOpenArrayByte(0, badData.len - 1))
+  pm.pieces[0].consensus.blockAgreements[0].crc = crc32c(badData.toOpenArrayByte(0, badData.high))
+  let agreed = pm.checkBlockAgreement(0, 0, badData.toOpenArrayByte(0, badData.len - 1), peerId(2))
   assert not agreed, "different data should not agree"
   assert pm.pieces[0].consensus.blockAgreements[0].agreeCount == 0
   assert pm.pieces[0].consensus.agreedBlockCount == 0
@@ -121,8 +134,8 @@ block testThresholdNotMet:
   # Receive both blocks (piece completes)
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  let complete = pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  let complete = pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   assert complete
   assert pm.pieces[0].state == psComplete
 
@@ -140,13 +153,13 @@ block testThresholdMet:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  let complete = pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  let complete = pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   assert complete
 
   # Simulate agreement on both blocks
-  discard pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1))
-  discard pm.checkBlockAgreement(0, BlockSize, blk1.toOpenArrayByte(0, blk1.len - 1))
+  discard pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1), peerId(2))
+  discard pm.checkBlockAgreement(0, BlockSize, blk1.toOpenArrayByte(0, blk1.len - 1), peerId(2))
 
   # minAgreePeers=2 means agreeCount >= 1, and both blocks agree → 2 >= 2
   assert pm.meetsOptimisticThreshold(0, 2, 2)
@@ -166,12 +179,12 @@ block testThresholdPartialAgreement:
   for i in 0 ..< 4:
     let off = i * BlockSize
     let blk = makeBlockData(0, off, BlockSize, 65536)
-    discard pm.receiveBlock(0, off, blk)
+    discard pm.receiveBlock(0, off, blk, peerId(1))
   assert pm.pieces[0].state == psComplete
 
   # Agreement on only 1 of 4 blocks — below threshold of 2
   let blk0 = makeBlockData(0, 0, BlockSize, 65536)
-  discard pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1))
+  discard pm.checkBlockAgreement(0, 0, blk0.toOpenArrayByte(0, blk0.len - 1), peerId(2))
 
   assert not pm.meetsOptimisticThreshold(0, 2, 2), "1 agreed < 2 required"
   # But with threshold of 1, should pass
@@ -188,15 +201,18 @@ block testMarkOptimistic:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   assert pm.pieces[0].state == psComplete
 
   pm.markOptimistic(0)
   assert pm.pieces[0].state == psOptimistic
+  doAssert not pm.pieces[0].optimisticVerified
   assert pm.optimisticCount == 1
-  assert pm.isComplete  # single piece torrent, optimistic counts as complete
-  assert pm.progress == 1.0
+  doAssert not pm.isComplete
+  doAssert pm.progress == 0.0 and pm.bytesRemaining == info.totalLength
+  doAssert pm.optimisticBytes == info.totalLength and pm.optimisticAccepted == 1
+  doAssert pm.optimisticVerified == 0 and pm.optimisticFailed == 0
 
   echo "PASS: markOptimistic state transition"
 
@@ -209,17 +225,41 @@ block testOptimisticVerifySuccess:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   pm.markOptimistic(0)
 
   pm.applyOptimisticVerification(0, true)
   assert pm.pieces[0].state == psVerified
+  doAssert pm.pieces[0].optimisticVerified and hasPiece(pm.generateBitfield(), 0)
   assert pm.verifiedCount == 1
   assert pm.optimisticCount == 0
   assert pm.isComplete
+  doAssert pm.optimisticVerified == 1 and pm.optimisticBytes == 0
 
   echo "PASS: applyOptimisticVerification — success"
+
+block verifiedOrigin:
+  let pm = newPieceManager(makeTorrentInfo(BlockSize, BlockSize))
+  let data = makeBlockData(0, 0, BlockSize, BlockSize)
+  doAssert not pm.pieces[0].optimisticVerified
+  for i in 0 .. 2:
+    doAssert pm.receiveBlock(0, 0, data)
+    pm.markOptimistic(0)
+    pm.applyOptimisticVerification(0, true)
+    doAssert pm.pieces[0].optimisticVerified and pm.isComplete
+    case i
+    of 0: pm.resetPiece(0)
+    of 1:
+      pm.failPiece(0)
+      doAssert not pm.pieces[0].optimisticVerified
+      pm.resetPiece(0)
+    else: pm.failAndResetPiece(0)
+    doAssert not pm.pieces[0].optimisticVerified and not pm.isComplete
+  doAssert pm.receiveBlock(0, 0, data) and pm.verifyPiece(0)
+  doAssert pm.pieces[0].state == psVerified and not pm.pieces[0].optimisticVerified
+  doAssert pm.optimisticVerified == 3 and pm.verifiedCount == 1
+  echo "PASS: invalidation clears background origin without losing session counts"
 
 # ============================================================
 # Test: applyOptimisticVerification — failure (rollback)
@@ -230,16 +270,18 @@ block testOptimisticVerifyFailure:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   pm.markOptimistic(0)
 
   pm.applyOptimisticVerification(0, false)
   assert pm.pieces[0].state == psFailed
+  doAssert not pm.pieces[0].optimisticVerified
   assert pm.verifiedCount == 0
   assert pm.optimisticCount == 0
   assert pm.completedCount == 0
   assert pm.downloaded == 0  # bytes subtracted
+  doAssert pm.optimisticFailed == 1 and pm.optimisticBytes == 0
   assert not pm.isComplete
   # All blocks reset to empty
   for blk in pm.pieces[0].blocks:
@@ -252,9 +294,9 @@ block testOptimisticVerifyFailure:
   echo "PASS: applyOptimisticVerification — failure (rollback)"
 
 # ============================================================
-# Test: generateBitfield includes optimistic pieces
+# Test: generateBitfield excludes optimistic pieces
 # ============================================================
-block testBitfieldIncludesOptimistic:
+block testBitfieldExcludesOptimistic:
   let info = makeTorrentInfo(65536, 32768)  # 2 pieces
   let pm = newPieceManager(info)
 
@@ -274,9 +316,9 @@ block testBitfieldIncludesOptimistic:
 
   let bf = pm.generateBitfield()
   assert hasPiece(bf, 0), "verified piece in bitfield"
-  assert hasPiece(bf, 1), "optimistic piece in bitfield"
+  assert not hasPiece(bf, 1), "optimistic piece in bitfield"
 
-  echo "PASS: generateBitfield includes optimistic pieces"
+  echo "PASS: generateBitfield excludes optimistic pieces"
 
 # ============================================================
 # Test: getNeededBlocks / selectPiece skip optimistic
@@ -325,7 +367,7 @@ block testEndgameSkipsOptimistic:
   pm.markBlockRequested(1, BlockSize)
 
   # Should be in endgame: only 1 piece remaining, all blocks requested
-  assert pm.piecesRemaining == 1
+  assert pm.piecesRemaining == 2  # both pieces pending verification
   assert pm.inEndgame
 
   echo "PASS: inEndgame skips optimistic"
@@ -339,8 +381,8 @@ block testResetOptimistic:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   pm.markOptimistic(0)
   assert pm.optimisticCount == 1
 
@@ -360,21 +402,22 @@ block testSinglePeerNoOptimistic:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   assert pm.pieces[0].state == psComplete
 
   # No agreement data at all — single peer download
   assert not pm.meetsOptimisticThreshold(0, 2, 1)
-  # With 0 blocks required, passes vacuously
-  assert pm.meetsOptimisticThreshold(0, 2, 0)
+  # Invalid thresholds cannot turn off the distinct-peer requirement.
+  doAssert not pm.meetsOptimisticThreshold(0, 2, 0)
+  doAssert not pm.meetsOptimisticThreshold(0, 1, 1)
   # Any positive threshold requires actual agreement
   assert not pm.meetsOptimisticThreshold(0, 2, 1)
 
   echo "PASS: single peer — threshold behavior"
 
 # ============================================================
-# Test: getPieceData works for optimistic pieces
+# Test: getPieceData rejects optimistic pieces
 # ============================================================
 block testGetPieceDataOptimistic:
   let info = makeTorrentInfo(32768, 32768)
@@ -382,14 +425,32 @@ block testGetPieceDataOptimistic:
 
   let blk0 = makeBlockData(0, 0, BlockSize, 32768)
   let blk1 = makeBlockData(0, BlockSize, BlockSize, 32768)
-  discard pm.receiveBlock(0, 0, blk0)
-  discard pm.receiveBlock(0, BlockSize, blk1)
+  discard pm.receiveBlock(0, 0, blk0, peerId(1))
+  discard pm.receiveBlock(0, BlockSize, blk1, peerId(1))
   pm.markOptimistic(0)
 
   let data = pm.getPieceData(0)
-  assert data.len == 32768, "getPieceData returns data for optimistic piece"
+  doAssert data.len == 0 and pm.pieces[0].data.len == 32768
+  pm.applyOptimisticVerification(0, true)
+  doAssert pm.getPieceData(0) == blk0 & blk1
 
-  echo "PASS: getPieceData works for optimistic pieces"
+  echo "PASS: getPieceData rejects optimistic pieces"
+
+block shortTail:
+  let pm = newPieceManager(makeTorrentInfo(BlockSize + 7, BlockSize), trackAgreement = true)
+  doAssert pm.receiveBlock(1, 0, "1234567", peerId(1))
+  pm.markOptimistic(1)
+  doAssert pm.optimisticBytes == 7 and pm.bytesRemaining == BlockSize + 7
+  doAssert pm.receiveBlock(0, 0, newString(BlockSize), peerId(1))
+  pm.markOptimistic(0)
+  doAssert pm.optimisticBytes == BlockSize + 7 and pm.progress == 0
+  pm.applyOptimisticVerification(1, true)
+  doAssert pm.optimisticBytes == BlockSize and pm.bytesRemaining == BlockSize
+  pm.resetPiece(0)
+  doAssert pm.optimisticBytes == 0 and pm.optimisticFailed == 0
+  doAssert pm.optimisticAccepted == 2 and pm.optimisticVerified == 1
+  doAssert pm.pieces[0].consensus.blockAgreements.len == 0
+  echo "PASS: short-tail bytes and cancellation are accounted exactly once"
 
 echo ""
 echo "All optimistic verification tests passed."

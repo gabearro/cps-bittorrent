@@ -60,6 +60,12 @@
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#ClientConfig" title="ClientConfig = object
   downloadDir*: string
+  metadataOnly*: bool        ## Publish verified metainfo and stop before opening storage
+  resumeDir*: string         ## Optional private checkpoint folder. Empty always hashes on startup.
+  expectedVolumeId*: string  ## Saved storageVolumeId for a macOS /Volumes download
+  seedSource*: SeedSourceKind ## Verify and share originals read-only, or use ordinary download storage
+  fileCacheBudget*: FileCacheBudget ## Optional process-wide limit for cached payload handles, shared by reference
+  sharedDestinations*: DownloadDestinations ## Optional group for excluding overlapping writers
   listenPort*: uint16
   maxPeers*: int
   uploadBandwidth*: int      ## Total upload bandwidth in bytes/sec (0 = auto-detect)
@@ -75,31 +81,41 @@
   encryptionMode*: EncryptionMode
   sharedListener*: TcpListener ## Shared TCP listener (nil = create own)
   sharedUtpMgr*: UtpManager  ## Shared uTP manager (nil = create own)
-  sharedLsdSock*: UdpSocket  ## Shared LSD socket (nil = create own)
+  sharedLsdSock*: UdpSocket  ## Borrow LsdDispatcher.socket or use nil for a dedicated receiver
   sharedNatMgr*: NatManager  ## Shared NAT manager (nil = create own)
+  sharedDht*: DhtService     ## Optional shared routing and UDP transport
   enableRacing*: bool        ## Enable block racing (request from multiple peers)
   maxRacersPerBlock*: int    ## Max concurrent requesters per block (default 3)
   raceSlowPeerSec*: float    ## Race blocks from peers silent &gt; N seconds (default 5.0)
-  enableOptimisticVerification*: bool ## Use peer consensus as fast verification proxy
+  enableDiskPipeline*: bool  ## Hash in parallel with serialized payload I/O
+  diskQueueBytes*: int       ## Includes active writes. Allow at least one piece.
+  partialBytes*: int ## Active multi-block budget. Zero or negative uses 32 MiB.
+                     ## Also retain half for idle work, at least one piece in
+                     ## each pool, plus one slot shared by seeks and large pieces.
+  diskHashWorkers*: int      ## Concurrent hash jobs on the blocking pool (1..8)
+  enableOptimisticVerification*: bool ## Queue agreed pieces for background hashing
   optimisticMinAgreePeers*: int ## Min total peers that must agree (default 2)
   optimisticMinAgreeBlocks*: int ## Min absolute number of agreed blocks needed (default 3)">ClientConfig</a></li>
 <li><a class="reference" href="#ClientEvent" title="ClientEvent = object
   case kind*: ClientEventKind
-  of cekStarted, cekCompleted, cekStopped:
+  of cekStarted, cekCompleted, cekStopped, cekMetadataReady:
     nil
   of cekPieceVerified:
     pieceIndex*: int
-    pieceState*: PieceState  ## State at time of event (psOptimistic or psVerified)
+    pieceState*: PieceState  ## psVerified, emitted only after the hash and disk write succeed
   of cekProgress:
     completedPieces*: int
     totalPieces*: int
-    downloadRate*: float     ## bytes/sec
-    uploadRate*: float
+    downloadRate*: float     ## Wire bytes/sec, including protocol overhead
+    uploadRate*: float       ## Wire bytes/sec, including protocol overhead
+    payloadDownloadRate*: float ## Piece and web seed data bytes/sec
+    payloadUploadRate*: float ## Successfully written piece bytes/sec
     peerCount*: int
   of cekPeerConnected, cekPeerDisconnected:
     peerAddr*: string
   of cekError, cekInfo:
     errMsg*: string
+    retrying*: bool          ## A transient operation failed and will be retried.
   of cekTrackerResponse:
     newPeers*: int
     seeders*: int
@@ -110,9 +126,41 @@
 <li><a class="reference" href="#ClientEventKind" title="ClientEventKind = enum
   cekStarted, cekPieceVerified, cekProgress, cekPeerConnected,
   cekPeerDisconnected, cekCompleted, cekError, cekInfo, ## Informational status messages (DHT, etc.)
-  cekStopped, cekTrackerResponse, cekPieceStateChanged ## Piece state update (optimistic→verified/failed) without counter change">ClientEventKind</a></li>
+  cekStopped, cekTrackerResponse, cekPieceStateChanged, ## Entering or discarding a candidate without verified progress
+  cekMetadataReady           ## Metadata-only preview is ready in client.metainfo">ClientEventKind</a></li>
 <li><a class="reference" href="#ClientState" title="ClientState = enum
   csIdle, csStarting, csDownloading, csSeeding, csStopping, csStopped">ClientState</a></li>
+<li><a class="reference" href="#DhtService" title="DhtService = ref object
+  saveError*: string         ## Last cache failure, cleared by a successful save">DhtService</a></li>
+<li><a class="reference" href="#DiskStats" title="DiskStats = object
+  queueDepth*, queueBytes*, queueLimit*: int
+  readQueueDepth*, hashing*: int
+  waitMs*: float             ## Smoothed delay from submission to hash start.
+  hashBytesPerSec*, writeBytesPerSec*, readBytesPerSec*: float
+  cacheHits*, cacheMisses*, writeBatches*: int64">DiskStats</a></li>
+<li><a class="reference" href="#DownloadDestinations" title="DownloadDestinations = ref object">DownloadDestinations</a></li>
+<li><a class="reference" href="#DownloadReservation" title="DownloadReservation = ref object">DownloadReservation</a></li>
+<li><a class="reference" href="#LsdClientLookup" title="LsdClientLookup = proc (infoHash: array[20, byte]): TorrentClient {.closure.}">LsdClientLookup</a></li>
+<li><a class="reference" href="#LsdDispatcher" title="LsdDispatcher = ref object
+  socket*: UdpSocket         ## Borrow this socket when configuring each client.">LsdDispatcher</a></li>
+<li><a class="reference" href="#PieceRequests" title="PieceRequests = object
+  requestCount*, receivedBlocks*, totalBlocks*: int
+  peers*: seq[string]">PieceRequests</a></li>
+<li><a class="reference" href="#PieceVerification" title="PieceVerification = object
+  pieceIndex*: int
+  verifiedAt*: float         ## Unix seconds at completion.
+  hashMs*, writeMs*, waitMs*: float
+  contributors*: seq[string] ## At most four recent sources.
+  valid*, optimistic*: bool">PieceVerification</a></li>
+<li><a class="reference" href="#PlaybackPendingError" title="PlaybackPendingError = object of StorageError">PlaybackPendingError</a></li>
+<li><a class="reference" href="#PlaybackWindow" title="PlaybackWindow = object
+  active*: bool
+  fileIndex*: int
+  offset*, length*, bytesPerSecond*, readyBytes*: int64">PlaybackWindow</a></li>
+<li><a class="reference" href="#RequestStats" title="RequestStats = object
+  targetRequests*, pendingRequests*: int
+  sampleRequests*, sampledPieces*, sampleSpacing*: int
+  duplicateBytes*, sampledBytes*: int64">RequestStats</a></li>
 <li><a class="reference" href="#TorrentClient" title="TorrentClient = ref object
   config*: ClientConfig
   metainfo*: TorrentMetainfo
@@ -120,7 +168,9 @@
   peerId*: array[20, byte]
   pieceMgr*: PieceManager
   storageMgr*: StorageManager
+  initialCheckComplete*: bool ## The piece map reflects disk, even after stop.
   events*: AsyncChannel[ClientEvent]
+  availability*: seq[int]    ## Per-piece availability. Read only while holding mtx.
   connectedPeerCount*: int   ## Active (handshaked) peers
   halfOpenCount*: int        ## Connection attempts in progress
   rawInfoDict*: string       ## Raw bencoded info dict (for serving metadata)
@@ -135,14 +185,15 @@
   lsdAnnounceCount*: int
   lsdPeersDiscovered*: int
   lsdLastError*: string
-  trackerRuntime*: Table[string, TrackerRuntime]
+  trackerRuntime*: Table[string, TrackerRuntime] ## One aggregate row per URL
   webSeedBytes*: int64
   webSeedFailures*: int
   webSeedActiveUrl*: string
   selectedFiles*: HashSet[int]
   selectedPiecesMask*: seq[bool] ## true = piece selected for download
   highPriorityPiecesMask*: seq[bool] ## true = piece should be prioritized
-  filePriorities*: Table[int, string] ## index -&gt; high | normal | skip
+  sequentialPiecesMask*: seq[bool] ## Prefer file order when streaming
+  filePriorities*: Table[int, string] ## index -&gt; sequential | high | normal | skip
   bandwidthLimiter*: BandwidthLimiter
   wireDownloaded*: int64
   wireUploaded*: int64
@@ -159,7 +210,8 @@
   nextAnnounce*: float
   lastScrape*: float
   nextScrape*: float
-  errorText*: string">TrackerRuntime</a></li>
+  errorText*: string
+  scrapeError*: string       ## Last scrape failure, independent of announce status">TrackerRuntime</a></li>
 <li><a class="reference" href="#UtpReconnectSnapshot" title="UtpReconnectSnapshot = object
   peerBitfield*: seq[byte]
   extensions*: ExtensionRegistry
@@ -201,24 +253,67 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">defaultConfig
+      <ul class="simple nested-toc-section">clearPlaybackWindow
+  <li><a class="reference" href="#clearPlaybackWindow%2CTorrentClient" title="clearPlaybackWindow(client: TorrentClient): CpsVoidFuture">clearPlaybackWindow(client: TorrentClient): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">close
+  <li><a class="reference" href="#close%2CLsdDispatcher" title="close(dispatcher: LsdDispatcher)">close(dispatcher: LsdDispatcher)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">configureFiles
+  <li><a class="reference" href="#configureFiles%2CTorrentClient%2Cseq%5Bstring%5D" title="configureFiles(client: TorrentClient; priorities: seq[string])">configureFiles(client: TorrentClient; priorities: seq[string])</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">defaultConfig
   <li><a class="reference" href="#defaultConfig" title="defaultConfig(): ClientConfig">defaultConfig(): ClientConfig</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">dhtNodeCount
-  <li><a class="reference" href="#dhtNodeCount%2CTorrentClient" title="dhtNodeCount(client: TorrentClient): int">dhtNodeCount(client: TorrentClient): int</a></li>
+  <li><a class="reference" href="#dhtNodeCount%2CDhtService" title="dhtNodeCount(client: DhtService): int">dhtNodeCount(client: DhtService): int</a></li>
+<li><a class="reference" href="#dhtNodeCount%2CTorrentClient" title="dhtNodeCount(client: TorrentClient): int">dhtNodeCount(client: TorrentClient): int</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">dhtPendingKey
   <li><a class="reference" href="#dhtPendingKey%2Cstring%2Cstring%2Cint" title="dhtPendingKey(transId, ip: string; port: int): string">dhtPendingKey(transId, ip: string; port: int): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">diskStats
+  <li><a class="reference" href="#diskStats%2CTorrentClient" title="diskStats(client: TorrentClient): DiskStats">diskStats(client: TorrentClient): DiskStats</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">drainDisk
+  <li><a class="reference" href="#drainDisk%2CTorrentClient" title="drainDisk(client: TorrentClient): CpsVoidFuture">drainDisk(client: TorrentClient): CpsVoidFuture</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">handleIncomingPeer
-  <li><a class="reference" href="#handleIncomingPeer%2CTorrentClient%2CAsyncStream%2Cstring%2Cuint16%2CTransportKind" title="handleIncomingPeer(client: TorrentClient; stream: AsyncStream;
+  <li><a class="reference" href="#handleIncomingPeer%2CTorrentClient%2CAsyncStream%2Cstring%2Cuint16%2CTransportKind%2Cuint32" title="handleIncomingPeer(client: TorrentClient; stream: AsyncStream;
                    ip: string = &quot;incoming&quot;; port: uint16 = 0;
-                   transport: TransportKind = ptTcp)">handleIncomingPeer(client: TorrentClient; stream: AsyncStream;
+                   transport: TransportKind = ptTcp;
+                   negotiatedCrypto: uint32 = 0)">handleIncomingPeer(client: TorrentClient; stream: AsyncStream;
                    ip: string = &quot;incoming&quot;; port: uint16 = 0;
-                   transport: TransportKind = ptTcp)</a></li>
+                   transport: TransportKind = ptTcp;
+                   negotiatedCrypto: uint32 = 0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">metadataProgress
+  <li><a class="reference" href="#metadataProgress%2CTorrentClient" title="metadataProgress(client: TorrentClient): tuple[pieces, received: int]">metadataProgress(client: TorrentClient): tuple[pieces, received: int]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">newDhtService
+  <li><a class="reference" href="#newDhtService%2Cstring%2Cseq%5BDhtNode%5D%2Cstring" title="newDhtService(statePath = &quot;&quot;; bootstrapNodes: seq[DhtNode] = @[];
+              bindAddress = &quot;&quot;): DhtService">newDhtService(statePath = &quot;&quot;; bootstrapNodes: seq[DhtNode] = @[];
+              bindAddress = &quot;&quot;): DhtService</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">newDownloadDestinations
+  <li><a class="reference" href="#newDownloadDestinations" title="newDownloadDestinations(): DownloadDestinations">newDownloadDestinations(): DownloadDestinations</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">newLsdDispatcher
+  <li><a class="reference" href="#newLsdDispatcher%2CLsdClientLookup%2Cstring" title="newLsdDispatcher(lookup: LsdClientLookup; port = LsdPort;
+                 interfaceIp = &quot;0.0.0.0&quot;): LsdDispatcher">newLsdDispatcher(lookup: LsdClientLookup; port = LsdPort;
+                 interfaceIp = &quot;0.0.0.0&quot;): LsdDispatcher</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">newMagnetClient
@@ -229,6 +324,7 @@
                 displayName: string = &quot;&quot;;
                 config: ClientConfig = defaultConfig();
                 selectedFiles: seq[int] = @[]): TorrentClient</a></li>
+<li><a class="reference" href="#newMagnetClient%2CMagnetLink%2CClientConfig" title="newMagnetClient(magnet: MagnetLink; config: ClientConfig = defaultConfig()): TorrentClient">newMagnetClient(magnet: MagnetLink; config: ClientConfig = defaultConfig()): TorrentClient</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">newTorrentClient
@@ -237,12 +333,74 @@
                  config: ClientConfig = defaultConfig()): TorrentClient</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">payloadBytesReceived
+  <li><a class="reference" href="#payloadBytesReceived%2CTorrentClient" title="payloadBytesReceived(client: TorrentClient): int64">payloadBytesReceived(client: TorrentClient): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">pieceRequests
+  <li><a class="reference" href="#pieceRequests%2CTorrentClient%2Cint" title="pieceRequests(client: TorrentClient; pi: int): PieceRequests">pieceRequests(client: TorrentClient; pi: int): PieceRequests</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">playbackWindow
+  <li><a class="reference" href="#playbackWindow%2CTorrentClient" title="playbackWindow(client: TorrentClient): PlaybackWindow">playbackWindow(client: TorrentClient): PlaybackWindow</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">readPlayback
+  <li><a class="reference" href="#readPlayback%2CTorrentClient%2Cint%2Cint64%2Cint" title="readPlayback(client: TorrentClient; fileIndex: int; offset: int64; length: int): CpsFuture[
+    string]">readPlayback(client: TorrentClient; fileIndex: int; offset: int64; length: int): CpsFuture[
+    string]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recentVerifications
+  <li><a class="reference" href="#recentVerifications%2CTorrentClient%2Cint" title="recentVerifications(client: TorrentClient; limit: int = 32): seq[
+    PieceVerification]">recentVerifications(client: TorrentClient; limit: int = 32): seq[
+    PieceVerification]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">recheckAllPieces
   <li><a class="reference" href="#recheckAllPieces%2CTorrentClient" title="recheckAllPieces(client: TorrentClient): CpsVoidFuture">recheckAllPieces(client: TorrentClient): CpsVoidFuture</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">releaseDestination
+  <li><a class="reference" href="#releaseDestination%2CDownloadReservation" title="releaseDestination(claim: DownloadReservation)">releaseDestination(claim: DownloadReservation)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">requestStats
+  <li><a class="reference" href="#requestStats%2CTorrentClient" title="requestStats(client: TorrentClient): RequestStats">requestStats(client: TorrentClient): RequestStats</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">requestTarget
+  <li><a class="reference" href="#requestTarget%2CTorrentClient%2CPeerConn" title="requestTarget(client: TorrentClient; peer: PeerConn): int">requestTarget(client: TorrentClient; peer: PeerConn): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">reserveDestination
+  <li><a class="reference" href="#reserveDestination%2CDownloadDestinations%2Cstring" title="reserveDestination(registry: DownloadDestinations; baseDir: string): DownloadReservation">reserveDestination(registry: DownloadDestinations; baseDir: string): DownloadReservation</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">routeLsdDatagram
+  <li><a class="reference" href="#routeLsdDatagram%2CLsdDispatcher%2CRawDatagram" title="routeLsdDatagram(dispatcher: LsdDispatcher; packet: RawDatagram): int">routeLsdDatagram(dispatcher: LsdDispatcher; packet: RawDatagram): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">save
+  <li><a class="reference" href="#save%2CDhtService" title="save(service: DhtService): CpsVoidFuture">save(service: DhtService): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">setFilePriorities
+  <li><a class="reference" href="#setFilePriorities%2CTorrentClient%2Cseq%5Bstring%5D" title="setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture">setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">setFilePriority
   <li><a class="reference" href="#setFilePriority%2CTorrentClient%2Cint%2Cstring" title="setFilePriority(client: TorrentClient; fileIndex: int; priority: string): CpsVoidFuture">setFilePriority(client: TorrentClient; fileIndex: int; priority: string): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">setPlaybackWindow
+  <li><a class="reference" href="#setPlaybackWindow%2CTorrentClient%2Cint%2Cint64%2Cint64%2Cint64" title="setPlaybackWindow(client: TorrentClient; fileIndex: int; offset, length: int64;
+                  bytesPerSecond: int64 = 0): CpsVoidFuture">setPlaybackWindow(client: TorrentClient; fileIndex: int; offset, length: int64;
+                  bytesPerSecond: int64 = 0): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">shutdown
+  <li><a class="reference" href="#shutdown%2CDhtService" title="shutdown(service: DhtService): CpsVoidFuture">shutdown(service: DhtService): CpsVoidFuture</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">start
@@ -251,6 +409,26 @@
 </ul>
 <ul class="simple nested-toc-section">stop
   <li><a class="reference" href="#stop%2CTorrentClient" title="stop(client: TorrentClient)">stop(client: TorrentClient)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">storagePressure
+  <li><a class="reference" href="#storagePressure%2CTorrentClient" title="storagePressure(client: TorrentClient): float">storagePressure(client: TorrentClient): float</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">wantedBytes
+  <li><a class="reference" href="#wantedBytes%2CTorrentClient" title="wantedBytes(client: TorrentClient): int64">wantedBytes(client: TorrentClient): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">wantedBytesRemaining
+  <li><a class="reference" href="#wantedBytesRemaining%2CTorrentClient" title="wantedBytesRemaining(client: TorrentClient): int64">wantedBytesRemaining(client: TorrentClient): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">wantedComplete
+  <li><a class="reference" href="#wantedComplete%2CTorrentClient" title="wantedComplete(client: TorrentClient): bool">wantedComplete(client: TorrentClient): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">wantedProgress
+  <li><a class="reference" href="#wantedProgress%2CTorrentClient" title="wantedProgress(client: TorrentClient): float">wantedProgress(client: TorrentClient): float</a></li>
 
 </ul>
 
@@ -274,16 +452,16 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BitTorrent client orchestrator.</p>
 <p>Manages tracker communication, peer connections, piece downloading, and disk I/O. This is the top-level API for the BitTorrent client.</p>
-</p>
+Private disk queue. Included by client.nim. All scheduling and statistics live on the torrent executor. Only immutable piece inputs, the stop signal and the exclusively held storage handles cross into the blocking pool.Included by client.nim after finishPiece. Ordinary peer processing never holds the client lock while waiting for a background hash, read or write. Recheck and selection changes explicitly fence outstanding I/O under the lock before taking exclusive ownership of the file handles.Shared, bounded KRPC rounds. Each client owns only its current shortlist and tokens. A new round rejoins the same FIFO as every other torrent.Service lifecycle. A torrent owns its stop signal, peer queue and lookup timers. The last departure joins the shared receiver before permitting a fresh subscription to replace the transport.</p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="tracker.html">tracker</a>, <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="pieces.html">pieces</a>, <a class="reference external" href="peer.html">peer</a>, <a class="reference external" href="storage.html">storage</a>, <a class="reference external" href="utp_stream.html">utp_stream</a>, <a class="reference external" href="extensions.html">extensions</a>, <a class="reference external" href="metadata.html">metadata</a>, <a class="reference external" href="pex.html">pex</a>, <a class="reference external" href="peerid.html">peerid</a>, <a class="reference external" href="dht.html">dht</a>, <a class="reference external" href="holepunch.html">holepunch</a>, <a class="reference external" href="fast_extension.html">fast_extension</a>, <a class="reference external" href="webseed.html">webseed</a>, <a class="reference external" href="lsd.html">lsd</a>, <a class="reference external" href="utils.html">utils</a>, <a class="reference external" href="mse.html">mse</a>, <a class="reference external" href="sha1.html">sha1</a>, <a class="reference external" href="peer_priority.html">peer_priority</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>
+    <a class="reference external" href="bencode.html">bencode</a>, <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="tracker.html">tracker</a>, <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="pieces.html">pieces</a>, <a class="reference external" href="peer.html">peer</a>, <a class="reference external" href="storage.html">storage</a>, <a class="reference external" href="utp_stream.html">utp_stream</a>, <a class="reference external" href="extensions.html">extensions</a>, <a class="reference external" href="metadata.html">metadata</a>, <a class="reference external" href="hash_exchange.html">hash_exchange</a>, <a class="reference external" href="pex.html">pex</a>, <a class="reference external" href="peerid.html">peerid</a>, <a class="reference external" href="dht.html">dht</a>, <a class="reference external" href="dht_cache.html">dht_cache</a>, <a class="reference external" href="holepunch.html">holepunch</a>, <a class="reference external" href="fast_extension.html">fast_extension</a>, <a class="reference external" href="webseed.html">webseed</a>, <a class="reference external" href="lsd.html">lsd</a>, <a class="reference external" href="utils.html">utils</a>, <a class="reference external" href="mse.html">mse</a>, <a class="reference external" href="peer_priority.html">peer_priority</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -292,6 +470,12 @@
     <div id="ClientConfig">
   <dt><pre><a href="client.html#ClientConfig"><span class="Identifier">ClientConfig</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">downloadDir</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">metadataOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Publish verified metainfo and stop before opening storage</span>
+  <span class="Identifier">resumeDir</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>         <span class="Comment">## Optional private checkpoint folder. Empty always hashes on startup.</span>
+  <span class="Identifier">expectedVolumeId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>  <span class="Comment">## Saved storageVolumeId for a macOS /Volumes download</span>
+  <span class="Identifier">seedSource</span><span class="Operator">*</span><span class="Other">:</span> <a href="storage.html#SeedSourceKind"><span class="Identifier">SeedSourceKind</span></a> <span class="Comment">## Verify and share originals read-only, or use ordinary download storage</span>
+  <span class="Identifier">fileCacheBudget</span><span class="Operator">*</span><span class="Other">:</span> <a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> <span class="Comment">## Optional process-wide limit for cached payload handles, shared by reference</span>
+  <span class="Identifier">sharedDestinations</span><span class="Operator">*</span><span class="Other">:</span> <a href="client.html#DownloadDestinations"><span class="Identifier">DownloadDestinations</span></a> <span class="Comment">## Optional group for excluding overlapping writers</span>
   <span class="Identifier">listenPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">maxPeers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">uploadBandwidth</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Total upload bandwidth in bytes/sec (0 = auto-detect)</span>
@@ -307,38 +491,48 @@
   <span class="Identifier">encryptionMode</span><span class="Operator">*</span><span class="Other">:</span> <a href="mse.html#EncryptionMode"><span class="Identifier">EncryptionMode</span></a>
   <span class="Identifier">sharedListener</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">TcpListener</span> <span class="Comment">## Shared TCP listener (nil = create own)</span>
   <span class="Identifier">sharedUtpMgr</span><span class="Operator">*</span><span class="Other">:</span> <a href="utp_stream.html#UtpManager"><span class="Identifier">UtpManager</span></a>  <span class="Comment">## Shared uTP manager (nil = create own)</span>
-  <span class="Identifier">sharedLsdSock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">UdpSocket</span>  <span class="Comment">## Shared LSD socket (nil = create own)</span>
+  <span class="Identifier">sharedLsdSock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">UdpSocket</span>  <span class="Comment">## Borrow LsdDispatcher.socket or use nil for a dedicated receiver</span>
   <span class="Identifier">sharedNatMgr</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">NatManager</span>  <span class="Comment">## Shared NAT manager (nil = create own)</span>
+  <span class="Identifier">sharedDht</span><span class="Operator">*</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a>     <span class="Comment">## Optional shared routing and UDP transport</span>
   <span class="Identifier">enableRacing</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Enable block racing (request from multiple peers)</span>
   <span class="Identifier">maxRacersPerBlock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>    <span class="Comment">## Max concurrent requesters per block (default 3)</span>
   <span class="Identifier">raceSlowPeerSec</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>    <span class="Comment">## Race blocks from peers silent &gt; N seconds (default 5.0)</span>
-  <span class="Identifier">enableOptimisticVerification</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Use peer consensus as fast verification proxy</span>
+  <span class="Identifier">enableDiskPipeline</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>  <span class="Comment">## Hash in parallel with serialized payload I/O</span>
+  <span class="Identifier">diskQueueBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## Includes active writes. Allow at least one piece.</span>
+  <span class="Identifier">partialBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Comment">## Active multi-block budget. Zero or negative uses 32 MiB.</span>
+                     <span class="Comment">## Also retain half for idle work, at least one piece in</span>
+                     <span class="Comment">## each pool, plus one slot shared by seeks and large pieces.</span>
+  <span class="Identifier">diskHashWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Concurrent hash jobs on the blocking pool (1..8)</span>
+  <span class="Identifier">enableOptimisticVerification</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Queue agreed pieces for background hashing</span>
   <span class="Identifier">optimisticMinAgreePeers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Comment">## Min total peers that must agree (default 2)</span>
   <span class="Identifier">optimisticMinAgreeBlocks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Comment">## Min absolute number of agreed blocks needed (default 3)</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="ClientEvent">
   <dt><pre><a href="client.html#ClientEvent"><span class="Identifier">ClientEvent</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Keyword">case</span> <span class="Identifier">kind</span><span class="Operator">*</span><span class="Other">:</span> <a href="client.html#ClientEventKind"><span class="Identifier">ClientEventKind</span></a>
-  <span class="Keyword">of</span> <span class="Identifier">cekStarted</span><span class="Other">,</span> <span class="Identifier">cekCompleted</span><span class="Other">,</span> <span class="Identifier">cekStopped</span><span class="Other">:</span>
+  <span class="Keyword">of</span> <span class="Identifier">cekStarted</span><span class="Other">,</span> <span class="Identifier">cekCompleted</span><span class="Other">,</span> <span class="Identifier">cekStopped</span><span class="Other">,</span> <span class="Identifier">cekMetadataReady</span><span class="Other">:</span>
     <span class="Keyword">nil</span>
   <span class="Keyword">of</span> <span class="Identifier">cekPieceVerified</span><span class="Other">:</span>
     <span class="Identifier">pieceIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-    <span class="Identifier">pieceState</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceState"><span class="Identifier">PieceState</span></a>  <span class="Comment">## State at time of event (psOptimistic or psVerified)</span>
+    <span class="Identifier">pieceState</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceState"><span class="Identifier">PieceState</span></a>  <span class="Comment">## psVerified, emitted only after the hash and disk write succeed</span>
   <span class="Keyword">of</span> <span class="Identifier">cekProgress</span><span class="Other">:</span>
     <span class="Identifier">completedPieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
     <span class="Identifier">totalPieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-    <span class="Identifier">downloadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>     <span class="Comment">## bytes/sec</span>
-    <span class="Identifier">uploadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+    <span class="Identifier">downloadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>     <span class="Comment">## Wire bytes/sec, including protocol overhead</span>
+    <span class="Identifier">uploadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>       <span class="Comment">## Wire bytes/sec, including protocol overhead</span>
+    <span class="Identifier">payloadDownloadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span> <span class="Comment">## Piece and web seed data bytes/sec</span>
+    <span class="Identifier">payloadUploadRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span> <span class="Comment">## Successfully written piece bytes/sec</span>
     <span class="Identifier">peerCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Keyword">of</span> <span class="Identifier">cekPeerConnected</span><span class="Other">,</span> <span class="Identifier">cekPeerDisconnected</span><span class="Other">:</span>
     <span class="Identifier">peerAddr</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Keyword">of</span> <span class="Identifier">cekError</span><span class="Other">,</span> <span class="Identifier">cekInfo</span><span class="Other">:</span>
     <span class="Identifier">errMsg</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+    <span class="Identifier">retrying</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>          <span class="Comment">## A transient operation failed and will be retried.</span>
   <span class="Keyword">of</span> <span class="Identifier">cekTrackerResponse</span><span class="Other">:</span>
     <span class="Identifier">newPeers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
     <span class="Identifier">seeders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
@@ -347,29 +541,138 @@
     <span class="Identifier">changedPieceIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
     <span class="Identifier">changedPieceState</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceState"><span class="Identifier">PieceState</span></a></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="ClientEventKind">
   <dt><pre><a href="client.html#ClientEventKind"><span class="Identifier">ClientEventKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">cekStarted</span><span class="Other">,</span> <span class="Identifier">cekPieceVerified</span><span class="Other">,</span> <span class="Identifier">cekProgress</span><span class="Other">,</span> <span class="Identifier">cekPeerConnected</span><span class="Other">,</span>
   <span class="Identifier">cekPeerDisconnected</span><span class="Other">,</span> <span class="Identifier">cekCompleted</span><span class="Other">,</span> <span class="Identifier">cekError</span><span class="Other">,</span> <span class="Identifier">cekInfo</span><span class="Other">,</span> <span class="Comment">## Informational status messages (DHT, etc.)</span>
-  <span class="Identifier">cekStopped</span><span class="Other">,</span> <span class="Identifier">cekTrackerResponse</span><span class="Other">,</span> <span class="Identifier">cekPieceStateChanged</span> <span class="Comment">## Piece state update (optimistic→verified/failed) without counter change</span></pre></dt>
+  <span class="Identifier">cekStopped</span><span class="Other">,</span> <span class="Identifier">cekTrackerResponse</span><span class="Other">,</span> <span class="Identifier">cekPieceStateChanged</span><span class="Other">,</span> <span class="Comment">## Entering or discarding a candidate without verified progress</span>
+  <span class="Identifier">cekMetadataReady</span>           <span class="Comment">## Metadata-only preview is ready in client.metainfo</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="ClientState">
   <dt><pre><a href="client.html#ClientState"><span class="Identifier">ClientState</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">csIdle</span><span class="Other">,</span> <span class="Identifier">csStarting</span><span class="Other">,</span> <span class="Identifier">csDownloading</span><span class="Other">,</span> <span class="Identifier">csSeeding</span><span class="Other">,</span> <span class="Identifier">csStopping</span><span class="Other">,</span> <span class="Identifier">csStopped</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
+  </dd>
+</div>
+<div id="DhtService">
+  <dt><pre><a href="client.html#DhtService"><span class="Identifier">DhtService</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
+  <span class="Identifier">saveError</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>         <span class="Comment">## Last cache failure, cleared by a successful save</span></pre></dt>
+  <dd>
+
+    One routing identity and UDP socket per group on a CPS executor. Torrent hashes and peer selection stay with the individual clients.
+
+  </dd>
+</div>
+<div id="DiskStats">
+  <dt><pre><a href="client.html#DiskStats"><span class="Identifier">DiskStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">queueDepth</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">queueBytes</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">queueLimit</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">readQueueDepth</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">hashing</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">waitMs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>             <span class="Comment">## Smoothed delay from submission to hash start.</span>
+  <span class="Identifier">hashBytesPerSec</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">writeBytesPerSec</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">readBytesPerSec</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">cacheHits</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">cacheMisses</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">writeBatches</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span></pre></dt>
+  <dd>
+
+    Pending piece buffers include active hashes and unacknowledged writes.
+
+  </dd>
+</div>
+<div id="DownloadDestinations">
+  <dt><pre><a href="client.html#DownloadDestinations"><span class="Identifier">DownloadDestinations</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span></pre></dt>
+  <dd>
+
+    Active download folders for clients sharing one CPS executor.
+
+  </dd>
+</div>
+<div id="DownloadReservation">
+  <dt><pre><a href="client.html#DownloadReservation"><span class="Identifier">DownloadReservation</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span></pre></dt>
+  <dd>
+
+    An executor-owned claim on a payload directory during transfer or relocation.
+
+  </dd>
+</div>
+<div id="LsdClientLookup">
+  <dt><pre><a href="client.html#LsdClientLookup"><span class="Identifier">LsdClientLookup</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a> {.<span class="Identifier">closure</span>.}</pre></dt>
+  <dd>
+
+    Look up one active torrent by its binary info hash, or return nil.
+
+  </dd>
+</div>
+<div id="LsdDispatcher">
+  <dt><pre><a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
+  <span class="Identifier">socket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">UdpSocket</span>         <span class="Comment">## Borrow this socket when configuring each client.</span></pre></dt>
+  <dd>
+
+    A single multicast receiver shared by multiple torrents.
+
+  </dd>
+</div>
+<div id="PieceRequests">
+  <dt><pre><a href="client.html#PieceRequests"><span class="Identifier">PieceRequests</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">requestCount</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">receivedBlocks</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">totalBlocks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">peers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span></pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+<div id="PieceVerification">
+  <dt><pre><a href="client.html#PieceVerification"><span class="Identifier">PieceVerification</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">pieceIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">verifiedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>         <span class="Comment">## Unix seconds at completion.</span>
+  <span class="Identifier">hashMs</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">writeMs</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">waitMs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">contributors</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## At most four recent sources.</span>
+  <span class="Identifier">valid</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">optimistic</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span></pre></dt>
+  <dd>
+
+    Recent hash and storage result. A failed or interrupted commit is never counted as a verified piece by the torrent.
+
+  </dd>
+</div>
+<div id="PlaybackPendingError">
+  <dt><pre><a href="client.html#PlaybackPendingError"><span class="Identifier">PlaybackPendingError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <a href="storage.html#StorageError"><span class="Identifier">StorageError</span></a></pre></dt>
+  <dd>
+
+    Verification or a storage transition temporarily delayed this range. Retry the same range while the transfer and file remain selected.
+
+  </dd>
+</div>
+<div id="PlaybackWindow">
+  <dt><pre><a href="client.html#PlaybackWindow"><span class="Identifier">PlaybackWindow</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">active</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">fileIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">offset</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">bytesPerSecond</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">readyBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span></pre></dt>
+  <dd>
+
+    File-relative bytes. readyBytes counts only the contiguous verified prefix starting exactly at offset, clipped at the window boundary.
+
+  </dd>
+</div>
+<div id="RequestStats">
+  <dt><pre><a href="client.html#RequestStats"><span class="Identifier">RequestStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">targetRequests</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">pendingRequests</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">sampleRequests</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">sampledPieces</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">sampleSpacing</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">duplicateBytes</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">sampledBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span></pre></dt>
+  <dd>
+
+    Instantaneous queue totals and cumulative accepted racing payload.
+
   </dd>
 </div>
 <div id="TorrentClient">
@@ -380,7 +683,9 @@
   <span class="Identifier">peerId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span>
   <span class="Identifier">pieceMgr</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a>
   <span class="Identifier">storageMgr</span><span class="Operator">*</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a>
+  <span class="Identifier">initialCheckComplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## The piece map reflects disk, even after stop.</span>
   <span class="Identifier">events</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">AsyncChannel</span><span class="Other">[</span><a href="client.html#ClientEvent"><span class="Identifier">ClientEvent</span></a><span class="Other">]</span>
+  <span class="Identifier">availability</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>    <span class="Comment">## Per-piece availability. Read only while holding mtx.</span>
   <span class="Identifier">connectedPeerCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## Active (handshaked) peers</span>
   <span class="Identifier">halfOpenCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>        <span class="Comment">## Connection attempts in progress</span>
   <span class="Identifier">rawInfoDict</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Raw bencoded info dict (for serving metadata)</span>
@@ -395,14 +700,15 @@
   <span class="Identifier">lsdAnnounceCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">lsdPeersDiscovered</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">lsdLastError</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">trackerRuntime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="client.html#TrackerRuntime"><span class="Identifier">TrackerRuntime</span></a><span class="Other">]</span>
+  <span class="Identifier">trackerRuntime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <a href="client.html#TrackerRuntime"><span class="Identifier">TrackerRuntime</span></a><span class="Other">]</span> <span class="Comment">## One aggregate row per URL</span>
   <span class="Identifier">webSeedBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">webSeedFailures</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">webSeedActiveUrl</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">selectedFiles</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
   <span class="Identifier">selectedPiecesMask</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Comment">## true = piece selected for download</span>
   <span class="Identifier">highPriorityPiecesMask</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Comment">## true = piece should be prioritized</span>
-  <span class="Identifier">filePriorities</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## index -&gt; high | normal | skip</span>
+  <span class="Identifier">sequentialPiecesMask</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Comment">## Prefer file order when streaming</span>
+  <span class="Identifier">filePriorities</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## index -&gt; sequential | high | normal | skip</span>
   <span class="Identifier">bandwidthLimiter</span><span class="Operator">*</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a>
   <span class="Identifier">wireDownloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">wireUploaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
@@ -410,9 +716,9 @@
   <span class="Identifier">mtx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">AsyncMutex</span>           <span class="Comment">## Protects shared mutable state across CPS tasks</span>
   <span class="Identifier">trackerLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SpinLock</span>     <span class="Comment">## Protects trackerRuntime table (non-suspending reads/writes)</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="TrackerRuntime">
@@ -426,11 +732,12 @@
   <span class="Identifier">nextAnnounce</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
   <span class="Identifier">lastScrape</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
   <span class="Identifier">nextScrape</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
-  <span class="Identifier">errorText</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
+  <span class="Identifier">errorText</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">scrapeError</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Last scrape failure, independent of announce status</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="UtpReconnectSnapshot">
@@ -449,9 +756,9 @@
   <span class="Identifier">priority</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
   <span class="Identifier">pexFlags</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span></pre></dt>
   <dd>
-    
+
     Transferable peer state saved before uTP reconnection. Restored on successful reconnect to avoid re-exchanging bitfield, extensions, and interest state.
-    
+
   </dd>
 </div>
 
@@ -463,89 +770,89 @@
     <div id="MaxHalfOpen">
   <dt><pre><a href="client.html#MaxHalfOpen"><span class="Identifier">MaxHalfOpen</span></a> <span class="Other">=</span> <span class="DecNumber">50</span></pre></dt>
   <dd>
-    
+
     Maximum concurrent connection attempts
-    
+
   </dd>
 </div>
 <div id="MaxPeers">
   <dt><pre><a href="client.html#MaxPeers"><span class="Identifier">MaxPeers</span></a> <span class="Other">=</span> <span class="DecNumber">200</span></pre></dt>
   <dd>
-    
+
     Maximum simultaneous active peer connections
-    
+
   </dd>
 </div>
 <div id="MaxPendingPeers">
   <dt><pre><a href="client.html#MaxPendingPeers"><span class="Identifier">MaxPendingPeers</span></a> <span class="Other">=</span> <span class="DecNumber">200</span></pre></dt>
   <dd>
-    
+
     Maximum queued peers waiting to connect
-    
+
   </dd>
 </div>
 <div id="MaxPerIp">
   <dt><pre><a href="client.html#MaxPerIp"><span class="Identifier">MaxPerIp</span></a> <span class="Other">=</span> <span class="DecNumber">1</span></pre></dt>
   <dd>
-    
+
     Max connections to the same IP (prevent DHT spam)
-    
+
   </dd>
 </div>
 <div id="MaxUnchokedPeers">
   <dt><pre><a href="client.html#MaxUnchokedPeers"><span class="Identifier">MaxUnchokedPeers</span></a> <span class="Other">=</span> <span class="DecNumber">4</span></pre></dt>
   <dd>
-    
+
     Max peers to unchoke simultaneously
-    
+
   </dd>
 </div>
 <div id="MinPeers">
   <dt><pre><a href="client.html#MinPeers"><span class="Identifier">MinPeers</span></a> <span class="Other">=</span> <span class="DecNumber">20</span></pre></dt>
   <dd>
-    
+
     Try to maintain at least this many peers
-    
+
   </dd>
 </div>
 <div id="PeerBackoffSec">
   <dt><pre><a href="client.html#PeerBackoffSec"><span class="Identifier">PeerBackoffSec</span></a> <span class="Other">=</span> <span class="FloatNumber">60.0</span></pre></dt>
   <dd>
-    
+
     Backoff for peers that failed (connect or handshake)
-    
+
   </dd>
 </div>
 <div id="ReannounceIntervalMs">
   <dt><pre><a href="client.html#ReannounceIntervalMs"><span class="Identifier">ReannounceIntervalMs</span></a> <span class="Other">=</span> <span class="DecNumber">20000</span></pre></dt>
   <dd>
-    
-    Re-announce to tracker every 20s if low on peers
-    
+
+    Initial retry delay after tracker failure
+
   </dd>
 </div>
 <div id="StaleRequestTimeoutSec">
   <dt><pre><a href="client.html#StaleRequestTimeoutSec"><span class="Identifier">StaleRequestTimeoutSec</span></a> <span class="Other">=</span> <span class="FloatNumber">30.0</span></pre></dt>
   <dd>
-    
+
     Reclaim requests from peers silent for &gt;30s
-    
+
   </dd>
 </div>
 <div id="UnchokeIntervalMs">
   <dt><pre><a href="client.html#UnchokeIntervalMs"><span class="Identifier">UnchokeIntervalMs</span></a> <span class="Other">=</span> <span class="DecNumber">10000</span></pre></dt>
   <dd>
-    
+
     Re-evaluate choking every 10s
-    
+
   </dd>
 </div>
 <div id="UtpReconnectCooldownSec">
   <dt><pre><a href="client.html#UtpReconnectCooldownSec"><span class="Identifier">UtpReconnectCooldownSec</span></a> <span class="Other">=</span> <span class="FloatNumber">300.0</span></pre></dt>
   <dd>
-    
+
     5-minute cooldown between uTP reconnect attempts per peer
-    
+
   </dd>
 </div>
 
@@ -554,25 +861,69 @@
 <div class="section" id="12">
   <h1><a class="toc-backref" href="#12">Procs</a></h1>
   <dl class="item">
-    <div id="defaultConfig-procs-all">
+    <div id="clearPlaybackWindow-procs-all">
+  <div id="clearPlaybackWindow,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#clearPlaybackWindow%2CTorrentClient"><span class="Identifier">clearPlaybackWindow</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Return to ordinary priorities. Existing useful requests may finish.
+
+  </dd>
+</div>
+
+</div>
+<div id="close-procs-all">
+  <div id="close,LsdDispatcher">
+  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CLsdDispatcher"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">dispatcher</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Stop shared local discovery and release multicast membership. Call on the owning event loop after stopping the clients that use this socket.
+
+  </dd>
+</div>
+
+</div>
+<div id="configureFiles-procs-all">
+  <div id="configureFiles,TorrentClient,seq[string]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#configureFiles%2CTorrentClient%2Cseq%5Bstring%5D"><span class="Identifier">configureFiles</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">priorities</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Restore a full file priority snapshot before start, including for magnets. Empty snapshots preserve the magnet's initial file selection.
+
+  </dd>
+</div>
+
+</div>
+<div id="defaultConfig-procs-all">
   <div id="defaultConfig">
   <dt><pre><span class="Keyword">proc</span> <a href="#defaultConfig"><span class="Identifier">defaultConfig</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#ClientConfig"><span class="Identifier">ClientConfig</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">OSError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the default config.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="dhtNodeCount-procs-all">
-  <div id="dhtNodeCount,TorrentClient">
+  <div id="dhtNodeCount,DhtService">
+  <dt><pre><span class="Keyword">proc</span> <a href="#dhtNodeCount%2CDhtService"><span class="Identifier">dhtNodeCount</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Number of nodes in both DHT routing tables.
+
+  </dd>
+</div>
+<div id="dhtNodeCount,TorrentClient">
   <dt><pre><span class="Keyword">proc</span> <a href="#dhtNodeCount%2CTorrentClient"><span class="Identifier">dhtNodeCount</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Number of nodes in the DHT routing table.
-    
+
+    Shared routing-table size for an eligible client, zero for disabled or private clients.
+
   </dd>
 </div>
 
@@ -582,24 +933,100 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#dhtPendingKey%2Cstring%2Cstring%2Cint"><span class="Identifier">dhtPendingKey</span></a><span class="Other">(</span><span class="Identifier">transId</span><span class="Other">,</span> <span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Composite key for dhtPendingQueries keyed by (transactionId, sender endpoint).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="diskStats-procs-all">
+  <div id="diskStats,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#diskStats%2CTorrentClient"><span class="Identifier">diskStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#DiskStats"><span class="Identifier">DiskStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Snapshot the disk queue and recent worker throughput on the client executor.
+
+  </dd>
+</div>
+
+</div>
+<div id="drainDisk-procs-all">
+  <div id="drainDisk,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#drainDisk%2CTorrentClient"><span class="Identifier">drainDisk</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Wait outside the client lock for the current queue to drain. Cancelling this wait cannot cancel the worker or close its storage prematurely.
+
   </dd>
 </div>
 
 </div>
 <div id="handleIncomingPeer-procs-all">
-  <div id="handleIncomingPeer,TorrentClient,AsyncStream,string,uint16,TransportKind">
-  <dt><pre><span class="Keyword">proc</span> <a href="#handleIncomingPeer%2CTorrentClient%2CAsyncStream%2Cstring%2Cuint16%2CTransportKind"><span class="Identifier">handleIncomingPeer</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span>
+  <div id="handleIncomingPeer,TorrentClient,AsyncStream,string,uint16,TransportKind,uint32">
+  <dt><pre><span class="Keyword">proc</span> <a href="#handleIncomingPeer%2CTorrentClient%2CAsyncStream%2Cstring%2Cuint16%2CTransportKind%2Cuint32"><span class="Identifier">handleIncomingPeer</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span>
                         <span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;incoming&quot;</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span>
-                        <span class="Identifier">transport</span><span class="Other">:</span> <a href="peer.html#TransportKind"><span class="Identifier">TransportKind</span></a> <span class="Other">=</span> <span class="Identifier">ptTcp</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+                        <span class="Identifier">transport</span><span class="Other">:</span> <a href="peer.html#TransportKind"><span class="Identifier">TransportKind</span></a> <span class="Other">=</span> <span class="Identifier">ptTcp</span><span class="Other">;</span>
+                        <span class="Identifier">negotiatedCrypto</span><span class="Other">:</span> <span class="Identifier">uint32</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Inject an incoming connection into this client. Non-CPS. A shared listener that already completed MSE passes the selected mode.
+
+  </dd>
+</div>
+
+</div>
+<div id="metadataProgress-procs-all">
+  <div id="metadataProgress,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#metadataProgress%2CTorrentClient"><span class="Identifier">metadataProgress</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieces</span><span class="Other">,</span> <span class="Identifier">received</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read under mtx. Count the BEP 9 metadata blocks plus any BEP 52 proof batches identified after the file tree has been parsed.
+
+  </dd>
+</div>
+
+</div>
+<div id="newDhtService-procs-all">
+  <div id="newDhtService,string,seq[DhtNode],string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newDhtService%2Cstring%2Cseq%5BDhtNode%5D%2Cstring"><span class="Identifier">newDhtService</span></a><span class="Other">(</span><span class="Identifier">statePath</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">bootstrapNodes</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                   <span class="Identifier">bindAddress</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Construct on the clients' CPS executor without disk or network I/O. Assign this service to ClientConfig.sharedDht on each participating torrent. The first public torrent starts discovery, the last departure saves confirmed routes and releases the socket. An empty statePath keeps all state in memory. Explicit roots replace public DNS bootstrap. A loopback bind restricts discovery to matching loopback addresses.
+
+  </dd>
+</div>
+
+</div>
+<div id="newDownloadDestinations-procs-all">
+  <div id="newDownloadDestinations">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newDownloadDestinations"><span class="Identifier">newDownloadDestinations</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#DownloadDestinations"><span class="Identifier">DownloadDestinations</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Inject an incoming connection into this client. Non-CPS. Called by the bridge's shared accept loop after info hash dispatch.
-    
+
+    Give clients on the same CPS executor this registry in sharedDestinations. A transfer reserves its resolved folder and descendants before opening files, including when a magnet supplies its name later. The reservation lasts until files close. Checks are lexical and use lowercase on macOS. Symlinks and other processes are outside this registry's scope.
+
+  </dd>
+</div>
+
+</div>
+<div id="newLsdDispatcher-procs-all">
+  <div id="newLsdDispatcher,LsdClientLookup,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newLsdDispatcher%2CLsdClientLookup%2Cstring"><span class="Identifier">newLsdDispatcher</span></a><span class="Other">(</span><span class="Identifier">lookup</span><span class="Other">:</span> <a href="client.html#LsdClientLookup"><span class="Identifier">LsdClientLookup</span></a><span class="Other">;</span> <span class="Identifier">port</span> <span class="Other">=</span> <span class="Identifier">LsdPort</span><span class="Other">;</span>
+                      <span class="Identifier">interfaceIp</span> <span class="Other">=</span> <span class="StringLit">&quot;0.0.0.0&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">AsyncIoError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Join the BEP 14 IPv4 multicast group and start a shared receiver. Pass the returned socket to ClientConfig.sharedLsdSock for each client. The lookup runs on the CPS event loop and returns nil for unknown hashes. The default interface follows the OS multicast route. A loopback interface keeps test traffic on this host. Setup errors close the socket and raise.
+
   </dd>
 </div>
 
@@ -612,9 +1039,18 @@
                      <span class="Identifier">selectedFiles</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a client from a magnet link (no metadata yet).
-    
+
+  </dd>
+</div>
+<div id="newMagnetClient,MagnetLink,ClientConfig">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newMagnetClient%2CMagnetLink%2CClientConfig"><span class="Identifier">newMagnetClient</span></a><span class="Other">(</span><span class="Identifier">magnet</span><span class="Other">:</span> <a href="metadata.html#MagnetLink"><span class="Identifier">MagnetLink</span></a><span class="Other">;</span> <span class="Identifier">config</span><span class="Other">:</span> <a href="client.html#ClientConfig"><span class="Identifier">ClientConfig</span></a> <span class="Other">=</span> <span class="Identifier">defaultConfig</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Start from the complete BEP 9 identity, including any full SHA-256 hash.
+
   </dd>
 </div>
 
@@ -623,11 +1059,73 @@
   <div id="newTorrentClient,TorrentMetainfo,ClientConfig">
   <dt><pre><span class="Keyword">proc</span> <a href="#newTorrentClient%2CTorrentMetainfo%2CClientConfig"><span class="Identifier">newTorrentClient</span></a><span class="Other">(</span><span class="Identifier">metainfo</span><span class="Other">:</span> <a href="metainfo.html#TorrentMetainfo"><span class="Identifier">TorrentMetainfo</span></a><span class="Other">;</span>
                       <span class="Identifier">config</span><span class="Other">:</span> <a href="client.html#ClientConfig"><span class="Identifier">ClientConfig</span></a> <span class="Other">=</span> <span class="Identifier">defaultConfig</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a new torrent client.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="payloadBytesReceived-procs-all">
+  <div id="payloadBytesReceived,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#payloadBytesReceived%2CTorrentClient"><span class="Identifier">payloadBytesReceived</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Piece payload received in this session, including web seeds and retries. Independent of local data found at startup or during disk checks.
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceRequests-procs-all">
+  <div id="pieceRequests,TorrentClient,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceRequests%2CTorrentClient%2Cint"><span class="Identifier">pieceRequests</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">pi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#PieceRequests"><span class="Identifier">PieceRequests</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    One-piece diagnostic snapshot under mtx, including all live race owners.
+
+  </dd>
+</div>
+
+</div>
+<div id="playbackWindow-procs-all">
+  <div id="playbackWindow,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#playbackWindow%2CTorrentClient"><span class="Identifier">playbackWindow</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#PlaybackWindow"><span class="Identifier">PlaybackWindow</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read under mtx. Data may be consumed only after a successful disk commit.
+
+  </dd>
+</div>
+
+</div>
+<div id="readPlayback-procs-all">
+  <div id="readPlayback,TorrentClient,int,int64,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#readPlayback%2CTorrentClient%2Cint%2Cint64%2Cint"><span class="Identifier">readPlayback</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">fileIndex</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">;</span>
+                  <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read 1..65536 bytes at a file-relative offset from verified pieces only. PlaybackPendingError signals that a valid range may be retried later. Up to 32 reads may be pending. Cancellation stops waiting without releasing storage during active I/O.
+
+  </dd>
+</div>
+
+</div>
+<div id="recentVerifications-procs-all">
+  <div id="recentVerifications,TorrentClient,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recentVerifications%2CTorrentClient%2Cint"><span class="Identifier">recentVerifications</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">limit</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">32</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
+    <a href="client.html#PieceVerification"><span class="Identifier">PieceVerification</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Return up to 128 recent pipeline results, newest first.
+
   </dd>
 </div>
 
@@ -637,9 +1135,93 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#recheckAllPieces%2CTorrentClient"><span class="Identifier">recheckAllPieces</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Hash the current files on disk and resume missing or damaged pieces. Read-only seed sources stop on a mismatch and never repair an original. Cancelling the wait leaves the serialized scan running through cleanup.
+
+  </dd>
+</div>
+
+</div>
+<div id="releaseDestination-procs-all">
+  <div id="releaseDestination,DownloadReservation">
+  <dt><pre><span class="Keyword">proc</span> <a href="#releaseDestination%2CDownloadReservation"><span class="Identifier">releaseDestination</span></a><span class="Other">(</span><span class="Identifier">claim</span><span class="Other">:</span> <a href="client.html#DownloadReservation"><span class="Identifier">DownloadReservation</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Idempotent, including after another transfer has reused this root.
+
+  </dd>
+</div>
+
+</div>
+<div id="requestStats-procs-all">
+  <div id="requestStats,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestStats%2CTorrentClient"><span class="Identifier">requestStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#RequestStats"><span class="Identifier">RequestStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read under mtx. sampledBytes is the subset of valid duplicate block payload attributable to deliberate samples, whichever response won.
+
+  </dd>
+</div>
+
+</div>
+<div id="requestTarget-procs-all">
+  <div id="requestTarget,TorrentClient,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestTarget%2CTorrentClient%2CPeerConn"><span class="Identifier">requestTarget</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Effective request ceiling. Let outstanding requests drain on a decrease. A full disk queue stops new requests.
+
+  </dd>
+</div>
+
+</div>
+<div id="reserveDestination-procs-all">
+  <div id="reserveDestination,DownloadDestinations,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#reserveDestination%2CDownloadDestinations%2Cstring"><span class="Identifier">reserveDestination</span></a><span class="Other">(</span><span class="Identifier">registry</span><span class="Other">:</span> <a href="client.html#DownloadDestinations"><span class="Identifier">DownloadDestinations</span></a><span class="Other">;</span> <span class="Identifier">baseDir</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#DownloadReservation"><span class="Identifier">DownloadReservation</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">OSError</span><span class="Other">,</span> <span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Reserve a payload root and its descendants. Use on the same executor as the clients and release after the last operation on the files.
+
+  </dd>
+</div>
+
+</div>
+<div id="routeLsdDatagram-procs-all">
+  <div id="routeLsdDatagram,LsdDispatcher,RawDatagram">
+  <dt><pre><span class="Keyword">proc</span> <a href="#routeLsdDatagram%2CLsdDispatcher%2CRawDatagram"><span class="Identifier">routeLsdDatagram</span></a><span class="Other">(</span><span class="Identifier">dispatcher</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a><span class="Other">;</span> <span class="Identifier">packet</span><span class="Other">:</span> <span class="Identifier">RawDatagram</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Route one BEP 14 datagram on the client's event loop. Returns the number of matching client inboxes that accepted it. A busy client can drain its own queue later without blocking discovery for other torrents.
+
+  </dd>
+</div>
+
+</div>
+<div id="save-procs-all">
+  <div id="save,DhtService">
+  <dt><pre><span class="Keyword">proc</span> <a href="#save%2CDhtService"><span class="Identifier">save</span></a><span class="Other">(</span><span class="Identifier">service</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+
+</div>
+<div id="setFilePriorities-procs-all">
+  <div id="setFilePriorities,TorrentClient,seq[string]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#setFilePriorities%2CTorrentClient%2Cseq%5Bstring%5D"><span class="Identifier">setFilePriorities</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">priorities</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Replace all priorities in metainfo order with one scheduler update. Validate the whole selection before dropping any in-flight requests.
+
   </dd>
 </div>
 
@@ -649,9 +1231,34 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#setFilePriority%2CTorrentClient%2Cint%2Cstring"><span class="Identifier">setFilePriority</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">fileIndex</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">priority</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Change one file to sequential, high, normal or skip and refill peer queues. Cancellation stops waiting for the update, preserving serialized changes.
+
+  </dd>
+</div>
+
+</div>
+<div id="setPlaybackWindow-procs-all">
+  <div id="setPlaybackWindow,TorrentClient,int,int64,int64,int64">
+  <dt><pre><span class="Keyword">proc</span> <a href="#setPlaybackWindow%2CTorrentClient%2Cint%2Cint64%2Cint64%2Cint64"><span class="Identifier">setPlaybackWindow</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">fileIndex</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
+                       <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">;</span> <span class="Identifier">bytesPerSecond</span><span class="Other">:</span> <span class="Identifier">int64</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Prioritize [offset, offset + length) of a selected file, clipped at EOF. Offsets are file-relative. A zero rate uses 1 MiB/s. Invalid ranges and deselected files raise ValueError without replacing the current window.
+
+  </dd>
+</div>
+
+</div>
+<div id="shutdown-procs-all">
+  <div id="shutdown,DhtService">
+  <dt><pre><span class="Keyword">proc</span> <a href="#shutdown%2CDhtService"><span class="Identifier">shutdown</span></a><span class="Other">(</span><span class="Identifier">service</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+
+
   </dd>
 </div>
 
@@ -659,11 +1266,11 @@
 <div id="start-procs-all">
   <div id="start,TorrentClient">
   <dt><pre><span class="Keyword">proc</span> <a href="#start%2CTorrentClient"><span class="Identifier">start</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    
-    
+
+    Start once. The returned future resolves after cleanup. Cancelling the future requests a cooperative stop. Observe cekStopped for teardown.
+
   </dd>
 </div>
 
@@ -673,9 +1280,69 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#stop%2CTorrentClient"><span class="Identifier">stop</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
                                    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Signal the client to stop.
-    
+
+    Signal an active client to stop. Idle clients stop immediately. Repeated requests preserve the terminal state and emit no extra event.
+
+  </dd>
+</div>
+
+</div>
+<div id="storagePressure-procs-all">
+  <div id="storagePressure,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#storagePressure%2CTorrentClient"><span class="Identifier">storagePressure</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Measure pending piece buffers against the byte and count limits. At one the queue cannot accept another full piece.
+
+  </dd>
+</div>
+
+</div>
+<div id="wantedBytes-procs-all">
+  <div id="wantedBytes,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#wantedBytes%2CTorrentClient"><span class="Identifier">wantedBytes</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Piece bytes needed by selected files, including shared boundary pieces once. No metadata or no selected data yields zero.
+
+  </dd>
+</div>
+
+</div>
+<div id="wantedBytesRemaining-procs-all">
+  <div id="wantedBytesRemaining,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#wantedBytesRemaining%2CTorrentClient"><span class="Identifier">wantedBytesRemaining</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Unverified bytes in the selected pieces. Updated at commit and recheck.
+
+  </dd>
+</div>
+
+</div>
+<div id="wantedComplete-procs-all">
+  <div id="wantedComplete,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#wantedComplete%2CTorrentClient"><span class="Identifier">wantedComplete</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True for a nonempty selection with all required pieces verified. This can be true before the entire torrent is ready to seed.
+
+  </dd>
+</div>
+
+</div>
+<div id="wantedProgress-procs-all">
+  <div id="wantedProgress,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#wantedProgress%2CTorrentClient"><span class="Identifier">wantedProgress</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Verified fraction of selected piece bytes, or zero for an empty selection.
+
   </dd>
 </div>
 
@@ -691,9 +1358,9 @@
   <dt><pre><span class="Keyword">iterator</span> <a href="#activePeers.i%2CTorrentClient"><span class="Identifier">activePeers</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Public iterator over active peer connections (for GUI bridge). Snapshots keys to avoid table-mutation-during-iteration assertions.
-    
+
   </dd>
 </div>
 
@@ -708,10 +1375,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:13 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

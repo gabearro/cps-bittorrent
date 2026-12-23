@@ -4,6 +4,7 @@
 ## hex encoding/decoding helpers.
 
 import std/[bitops, strutils, times]
+from std/net import parseIpAddress, IpAddressFamily
 import cps/private/xorshift
 export xorshift
 
@@ -55,59 +56,60 @@ proc crc32c*(data: openArray[byte]): uint32 =
 # ============================================================
 
 proc parseIpv4*(ip: string): array[4, byte] =
-  ## Parse a dotted-quad IPv4 string into 4 bytes.
-  ## Returns [0,0,0,0] for non-IPv4 input (IPv6, hostnames, etc.).
-  var idx = 0
-  var octet = 0
+  ## Parse dotted-decimal IPv4. Invalid addresses return four zero bytes.
+  var octets: array[4, byte]
+  var idx, digits, octet: int
   for c in ip:
     if c == '.':
-      if idx >= 3:
-        return  # Too many dots — not valid IPv4
-      result[idx] = byte(octet and 0xFF)
-      idx += 1
+      if digits == 0 or idx == 3: return
+      octets[idx] = byte(octet)
+      inc idx
+      digits = 0
       octet = 0
-    elif c >= '0' and c <= '9':
-      octet = octet * 10 + (c.ord - '0'.ord)
-      if octet > 255:
-        return  # Octet overflow — not valid IPv4
+    elif c in {'0'..'9'}:
+      if digits > 0 and octet == 0: return
+      octet = octet * 10 + (ord(c) - ord('0'))
+      if octet > 255: return
+      inc digits
     else:
-      return  # Non-digit, non-dot character (IPv6 colon, hex letter, etc.)
-  if idx == 3:
-    result[idx] = byte(octet and 0xFF)
+      return
+  if idx == 3 and digits > 0:
+    octets[3] = byte(octet)
+    return octets
 
 proc ipv4ToString*(b: array[4, byte]): string =
   ## Format an IPv4 address as dotted-decimal text.
   $b[0] & "." & $b[1] & "." & $b[2] & "." & $b[3]
+
+proc unmapIpv4*(ip: string): string =
+  ## Dual-stack sockets can report IPv4 peers as ::ffff:a.b.c.d. Compact
+  ## peer lists can represent the same address as ::ffff:aabb:ccdd.
+  if ip.len < 7 or ip[0] notin {':', '0'} or ':' notin ip:
+    return ip
+  try:
+    let address = parseIpAddress(ip)
+    if address.family == IpAddressFamily.IPv6:
+      let bytes = address.address_v6
+      for i in 0 ..< 10:
+        if bytes[i] != 0: return ip
+      if bytes[10] == 255 and bytes[11] == 255:
+        return ipv4ToString([bytes[12], bytes[13], bytes[14], bytes[15]])
+  except ValueError:
+    discard
+  ip
 
 # ============================================================
 # IPv6 parsing and canonicalization (RFC 5952)
 # ============================================================
 
 proc parseIpv6Words*(ip: string): array[8, uint16] =
-  ## Parse an IPv6 address string into 8 uint16 groups.
-  var raw = ip
-  if raw.len > 0 and raw[0] == '[':
-    raw = raw[1 .. ^1]
-  if raw.len > 0 and raw[^1] == ']':
-    raw = raw[0 .. ^2]
-  let parts = raw.split(':')
-  var pi = 0
-  var gi = 0
-  while pi < parts.len and gi < 8:
-    if parts[pi].len == 0:
-      pi += 1
-      if pi < parts.len and parts[pi].len == 0:
-        pi += 1
-      var tailCount = 0
-      for ti in pi ..< parts.len:
-        if parts[ti].len > 0:
-          tailCount += 1
-      let zeroFill = 8 - gi - tailCount
-      gi += zeroFill
-    else:
-      result[gi] = uint16(parseHexInt(parts[pi]))
-      gi += 1
-      pi += 1
+  ## Parse eight network-order groups, including embedded IPv4 and brackets.
+  let raw = if ip.len >= 2 and ip[0] == '[' and ip[^1] == ']': ip[1 .. ^2] else: ip
+  let address = parseIpAddress(raw)
+  if address.family != IpAddressFamily.IPv6:
+    raise newException(ValueError, "expected an IPv6 address")
+  for i in 0 ..< 8:
+    result[i] = (uint16(address.address_v6[2*i]) shl 8) or address.address_v6[2*i+1]
 
 proc canonicalizeIpv6*(ip: string): string =
   ## Canonicalize an IPv6 address to RFC 5952 compressed form.

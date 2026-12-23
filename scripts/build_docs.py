@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -37,6 +38,17 @@ def patch_doc_library(source: Path, destination: Path) -> None:
     net = destination / "pure" / "net.nim"
     net.write_text(net.read_text().replace("const defineSsl = defined(ssl) or defined(nimdoc)", "const defineSsl = defined(ssl)", 1))
 
+def normalize_output(output: Path) -> None:
+    """Keep generated diffs independent of the build time and host line endings."""
+    for path in output.rglob("*"):
+        if path.suffix not in {".html", ".css"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".html":
+            text = re.sub(r"Made with Nim\. Generated: [0-9 :-]+ UTC</small>", "Made with Nim.</small>", text)
+            text = re.sub(r"[ \t]+$", "", text, flags=re.MULTILINE)
+        path.write_bytes(text.encode("utf-8"))
+
 def main() -> None:
     nim = Path(shutil.which("nim") or "")
     if not nim: raise SystemExit("nim is required to generate the API reference")
@@ -53,6 +65,7 @@ def main() -> None:
         for number, module in enumerate(modules):
             subprocess.run([str(nim), "doc", "--index:on", "--docCmd:skip", f"--docRoot:{ROOT / 'src'}", f"--lib:{patched_library}", f"--outdir:{output}", f"--nimcache:{temporary_root / f'cache-{number}'}", *paths, str(module)], cwd=ROOT, check=True)
     subprocess.run([str(nim), "buildIndex", f"-o:{output / 'theindex.html'}", str(output)], cwd=ROOT, check=True)
+    normalize_output(output)
     print(f"Generated {len(modules)} module pages in {output}")
 
 if __name__ == "__main__": main()

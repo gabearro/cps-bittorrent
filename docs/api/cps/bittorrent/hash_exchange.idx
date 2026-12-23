@@ -1,0 +1,14 @@
+nimTitle	hash_exchange	cps/bittorrent/hash_exchange.html	module cps/bittorrent/hash_exchange		0
+nim	LayerWindowSize	cps/bittorrent/hash_exchange.html#LayerWindowSize	const LayerWindowSize		10
+nim	HashBatchSize	cps/bittorrent/hash_exchange.html#HashBatchSize	const HashBatchSize		11
+nim	LayerSlot	cps/bittorrent/hash_exchange.html#LayerSlot	object LayerSlot		14
+nim	LayerExchange	cps/bittorrent/hash_exchange.html#LayerExchange	type LayerExchange		25
+nim	lrIgnored	cps/bittorrent/hash_exchange.html#lrIgnored	LayerReply.lrIgnored		31
+nim	lrRejected	cps/bittorrent/hash_exchange.html#lrRejected	LayerReply.lrRejected		31
+nim	lrAccepted	cps/bittorrent/hash_exchange.html#lrAccepted	LayerReply.lrAccepted		31
+nim	LayerReply	cps/bittorrent/hash_exchange.html#LayerReply	enum LayerReply		31
+nim	HashRange	cps/bittorrent/hash_exchange.html#HashRange	object HashRange		34
+nim	newLayerExchange	cps/bittorrent/hash_exchange.html#newLayerExchange,TorrentInfo	proc newLayerExchange(info: TorrentInfo): LayerExchange		64
+nim	acceptLayerReply	cps/bittorrent/hash_exchange.html#acceptLayerReply,LayerExchange,TorrentInfo,string,uint32,HashRequest,string	proc acceptLayerReply(window: LayerExchange; info: var TorrentInfo; source: string;\n                 generation: uint32; q: HashRequest; data: string): LayerReply		95
+nim	hashRange	cps/bittorrent/hash_exchange.html#hashRange,TorrentInfo,HashRequest	proc hashRange(info: TorrentInfo; q: HashRequest): HashRange		123
+nim	hashReply	cps/bittorrent/hash_exchange.html#hashReply,TorrentInfo,HashRequest,openArray[Hash256]	proc hashReply(info: TorrentInfo; q: HashRequest; leaves: openArray[Hash256] = []): string		154

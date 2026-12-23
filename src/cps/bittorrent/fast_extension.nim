@@ -7,7 +7,7 @@ import sha1
 import utils
 
 const
-  FastExtensionBit* = 0x04'u8  ## Bit in reserved[7]
+  FastExtensionBit* = 0x04'u8  ## Bit in the final reserved handshake byte.
 
 proc supportsFastExtension*(reserved: array[8, byte]): bool =
   ## Return whether the peer negotiated the Fast extension.
@@ -22,6 +22,9 @@ proc generateAllowedFastSet*(infoHash: array[20, byte],
                               numPieces: int,
                               setSize: int = 10): seq[uint32] =
   ## Generate the Allowed Fast set for a peer using the BEP 6 algorithm.
+  # A small torrent cannot supply more unique indices than it has pieces.
+  let target = min(numPieces, setSize)
+  if target <= 0: return @[]
   var ipBytes = parseIpv4(ip)
   if ipBytes == default(array[4, byte]):
     return @[]
@@ -35,11 +38,11 @@ proc generateAllowedFastSet*(infoHash: array[20, byte],
     hashInput.add(char(b))
 
   var hash = sha1(hashInput)
-  result = newSeqOfCap[uint32](setSize)
+  result = newSeqOfCap[uint32](target)
 
-  while result.len < setSize:
+  while result.len < target:
     for i in countup(0, 16, 4):
-      if result.len >= setSize:
+      if result.len >= target:
         break
       let idx = (uint32(hash[i]) shl 24 or uint32(hash[i+1]) shl 16 or
                  uint32(hash[i+2]) shl 8 or uint32(hash[i+3])) mod uint32(numPieces)

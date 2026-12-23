@@ -1,3 +1,6 @@
 nimTitle	peer_priority	cps/bittorrent/peer_priority.html	module cps/bittorrent/peer_priority		0
-nim	peerPriority	cps/bittorrent/peer_priority.html#peerPriority,string,string	proc peerPriority(ourIp, peerIp: string): uint32		10
-nim	sortByPriority	cps/bittorrent/peer_priority.html#sortByPriority,seq[CompactPeer],string	proc sortByPriority(peers: var seq[CompactPeer]; ourIp: string)		33
+nim	UnknownPeerPriority	cps/bittorrent/peer_priority.html#UnknownPeerPriority	const UnknownPeerPriority		10
+nim	peerPriority	cps/bittorrent/peer_priority.html#peerPriority,string,string,uint16,uint16	proc peerPriority(ourIp, peerIp: string; ourPort, peerPort: uint16): uint32		37
+nim	peerPriority	cps/bittorrent/peer_priority.html#peerPriority,string,string	proc peerPriority(ourIp, peerIp: string): uint32		48
+nim	sortByPriority	cps/bittorrent/peer_priority.html#sortByPriority,seq[CompactPeer],string,uint16	proc sortByPriority(peers: var seq[CompactPeer]; ourIp: string; ourPort = 0'u16)		52
+nimgrp	peerpriority	cps/bittorrent/peer_priority.html#peerPriority-procs-all	proc		37

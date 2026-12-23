@@ -8,6 +8,10 @@ import cps/transform
 import cps/eventloop
 import cps/bittorrent/ratelimit
 
+proc runChecked(future: CpsVoidFuture) =
+  runCps(future)
+  future.read()
+
 # ============================================================
 # Test 1: consume modifies the shared bucket through CPS
 # ============================================================
@@ -22,7 +26,7 @@ block test_cps_consume_mutates_bucket:
   proc drainBucket(): CpsVoidFuture {.cps.} =
     await limiter.consume(25000, Download)
 
-  runCps(drainBucket())
+  runChecked(drainBucket())
 
   let afterTokens = limiter.buckets[Download].tokens
   assert afterTokens <= 100.0,
@@ -34,21 +38,31 @@ block test_cps_consume_mutates_bucket:
 # Test 2: consume goes into debt through CPS
 # ============================================================
 
+proc checkDebtRepayment(before, after: TokenBucket, charge: int) =
+  # A late timer legitimately earns more credit. Use the actual refill
+  # interval and account for the burst cap both before and after the charge.
+  let seconds = (after.lastRefill - before.lastRefill).inNanoseconds.float / 1e9
+  let credit = before.tokens + seconds * before.rate
+  let minimum = min(before.capacity, credit) - charge.float
+  let maximum = min(before.capacity, credit - charge.float)
+  assert after.tokens >= minimum - 0.001 and after.tokens <= maximum + 0.001,
+    "unexpected token balance after charge: " & $after.tokens
+  assert after.debtSleepMs() == 0, "consume returned with unpaid debt"
+
 block test_cps_consume_debt:
   let limiter = newBandwidthLimiter(downloadBps = 100_000, percent = 100)
 
+  var drained: TokenBucket
   proc goIntoDebt(): CpsVoidFuture {.cps.} =
     await limiter.consume(25000, Download)
+    drained = limiter.buckets[Download]
     await limiter.consume(10000, Download)
 
-  runCps(goIntoDebt())
+  runChecked(goIntoDebt())
 
-  let afterTokens = limiter.buckets[Download].tokens
-  # With 10000 bytes debt at 100000 bytes/sec, sleep is ~100ms
-  # After sleep, refill recovers tokens close to 0
-  assert afterTokens <= 1000.0,
-    "FAIL: expected debt or near-zero tokens, got " & $afterTokens
-  echo "PASS: CPS consume creates debt correctly (tokens: " & $afterTokens & ")"
+  let after = limiter.buckets[Download]
+  checkDebtRepayment(drained, after, 10000)
+  echo "PASS: CPS consume creates debt correctly (tokens: " & $after.tokens & ")"
 
 # ============================================================
 # Test 3: multiple CPS procs share the same bucket
@@ -63,17 +77,15 @@ block test_cps_shared_limiter:
   proc consumer2(): CpsVoidFuture {.cps.} =
     await limiter.consume(15000, Download)
 
-  runCps(consumer1())
-  let after1 = limiter.buckets[Download].tokens
-  assert after1 <= 11000.0 and after1 >= 9000.0,
-    "FAIL: after consumer1, expected ~10000, got " & $after1
+  runChecked(consumer1())
+  let after1 = limiter.buckets[Download]
+  assert after1.tokens == 10000.0
 
-  runCps(consumer2())
-  let after2 = limiter.buckets[Download].tokens
-  assert after2 < 1000.0,
-    "FAIL: after consumer2, expected negative or near-zero, got " & $after2
-  echo "PASS: CPS shared limiter works across procs (after1: " & $after1 &
-    ", after2: " & $after2 & ")"
+  runChecked(consumer2())
+  let after2 = limiter.buckets[Download]
+  checkDebtRepayment(after1, after2, 15000)
+  echo "PASS: CPS shared limiter works across procs (after1: " & $after1.tokens &
+    ", after2: " & $after2.tokens & ")"
 
 # ============================================================
 # Test 4: waitForBudget blocks when in debt
@@ -87,7 +99,7 @@ block test_cps_waitForBudget:
     await limiter.waitForBudget(Download)
 
   let start = getMonoTime()
-  runCps(waitAndCheck())
+  runChecked(waitAndCheck())
   let elapsed = (getMonoTime() - start).inMilliseconds
 
   # With -5000 debt at 100000 rate, wait should be ~50ms
@@ -110,7 +122,7 @@ block test_cps_consume_large_debt_waits_full_duration:
     await limiter.consume(80_000, Download)
 
   let start = getMonoTime()
-  runCps(oneBigConsume())
+  runChecked(oneBigConsume())
   let elapsedMs = (getMonoTime() - start).inMilliseconds
 
   assert elapsedMs >= 1150,
@@ -130,7 +142,7 @@ block test_cps_unlimited:
     await limiter.consume(1_000_000, Download)
 
   let start = getMonoTime()
-  runCps(consumeUnlimited())
+  runChecked(consumeUnlimited())
   let elapsed = (getMonoTime() - start).inMilliseconds
 
   assert elapsed < 5,
@@ -156,7 +168,7 @@ block test_throughput:
       i += 1
 
   let start = getMonoTime()
-  runCps(downloadLoop())
+  runChecked(downloadLoop())
   let elapsed = (getMonoTime() - start).inMilliseconds.float / 1000.0
 
   let actualRate = float(totalBytes) / elapsed
@@ -195,7 +207,7 @@ block test_high_rate_throughput:
       i += 1
 
   let start = getMonoTime()
-  runCps(downloadLoop())
+  runChecked(downloadLoop())
   let elapsed = (getMonoTime() - start).inMilliseconds.float / 1000.0
   let effectiveRate = float(rateBps) * 0.80
   let actualRate = float(totalBytes) / elapsed
@@ -219,8 +231,7 @@ block test_high_rate_throughput:
 # ============================================================
 
 block test_preconsume_refund:
-  ## Simulates the readLoop pattern: pre-consume an estimate, then
-  ## refund the difference. Net effect should match actual bytes.
+  ## Refunding the unused portion should leave exactly the actual charge.
   let limiter = newBandwidthLimiter(downloadBps = 100_000, percent = 100)
   let initialTokens = limiter.buckets[Download].tokens
   let estimate = 16397  # BlockSize + 13
@@ -230,17 +241,13 @@ block test_preconsume_refund:
     await limiter.consume(estimate, Download)
     limiter.refund(estimate - actualBytes, Download)
 
-  runCps(preConsumeAndRefund())
+  runChecked(preConsumeAndRefund())
 
-  let afterTokens = limiter.buckets[Download].tokens
-  # Net deduction should be ~actualBytes (+ small refill from elapsed time)
-  let netDeducted = initialTokens - afterTokens
-  assert netDeducted >= float(actualBytes) - 100.0 and
-         netDeducted <= float(actualBytes) + 100.0,
-    "FAIL: net deduction should be ~" & $actualBytes &
-    ", got " & $netDeducted
+  # With no waiters the refund changes the balance without a clock refill.
+  let netDeducted = initialTokens - limiter.buckets[Download].tokens
+  doAssert netDeducted == actualBytes.float, "incorrect charge: " & $netDeducted
   echo "PASS: pre-consume + refund nets to actual bytes (deducted: " &
-    $int(netDeducted) & ")"
+    $netDeducted & ")"
 
 # ============================================================
 # Test 10: pre-consume with underestimate charges extra
@@ -253,24 +260,28 @@ block test_preconsume_underestimate:
   let estimate = 16397
   let actualBytes = 20000  # Larger than estimate (e.g., bitfield)
 
+  var firstRefill: MonoTime
   proc preConsumeUnderestimate(): CpsVoidFuture {.cps.} =
     await limiter.consume(estimate, Download)
+    firstRefill = limiter.buckets[Download].lastRefill
+    doAssert limiter.buckets[Download].tokens == initialTokens - estimate.float
     let diff: int = estimate - actualBytes
     if diff > 0:
       limiter.refund(diff, Download)
     elif diff < 0:
       await limiter.consume(-diff, Download)
 
-  runCps(preConsumeUnderestimate())
+  runChecked(preConsumeUnderestimate())
 
-  let afterTokens = limiter.buckets[Download].tokens
-  let netDeducted = initialTokens - afterTokens
-  assert netDeducted >= float(actualBytes) - 100.0 and
-         netDeducted <= float(actualBytes) + 100.0,
-    "FAIL: net deduction should be ~" & $actualBytes &
-    ", got " & $netDeducted
+  # The second debit refills first, even if the scheduler was preempted.
+  let bucket = limiter.buckets[Download]
+  let elapsedNs = (bucket.lastRefill - firstRefill).inNanoseconds
+  let refill = min(estimate.float, elapsedNs.float / 1_000_000_000.0 * bucket.rate)
+  let netDeducted = initialTokens + refill - bucket.tokens
+  doAssert abs(netDeducted - actualBytes.float) < 0.00001,
+    "incorrect charge: " & $netDeducted
   echo "PASS: pre-consume underestimate charges extra (deducted: " &
-    $int(netDeducted) & ")"
+    $netDeducted & ")"
 
 echo ""
 echo "All CPS rate limiter integration tests passed!"

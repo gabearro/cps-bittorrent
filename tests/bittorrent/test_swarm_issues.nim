@@ -1,13 +1,8 @@
-## Reproduction tests for BitTorrent download/seeding swarm issues.
-##
-## Each test isolates a specific failure mode identified through code analysis:
-##   1. Silent request drops for verified pieces read from disk (StorageError crash)
-##   2. Optimistic unchoke bias (always picks first, not random)
-##   3. Cumulative rate metric unfairly penalizes new peers
-##   4. No immediate unchoke for interested peers while downloading
-##   5. Silent request drops for non-BEP6 peers with invalid bounds
+## Loopback seeder failures and piece-selection regressions. Real upload
+## scheduling, including optimistic rotation and interval rates, is tested
+## by test_unchoke.nim.
 
-import std/[times, os, algorithm, strutils]
+import std/[tempfiles, os, strutils, sets]
 import cps/runtime
 import cps/transform
 import cps/eventloop
@@ -17,6 +12,7 @@ import cps/io/buffered
 import cps/io/timeouts
 import cps/bittorrent/metainfo
 import cps/bittorrent/peer_protocol
+import cps/bittorrent/fast_extension
 import cps/bittorrent/pieces
 import cps/bittorrent/sha1
 import cps/bittorrent/utils
@@ -79,19 +75,18 @@ proc setupSeeder(fixture: tuple[meta: TorrentMetainfo, data: string],
 # Reproduction: Connect to a seeder, request a valid piece from a
 # valid index, but arrange for the underlying file to be truncated.
 # Before fix: peer hangs forever waiting for PIECE, gets no REJECT.
-# After fix:  peer receives a REJECT (BEP 6) or the connection is
-#             gracefully closed.
+# After fix: the peer receives a BEP 6 REJECT, and the seeder reports
+#             the failed storage read before it stops.
 # ============================================================
 
 proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
   let fixture = makeSeedFixture()
-  let tempDir = "/tmp/cps_bt_issue_storage_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-issue-storage-", "")
   var client: TorrentClient = nil
   var clientFut: CpsVoidFuture = nil
   var leecher: TcpStream = nil
 
   try:
-    createDir(tempDir)
     client = setupSeeder(fixture, tempDir)
     clientFut = start(client)
 
@@ -119,6 +114,7 @@ proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
 
     # Drain initial messages (bitfield, allowed_fast, etc.)
     var allowedPiece = -1
+    var sawAvailability = false
     var msgCount = 0
     while msgCount < 64:
       let lenData = await withTimeout(reader.readExact(4), 3000)
@@ -128,9 +124,11 @@ proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
         continue
       let payload = await withTimeout(reader.readExact(msgLen), 3000)
       let msg = decodeMessage(payload)
+      if msg.id == msgHaveAll:
+        sawAvailability = true
       if msg.id == msgAllowedFast:
+        assert sawAvailability, "HAVE_ALL should precede ALLOWED_FAST"
         allowedPiece = msg.fastPieceIndex.int
-      if msg.id in {msgBitfield, msgHaveAll} and allowedPiece >= 0:
         break
       inc msgCount
 
@@ -149,7 +147,7 @@ proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
     let reqLen = fixture.meta.info.pieceLength
     await stream.write(encodeMessage(requestMsg(uint32(allowedPiece), 0, uint32(reqLen))))
 
-    # Try to read a response — expect REJECT (after fix) or disconnect (before fix).
+    # A clean disconnect alone is not a BEP 6 rejection.
     var gotReject = false
     var gotPiece = false
     var gotDisconnect = false
@@ -167,6 +165,8 @@ proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
           gotReject = true
         elif msg.id == msgPiece:
           gotPiece = true
+      except TimeoutError:
+        raise newException(TimeoutError, "peer timed out waiting for a storage rejection")
       except CatchableError:
         gotDisconnect = true
       inc readCount
@@ -176,141 +176,41 @@ proc issueStorageErrorDropsRequest(): CpsVoidFuture {.cps.} =
     assert not gotPiece, "should not receive piece from closed files"
     assert gotReject, "should send REJECT when disk read fails, got: reject=" &
       $gotReject & " disconnect=" & $gotDisconnect
+    # A receiver must not hang and the seeder must not keep advertising the
+    # unreadable payload. The client's completion reports this I/O failure.
+    await waitAllOrTimeout([clientFut], 3000)
+    if not clientFut.finished:
+      raise newException(TimeoutError, "seeder did not stop after the failed read")
+    let failure = if clientFut.hasError: clientFut.getError() else: nil
+    clientFut = nil
+    doAssert failure of StorageError and
+      ("Could not read verified piece " & $allowedPiece & " — ") in failure.msg and
+      client.state == csStopped,
+      "storage loss should stop the seeder with the specific unreadable piece"
 
   finally:
     if leecher != nil:
       leecher.close()
     if client != nil:
       client.stop()
-      await cpsSleep(200)
-    if clientFut != nil and not clientFut.finished:
-      clientFut.cancel()
+    if clientFut != nil:
+      await withTimeout(clientFut, 3000)
     if dirExists(tempDir):
       removeDir(tempDir)
 
 # ============================================================
-# Issue 2: Optimistic unchoke always picks the FIRST eligible peer
-#          from the sorted-by-cumulative-rate list, not random.
-#
-# Reproduction: With multiple interested-but-choked peers that all
-# have rate=0 (new connections), verify that the optimistic slot
-# is not deterministically the first key every time.
-# ============================================================
-
-block test_optimistic_unchoke_not_biased:
-  ## Unit test: verify that optimistic unchoke selection uses randomness.
-  ## Before fix: always picks first eligible → always the same peer.
-  ## After fix:  uses btRand to select among eligible peers.
-
-  # We can't directly call unchokeLoop, but we can test the selection
-  # algorithm by simulating it. The fix changes the optimistic unchoke
-  # from "pick first not-in-unchoke-set" to "pick random not-in-unchoke-set".
-  # We verify via the btRand function that randomness is used.
-
-  var selectedCounts: array[5, int]
-  let numTrials = 100
-
-  for trial in 0 ..< numTrials:
-    # Simulate 5 interested peers with identical rate
-    var interestedPeers: seq[tuple[key: string, rate: float]]
-    for i in 0 ..< 5:
-      interestedPeers.add(("peer_" & $i, 0.0))
-
-    # Top 3 go into unchoke set (MaxUnchokedPeers - 1 = 3)
-    var unchokeSet: seq[string]
-    var ui = 0
-    while ui < interestedPeers.len and unchokeSet.len < 3:
-      unchokeSet.add(interestedPeers[ui].key)
-      ui += 1
-
-    # BEFORE FIX: picks first not-in-unchoke-set (deterministic)
-    # var oi = 0
-    # while oi < interestedPeers.len:
-    #   if interestedPeers[oi].key notin unchokeSet:
-    #     optimisticKey = interestedPeers[oi].key
-    #     break
-    #   oi += 1
-
-    # AFTER FIX: pick random from eligible
-    var eligible: seq[int]
-    var oi = 0
-    while oi < interestedPeers.len:
-      if interestedPeers[oi].key notin unchokeSet:
-        eligible.add(oi)
-      oi += 1
-
-    if eligible.len > 0:
-      let pick = eligible[btRand(eligible.len)]
-      let peerIdx = interestedPeers[pick].key[5..^1].parseInt
-      selectedCounts[peerIdx] += 1
-
-  # Peers 0,1,2 are in the unchoke set. Only peers 3,4 are eligible.
-  # Before fix: peer 3 would be selected 100% of the time.
-  # After fix: both peer 3 and peer 4 should get selected roughly equally.
-  assert selectedCounts[3] > 0 and selectedCounts[4] > 0,
-    "optimistic unchoke should vary between eligible peers, got: " &
-    $selectedCounts[3] & " vs " & $selectedCounts[4]
-  assert selectedCounts[3] < 90 and selectedCounts[4] < 90,
-    "optimistic unchoke should not be heavily biased"
-  echo "PASS: optimistic unchoke not biased"
-
-# ============================================================
-# Issue 3: unchokeLoop uses cumulative bytesUploaded for seeding
-#          rate ranking instead of instantaneous rate. New peers
-#          always rank last.
-#
-# Reproduction: Unit test the rate sorting with cumulative vs
-# windowed metrics to demonstrate the problem.
-# ============================================================
-
-block test_cumulative_rate_penalizes_new_peers:
-  ## Demonstrate that cumulative bytes penalizes new fast peers.
-  ## Peer A: connected 60s, uploaded 60KB (1KB/s, slow but long-running)
-  ## Peer B: connected 5s, uploaded 25KB (5KB/s, fast but new)
-  ## Cumulative: A=60000 > B=25000 → A wins (wrong for seeding)
-  ## Rate-based: B=5000/s > A=1000/s → B wins (correct)
-
-  type PeerRate = tuple[key: string, rate: float]
-
-  # Cumulative metric (current behavior)
-  var cumulativePeers: seq[PeerRate] = @[
-    ("peer_A", 60000.0),  # slow but long-running
-    ("peer_B", 25000.0),  # fast but new
-  ]
-  cumulativePeers.sort(proc(a, b: PeerRate): int = cmp(b.rate, a.rate))
-  assert cumulativePeers[0].key == "peer_A",
-    "cumulative incorrectly favors slow long-running peer"
-
-  # Rate-based metric (what we want)
-  # peer_A: 60000 bytes / 60s = 1000 B/s
-  # peer_B: 25000 bytes / 5s  = 5000 B/s
-  var ratePeers: seq[PeerRate] = @[
-    ("peer_A", 1000.0),   # 60000/60s
-    ("peer_B", 5000.0),   # 25000/5s
-  ]
-  ratePeers.sort(proc(a, b: PeerRate): int = cmp(b.rate, a.rate))
-  assert ratePeers[0].key == "peer_B",
-    "rate-based correctly favors fast new peer"
-
-  echo "PASS: cumulative rate penalizes new peers (demonstrates issue)"
-
-# ============================================================
-# Issue 4: No silent-drop for non-BEP6 peers on invalid bounds.
-#
-# When a peer without fast extension support sends a request with
-# invalid bounds, the code silently drops it (no response). BEP 6
-# peers get a REJECT, but non-BEP6 peers hang.
+# A peer without the fast extension cannot receive REJECT. A valid
+# follow-up request must still be served after an out-of-bounds request.
 # ============================================================
 
 proc issueNonBep6InvalidBoundsHang(): CpsVoidFuture {.cps.} =
   let fixture = makeSeedFixture()
-  let tempDir = "/tmp/cps_bt_issue_bounds_" & $epochTime().int64
+  let tempDir = createTempDir("cps-bt-issue-bounds-", "")
   var client: TorrentClient = nil
   var clientFut: CpsVoidFuture = nil
   var leecher: TcpStream = nil
 
   try:
-    createDir(tempDir)
     client = setupSeeder(fixture, tempDir)
     clientFut = start(client)
 
@@ -322,7 +222,7 @@ proc issueNonBep6InvalidBoundsHang(): CpsVoidFuture {.cps.} =
       inc spins
     assert client.state == csSeeding
 
-    # Connect WITHOUT extension support (non-BEP6 peer)
+    # Connect without BEP 6 support.
     leecher = await withTimeout(tcpConnect("127.0.0.1", client.config.listenPort.int), 3000)
     let stream = leecher.AsyncStream
     let reader = newBufferedReader(stream, 65536)
@@ -330,8 +230,13 @@ proc issueNonBep6InvalidBoundsHang(): CpsVoidFuture {.cps.} =
     var leecherId: array[20, byte]
     for i in 0 ..< 20:
       leecherId[i] = byte(0xB0 + i)
-    await stream.write(encodeHandshake(fixture.meta.info.infoHash, leecherId,
-                                       supportExtensions = false))
+    # supportExtensions controls BEP 10. Clear the separate BEP 6 flag too.
+    var handshake = encodeHandshake(fixture.meta.info.infoHash, leecherId,
+                                    supportExtensions = false)
+    const lastReservedByte = ProtocolString.len + 8
+    handshake[lastReservedByte] = char(handshake[lastReservedByte].byte and not FastExtensionBit)
+    assert not supportsFastExtension(decodeHandshake(handshake).reserved)
+    await stream.write(handshake)
 
     let hsData = await withTimeout(reader.readExact(HandshakeLength), 3000)
     discard decodeHandshake(hsData)
@@ -347,9 +252,13 @@ proc issueNonBep6InvalidBoundsHang(): CpsVoidFuture {.cps.} =
         continue
       let payload = await withTimeout(reader.readExact(msgLen), 3000)
       let msg = decodeMessage(payload)
+      assert msg.id notin {msgHaveAll, msgHaveNone, msgAllowedFast},
+        "a non-fast peer must receive a bitfield"
       if msg.id == msgBitfield:
         sawBitfield = true
       inc msgCount
+
+    assert sawBitfield, "non-fast peer did not receive a bitfield"
 
     # Send INTERESTED + wait for UNCHOKE (or rely on optimistic unchoke)
     await stream.write(encodeMessage(interestedMsg()))
@@ -405,22 +314,16 @@ proc issueNonBep6InvalidBoundsHang(): CpsVoidFuture {.cps.} =
       leecher.close()
     if client != nil:
       client.stop()
-      await cpsSleep(200)
-    if clientFut != nil and not clientFut.finished:
-      clientFut.cancel()
+    if clientFut != nil:
+      await withTimeout(clientFut, 3000)
     if dirExists(tempDir):
       removeDir(tempDir)
 
 # ============================================================
-# Issue 5: Piece selection returns -1 when all blocks are
-#          bsRequested even though multiple peers exist.
-#          The requestRefreshLoop fixes this but with a 5s delay.
-#
-# Reproduction: Set all blocks to bsRequested, verify selectPiece
-# returns -1. After manual reset, verify it returns a valid piece.
+# Fully requested pieces become eligible again when their requests expire.
 # ============================================================
 
-block test_all_blocks_requested_stalls_selection:
+block test_all_blocks_requested_then_reset:
   var info: TorrentInfo
   info.pieceLength = 32768  # 2 blocks per piece
   info.totalLength = 32768 * 4
@@ -436,33 +339,29 @@ block test_all_blocks_requested_stalls_selection:
 
   # Mark ALL blocks of ALL pieces as requested
   for i in 0 ..< 4:
-    for blk in pm.pieces[i].blocks.mitems:
-      blk.state = bsRequested
+    for blk in pm.pieces[i].blocks:
+      pm.markBlockRequested(i, blk.offset)
 
   # selectPiece should return -1 (all requested, none empty)
   let sel1 = pm.selectPiece(bf, avail)
   assert sel1 == -1, "should return -1 when all blocks are bsRequested"
 
-  # Simulate requestRefreshLoop: reset all bsRequested back to bsEmpty
+  # Simulate the last requester releasing every block.
   for i in 0 ..< 4:
-    for blk in pm.pieces[i].blocks.mitems:
-      if blk.state == bsRequested:
-        blk.state = bsEmpty
+    for blk in pm.pieces[i].blocks:
+      pm.cancelBlockRequest(i, blk.offset)
 
   # Now selectPiece should return a valid piece
   let sel2 = pm.selectPiece(bf, avail)
   assert sel2 >= 0, "after reset, should find a piece to request"
 
-  echo "PASS: all blocks requested stalls selection (reproduces issue)"
+  echo "PASS: fully requested pieces become eligible after a reset"
 
 # ============================================================
-# Issue 6: requestRefreshLoop only runs during csDownloading.
-#          If state changes to csSeeding, stalled blocks aren't
-#          reset (but this is actually correct for seeding).
+# A complete seeder should have no pieces to request.
 # ============================================================
 
-block test_refresh_loop_state_guard:
-  ## Verify this is correct behavior: refresh loop exits when seeding.
+block test_complete_seeder_selection:
   ## No pieces should be in-flight when seeding (we have all pieces).
   var info: TorrentInfo
   info.pieceLength = 16384
@@ -474,11 +373,7 @@ block test_refresh_loop_state_guard:
 
   # Mark all verified (seeding state)
   for i in 0 ..< 2:
-    pm.pieces[i].state = psVerified
-    pm.verifiedCount += 1
-    for blk in pm.pieces[i].blocks.mitems:
-      blk.state = bsReceived
-    pm.pieces[i].receivedBytes = pm.pieces[i].totalLength
+    pm.restoreVerifiedPiece(i)
 
   assert pm.isComplete, "should be complete when all verified"
 
@@ -489,10 +384,10 @@ block test_refresh_loop_state_guard:
   var avail = @[1, 1]
   assert pm.selectPiece(bf, avail) == -1, "no pieces needed when seeding"
 
-  echo "PASS: refresh loop state guard is correct"
+  echo "PASS: complete seeders request no pieces"
 
 # ============================================================
-# Issue 7: requestBlocks breaks when getNeededBlocks returns 0
+# requestBlocks breaks when getNeededBlocks returns 0
 #          for a selected piece, stalling the request pipeline
 #          instead of trying the next available piece.
 #
@@ -528,25 +423,22 @@ block test_skip_fully_requested_piece_selects_alternate:
   assert sel1 == 0, "without exclude, should pick rarest piece (0), got: " & $sel1
 
   # With exclude=[0]: should pick from remaining (piece 2 or 3, tied at rarity 2)
-  let sel2 = pm.selectPiece(bf, avail, exclude = @[0])
+  let sel2 = pm.selectPiece(bf, avail, exclude = toHashSet([0]))
   assert sel2 >= 1 and sel2 <= 3,
     "with exclude=[0], should pick an alternate piece, got: " & $sel2
 
   # Exclude all → returns -1
-  let sel3 = pm.selectPiece(bf, avail, exclude = @[0, 1, 2, 3])
+  let sel3 = pm.selectPiece(bf, avail, exclude = toHashSet([0, 1, 2, 3]))
   assert sel3 == -1, "excluding all pieces should return -1"
 
   # Simulate the scenario: mark all blocks of piece 0 as bsRequested.
-  # selectPiece already filters this via hasEmptyBlocks.  But when a
-  # piece comes through suggested/high-priority paths (no hasEmptyBlocks
-  # check), getNeededBlocks returns 0.  The fix adds it to skippedPieces
-  # and continues.
-  for blk in pm.pieces[0].blocks.mitems:
-    blk.state = bsRequested
+  # The request index filters this even without an explicit exclusion.
+  for blk in pm.pieces[0].blocks:
+    pm.markBlockRequested(0, blk.offset)
   let blocks0 = pm.getNeededBlocks(0)
   assert blocks0.len == 0, "piece 0 should have no empty blocks"
 
-  # selectPiece already skips piece 0 (hasEmptyBlocks false) without exclude
+  # selectPiece already skips piece 0 without exclude
   let sel4 = pm.selectPiece(bf, avail)
   assert sel4 != 0, "selectPiece should skip piece 0 (no empty blocks)"
   assert sel4 >= 1, "should pick an available piece"
@@ -563,14 +455,14 @@ proc warmup(): CpsVoidFuture {.cps.} =
 runCps(warmup())
 
 block test_storage_error_sends_reject:
-  let storageFut = issueStorageErrorDropsRequest()
+  let storageFut = withTimeout(issueStorageErrorDropsRequest(), 20_000)
   runCps(storageFut)
   assert not storageFut.hasError, "storage error test failed: " &
     (if storageFut.hasError: storageFut.getError.msg else: "")
   echo "PASS: storage error sends REJECT instead of crashing"
 
 block test_non_bep6_invalid_bounds:
-  let boundsFut = issueNonBep6InvalidBoundsHang()
+  let boundsFut = withTimeout(issueNonBep6InvalidBoundsHang(), 20_000)
   runCps(boundsFut)
   assert not boundsFut.hasError, "non-BEP6 bounds test failed: " &
     (if boundsFut.hasError: boundsFut.getError.msg else: "")

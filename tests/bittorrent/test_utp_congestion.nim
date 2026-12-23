@@ -187,7 +187,9 @@ block test_timeout_retransmit:
 
   let retrans = sock.checkTimeouts()
   assert retrans.len == 1, "one packet should be retransmitted"
-  assert retrans[0] == sentData, "retransmitted data matches"
+  let original = decodePacket(sentData)
+  let retry = decodePacket(retrans[0])
+  doAssert retry.payload == original.payload and retry.header.seqNr == original.header.seqNr
   echo "PASS: timeout retransmit"
 
 block test_timeout_window_halving:
@@ -229,7 +231,6 @@ block test_max_retransmit_resets_connection:
   # Simulate MaxRetransmit retransmissions already done
   sock.outBuffer[0].retransmits = MaxRetransmit
   sock.outBuffer[0].sentAt = epochTime() - 2.0
-  sock.outBuffer[0].needsResend = false
 
   let retrans = sock.checkTimeouts()
   assert retrans.len == 0, "no data returned when connection reset"
@@ -276,8 +277,9 @@ block test_multiple_timeouts_halve_window_once_per_event:
   sock.outBuffer[1].sentAt = epochTime() - 2.0
 
   let retrans = sock.checkTimeouts()
-  # Both packets should trigger timeout
-  assert retrans.len == 2, "both packets timed out"
+  # One probe for a whole flight. No burst when every packet expires.
+  doAssert retrans.len == 1 and decodePacket(retrans[0]).payload == "pkt1"
+  doAssert sock.outBuffer[1].retransmits == 0 and sock.checkTimeouts().len == 0
   # Window halved once per loss event: 8000 -> 4000
   assert sock.maxWindow == 4000, "window halved once: " & $sock.maxWindow
   echo "PASS: multiple timeouts halve window once per event"
@@ -398,6 +400,289 @@ block test_multiple_extensions:
   assert decoded.extensions[1].data == "\xFF"
   assert decoded.payload == "data"
   echo "PASS: multiple extensions"
+
+block test_paused_reader:
+  let tx = newUtpSocket(1, receiveLimit = 4096)
+  let rx = newUtpSocket(0)
+  discard tx.processIncoming(rx.processIncoming(tx.makeSynPacket()).response)
+  let first = tx.makeDataPacket("first")
+  discard tx.makeDataPacket("second")
+  # This new data changes our own advertised capacity before a retry.
+  discard tx.processIncoming(rx.makeDataPacket("abc"), bufferPayload = true)
+  var stopped = decodeHeader(rx.makeStatePacket())
+  stopped.windowSize = 0
+  let cwnd = tx.maxWindow
+  for i in 0 .. MaxRetransmit + 1:
+    tx.outBuffer[0].sentAt = epochTime() - 3.0
+    tx.outBuffer[1].sentAt = tx.outBuffer[0].sentAt
+    discard tx.processIncoming(encodeHeader(stopped))
+    let packets = tx.checkTimeouts()
+    doAssert tx.state == usConnected and tx.maxWindow == cwnd
+    doAssert packets.len == 1 and decodePacket(packets[0]).payload == "first"
+    doAssert decodeHeader(packets[0]).seqNr == decodeHeader(first).seqNr
+    doAssert decodeHeader(packets[0]).windowSize == 4093
+    doAssert tx.outBuffer[0].retransmits == 0
+    doAssert tx.checkTimeouts().len == 0
+  # A non-responsive peer must still expire.
+  tx.lastRecvTime = epochTime() - 100.0
+  for i in 0 .. MaxRetransmit:
+    tx.outBuffer[0].sentAt = epochTime() - 3.0
+    discard tx.checkTimeouts()
+  doAssert tx.state == usReset
+  echo "PASS: active zero-window peers are probed without loss penalties and silent peers expire"
+
+proc ack(n: uint16, mask = "", window = DefaultWindowSize): string =
+  var packet = UtpPacket(header: UtpPacketHeader(packetType: StState, version: UtpVersion,
+    ackNr: n, windowSize: window.uint32))
+  if mask.len > 0:
+    packet.header.extension = UtpSelectiveAck
+    packet.extensions.add((UtpSelectiveAck, mask))
+  encodePacket(packet)
+
+proc withoutDelay(data: string): string =
+  # Isolate loss recovery from wall-clock dependent LEDBAT growth.
+  result = data
+  for i in 8 .. 11: result[i] = '\0'
+
+block sackLayout:
+  let rx = newUtpSocket(1)
+  rx.state = usConnected
+  rx.ackNr = 65533
+  proc receive(delta: int): UtpPacket =
+    let h = UtpPacketHeader(packetType: StData, version: UtpVersion,
+      windowSize: DefaultWindowSize, seqNr: rx.ackNr + delta.uint16)
+    decodePacket(rx.processIncoming(encodeHeader(h) & "x").response)
+  doAssert receive(2).extensions[0].data == "\1\0\0\0"
+  discard receive(9)
+  discard receive(10)
+  let more = receive(34)
+  doAssert more.header.extension == 1 and more.extensions.len == 1
+  doAssert more.extensions[0].data == "\x81\x01\0\0\x01\0\0\0"
+  let last = receive(2017)
+  doAssert last.extensions[0].data.len == 252 and last.extensions[0].data[^1] == '\x80'
+  doAssert receive(2018).extensions == last.extensions
+  echo "PASS: SACK wraps at 16 bits and encodes little-bit-first aligned masks"
+
+block selectiveWrap:
+  let tx = newUtpSocket(7)
+  let rx = newUtpSocket(8)
+  tx.state = usConnected
+  rx.state = usConnected
+  tx.seqNr = 65535
+  rx.ackNr = 65534
+  tx.maxWindow = 8000
+  let packets = [tx.makeDataPacket("a"), tx.makeDataPacket("bb"),
+                 tx.makeDataPacket("ccc"), tx.makeDataPacket("dddd")]
+  for pkt in tx.outBuffer.mitems: pkt.sentAt = epochTime() - 0.015
+  let first = withoutDelay(rx.processIncoming(packets[2]).response)
+  for i in 0 .. 4:
+    doAssert tx.processIncoming(first).response.len == 0
+  doAssert tx.rtt > 0 and tx.bytesAcked == 3 and tx.curWindow == 7
+  doAssert tx.outBuffer[2].sacked and tx.outBuffer[2].data.len == 0
+  let second = withoutDelay(rx.processIncoming(packets[1]).response)
+  doAssert tx.processIncoming(second).response.len == 0
+  let third = withoutDelay(rx.processIncoming(packets[3]).response)
+  let repair = tx.processIncoming(third).response
+  doAssert decodeHeader(repair).seqNr == 65535 and decodePacket(repair).payload == "a"
+  doAssert tx.bytesAcked == 9 and tx.curWindow == 1 and tx.maxWindow == 4000
+  let timing = (tx.rtt, tx.rttVar)
+  for update in [first, third, second, third]:
+    doAssert tx.processIncoming(update).response.len == 0
+    doAssert tx.takeFastRetransmits().len == 0
+  let delivered = rx.processIncoming(repair)
+  doAssert delivered.payload == "abbcccdddd" and decodeHeader(delivered.response).extension == 0
+  discard tx.processIncoming(withoutDelay(delivered.response))
+  doAssert tx.curWindow == 0 and tx.bytesAcked == 10 and tx.outBuffer.len == 0
+  doAssert (tx.rtt, tx.rttVar) == timing
+  echo "PASS: one gap, replayed SACKs, reordered arrivals and wrap credit every byte once"
+
+block piggyback:
+  let tx = newUtpSocket(9)
+  tx.state = usConnected
+  tx.maxWindow = 16000
+  for c in "abcdef": discard tx.makeDataPacket($c)
+  # Packets 2, 4, 5 and 6 arrived, proving two independent holes.
+  var report = decodePacket(ack(0, "\x1d\0\0\0"))
+  report.header.packetType = StData
+  report.header.seqNr = 1
+  report.payload = "reverse"
+  let inbound = tx.processIncoming(encodePacket(report))
+  doAssert inbound.payload == "reverse" and decodeHeader(inbound.response).packetType == StState
+  let repairs = tx.takeFastRetransmits()
+  doAssert repairs.len == 2 and decodePacket(repairs[0]).payload == "a"
+  doAssert decodePacket(repairs[1]).payload == "c" and tx.maxWindow == 8000
+  doAssert tx.bytesAcked == 4 and tx.curWindow == 2
+  discard tx.processIncoming(ack(1))
+  doAssert tx.outBuffer[0].seqNr == 3 and tx.curWindow == 1
+  tx.outBuffer[0].sentAt -= 3
+  let retry = tx.checkTimeouts()
+  doAssert retry.len == 1 and decodePacket(retry[0]).payload == "c" and tx.maxWindow == 8000
+  discard tx.processIncoming(ack(6))
+  doAssert tx.bytesAcked == 6 and tx.curWindow == 0 and tx.outBuffer.len == 0
+  echo "PASS: piggybacked SACKs recover multiple gaps without displacing a DATA response"
+
+block invalidAndStaleAcks:
+  let tx = newUtpSocket(10)
+  tx.state = usConnected
+  for c in "abcd": discard tx.makeDataPacket($c)
+  for bad in [ack(5), ack(0, "\xff"), ack(0, "\xff\0\0\0\0"), ack(0, "\x80\0\0\0")]:
+    doAssert tx.processIncoming(bad).response.len == 0
+  doAssert tx.bytesAcked == 0 and tx.curWindow == 4
+  var truncated = ack(0, "\xff\0\0\0")
+  truncated.setLen(truncated.len - 1)
+  var failed = false
+  try: discard tx.processIncoming(truncated)
+  except ValueError: failed = true
+  doAssert failed and tx.curWindow == 4
+  discard tx.processIncoming(ack(1))
+  discard tx.processIncoming(ack(0, "\x04\0\0\0"))
+  doAssert tx.bytesAcked == 2 and tx.outBuffer[2].sacked
+  discard tx.processIncoming(ack(2, "\1\0\0\0"))
+  doAssert tx.curWindow == 1 and tx.outBuffer[0].seqNr == 3
+  discard tx.processIncoming(ack(4))
+  doAssert tx.curWindow == 0 and tx.bytesAcked == 4
+  echo "PASS: out-of-window and malformed ACKs cannot credit unsent data"
+
+block duplicateAcks:
+  let tx = newUtpSocket(11)
+  tx.state = usConnected
+  tx.maxWindow = 8000
+  discard tx.makeDataPacket("missing")
+  for i in 0 .. 4:
+    let response = tx.processIncoming(ack(0)).response
+    if i == 2: doAssert decodePacket(response).payload == "missing"
+    else: doAssert response.len == 0
+  doAssert tx.maxWindow == 4000 and tx.outBuffer[0].retransmits == 1
+  discard tx.processIncoming(ack(1))
+  doAssert tx.rtt == 0
+  echo "PASS: three duplicate cumulative ACKs trigger one early retry"
+
+block timeoutBackoff:
+  let tx = newUtpSocket(12)
+  tx.state = usConnected
+  tx.maxWindow = 10000
+  tx.rto = 1000
+  tx.maxRetransmit = 7
+  discard tx.makeDataPacket("retry")
+  for delay in [1000, 2000, 4000, 8000, 16000, 32000, 60000]:
+    doAssert tx.rto == delay
+    tx.outBuffer[0].sentAt = epochTime() - delay.float / 2000
+    doAssert tx.checkTimeouts().len == 0
+    tx.outBuffer[0].sentAt = epochTime() - delay.float / 1000 - 0.01
+    doAssert tx.checkTimeouts().len == 1 and tx.maxWindow == 5000
+  doAssert tx.rto == 60000 and tx.state == usConnected
+  tx.outBuffer[0].sentAt -= 61
+  doAssert tx.checkTimeouts().len == 0 and tx.state == usReset
+  echo "PASS: consecutive retries back off exponentially to a bounded reset"
+
+block tailRecovery:
+  # No later deliveries to trigger a SACK. Each advancing ACK can clock
+  # one more overdue packet without waiting for the next timer tick.
+  let tx = newUtpSocket(19)
+  tx.state = usConnected
+  tx.seqNr = 65535
+  tx.maxWindow = 12000
+  for item in ["a", "bb", "ccc"]:
+    discard tx.makeDataPacket(item)
+    tx.outBuffer[^1].sentAt -= 2
+  let expired = tx.checkTimeouts()
+  doAssert expired.len == 1 and decodePacket(expired[0]).payload == "a"
+  doAssert tx.rto == 2000 and tx.maxWindow == 6000 and tx.curWindow == 6
+  doAssert tx.processIncoming(ack(65534)).response.len == 0
+  doAssert tx.processIncoming(ack(65533)).response.len == 0
+  doAssert tx.takeFastRetransmits().len == 0 and tx.checkTimeouts().len == 0
+  let second = tx.processIncoming(ack(65535)).response
+  doAssert second.len > 0 and decodePacket(second).payload == "bb"
+  doAssert tx.rto == 1000 and tx.bytesAcked == 1 and tx.curWindow == 5
+  doAssert tx.outBuffer[0].retransmits == 1 and tx.outBuffer[1].retransmits == 0
+  doAssert tx.processIncoming(ack(65535)).response.len == 0
+  doAssert tx.takeFastRetransmits().len == 0 and tx.checkTimeouts().len == 0
+  var piggyback = decodeHeader(ack(0))
+  piggyback.packetType = StData
+  piggyback.seqNr = 1
+  let response = tx.processIncoming(encodeHeader(piggyback) & "reverse")
+  doAssert response.payload == "reverse" and decodeHeader(response.response).packetType == StState
+  let third = tx.takeFastRetransmits()
+  doAssert third.len == 1 and decodePacket(third[0]).payload == "ccc"
+  doAssert tx.maxWindow == 6000 and tx.curWindow == 3 and tx.bytesAcked == 3
+  doAssert tx.processIncoming(ack(1)).response.len == 0
+  doAssert tx.rtt == 0 and tx.curWindow == 0 and tx.bytesAcked == 6
+  echo "PASS: advancing ACKs clock expired tail repairs across wrap without duplicate loss charges"
+
+block tailGuards:
+  let tx = newUtpSocket(20)
+  tx.state = usConnected
+  for c in "abcd": discard tx.makeDataPacket($c)
+  discard tx.processIncoming(ack(0, "\1\0\0\0")) # second packet already delivered
+  for i in [0, 2]: tx.outBuffer[i].sentAt -= 2
+  doAssert tx.checkTimeouts().len == 1
+  doAssert tx.processIncoming(ack(1, window = 0)).response.len == 0
+  doAssert tx.outBuffer[0].seqNr == 3 and tx.outBuffer[0].retransmits == 0
+  doAssert tx.takeFastRetransmits().len == 0
+  let reopened = tx.processIncoming(ack(2)).response
+  doAssert decodePacket(reopened).payload == "c" and tx.outBuffer[0].retransmits == 0
+  doAssert tx.processIncoming(ack(3)).response.len == 0 # fresh DATA
+  doAssert tx.outBuffer[0].retransmits == 0 and tx.bytesAcked == 3
+  discard tx.processIncoming(ack(4))
+  doAssert tx.curWindow == 0 and tx.bytesAcked == 4
+  echo "PASS: tail repairs skip SACKed data, closed windows and unexpired packets"
+
+block finRetries:
+  let tx = newUtpSocket(21)
+  tx.state = usConnected
+  tx.seqNr = 65534
+  let rx = newUtpSocket(22)
+  rx.state = usConnected
+  discard tx.processIncoming(rx.makeDataPacket("unread"), bufferPayload = true)
+  discard rx.makeDataPacket("gap")
+  discard tx.processIncoming(rx.makeDataPacket("later"))
+  doAssert tx.readableBytes == 6 and tx.inBuffer.len == 1
+  discard tx.makeDataPacket("final")
+  let fin = decodeHeader(tx.makeFinPacket(releaseInput = true))
+  doAssert fin.seqNr == 65535 and tx.seqNr == 0 and tx.curWindow == 5
+  doAssert tx.readableBytes == 0 and tx.inBuffer.len == 0 and tx.receiveWindow == 0
+  doAssert decodeHeader(tx.makeFinPacket()).seqNr == fin.seqNr and tx.seqNr == 0
+  discard tx.processIncoming(ack(65533, window = 0))
+  tx.outBuffer[0].sentAt -= 2
+  doAssert tx.checkTimeouts().len == 1 and tx.outBuffer[0].retransmits == 0
+  let reopened = tx.processIncoming(ack(65533)).response
+  doAssert decodePacket(reopened).payload == "final"
+  discard tx.processIncoming(ack(fin.seqNr))
+  doAssert tx.state == usDestroyed and tx.curWindow == 0 and tx.bytesAcked == 5
+  echo "PASS: FIN retries preserve sequence wrap, release input and respect peer window updates"
+
+block retireRecovery:
+  let tx = newUtpSocket(13)
+  tx.state = usConnected
+  tx.maxWindow = 16000
+  discard tx.makeDataPacket("old")
+  tx.outBuffer[0].sentAt -= 2
+  doAssert tx.checkTimeouts().len == 1 and tx.maxWindow == 8000
+  # Keep the flight nonempty as the cumulative ACK passes the recovery
+  # boundary. A stale uint16 loss marker would suppress the next halving.
+  discard tx.makeDataPacket("x")
+  discard tx.processIncoming(ack(1))
+  doAssert tx.rtt == 0 and tx.rttVar == 800000 and tx.rto == 1000
+  for i in 0 ..< 40000:
+    discard tx.makeDataPacket("x")
+    discard tx.processIncoming(ack(tx.seqNr - 2))
+  tx.outBuffer[0].sentAt -= 2
+  doAssert tx.checkTimeouts().len == 1 and tx.maxWindow == 4000
+  echo "PASS: a new loss still halves the window after forty thousand clean ACKs"
+
+block zeroWindowTiming:
+  let tx = newUtpSocket(14)
+  tx.state = usConnected
+  discard tx.makeDataPacket("probe")
+  tx.outBuffer[0].sentAt -= 2
+  discard tx.processIncoming(ack(0, window = 0))
+  doAssert tx.checkTimeouts().len == 1 and tx.outBuffer[0].retransmits == 0
+  let reopened = tx.processIncoming(ack(0)).response
+  doAssert decodePacket(reopened).payload == "probe"
+  tx.outBuffer[0].sentAt -= 0.05
+  discard tx.processIncoming(ack(1))
+  doAssert tx.rtt == 0 and tx.bytesAcked == 5
+  echo "PASS: a reopened zero-window probe cannot produce an ambiguous RTT"
 
 echo ""
 echo "All uTP congestion/timeout tests passed!"

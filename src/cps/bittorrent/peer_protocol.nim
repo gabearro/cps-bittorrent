@@ -3,6 +3,7 @@
 ## Handles message framing, handshake, and message types.
 
 import utils
+import merkle
 
 const
   ProtocolString* = "BitTorrent protocol"
@@ -26,8 +27,12 @@ type
     msgRejectRequest = 16    # BEP 6: Fast Extension
     msgAllowedFast = 17      # BEP 6: Fast Extension
     msgExtended = 20         # Extension protocol (BEP 10)
+    msgHashRequest = 21      # File Merkle tree exchange (BEP 52)
+    msgHashes = 22
+    msgHashReject = 23
 
   PeerMessage* = object
+    keepAlive*: bool  ## Local queue marker. A zero-length frame carries no ID.
     case id*: MessageId
     of msgChoke, msgUnchoke, msgInterested, msgNotInterested:
       discard
@@ -51,7 +56,14 @@ type
       discard
     of msgExtended:
       extId*: uint8
+      texUrlCount*: uint8  ## Local write receipt only. Never encoded on the wire.
       extPayload*: string
+    of msgHashRequest, msgHashes, msgHashReject:
+      hashRequest*: HashRequest
+      hashes*: string
+
+  PeerHandshakeError* = object of ValueError
+    ## An invalid peer greeting. Only local diagnostic text is included.
 
   Handshake* = object
     infoHash*: array[20, byte]
@@ -60,15 +72,18 @@ type
 
 # Handshake encoding/decoding
 proc encodeHandshake*(infoHash: array[20, byte], peerId: array[20, byte],
-                      supportExtensions: bool = true): string =
+                      supportExtensions: bool = true, upgradeV2 = false,
+                      supportDht = false): string =
   ## Encode a BitTorrent handshake message.
   result = newStringOfCap(HandshakeLength)
-  result.add(char(19))  # pstrlen
+  result.add(char(ProtocolString.len))
   result.add(ProtocolString)
   var reserved: array[8, byte]
   if supportExtensions:
     reserved[5] = 0x10  # BEP 10 extension protocol
   reserved[7] = 0x04    # BEP 6 fast extension
+  if supportDht: reserved[7] = reserved[7] or 0x01
+  if upgradeV2: reserved[7] = reserved[7] or 0x10
   let pos = result.len
   result.setLen(pos + 48)  # 8 + 20 + 20
   copyMem(addr result[pos], unsafeAddr reserved[0], 8)
@@ -78,13 +93,14 @@ proc encodeHandshake*(infoHash: array[20, byte], peerId: array[20, byte],
 proc decodeHandshake*(data: string): Handshake =
   ## Decode a BitTorrent handshake message.
   if data.len < HandshakeLength:
-    raise newException(ValueError, "handshake too short: " & $data.len)
-  let pstrlen = data[0].byte
-  if pstrlen != 19:
-    raise newException(ValueError, "invalid pstrlen: " & $pstrlen)
-  let pstr = data[1..19]
-  if pstr != ProtocolString:
-    raise newException(ValueError, "invalid protocol string: " & pstr)
+    raise newException(PeerHandshakeError, "Incomplete BitTorrent handshake (received " &
+      $data.len & " of " & $HandshakeLength & " bytes)")
+  if data[0].ord != ProtocolString.len:
+    raise newException(PeerHandshakeError, "Peer sent an invalid BitTorrent handshake " &
+      "(protocol name length " & $data[0].ord & ", expected " & $ProtocolString.len & ")")
+  for i in 0 ..< ProtocolString.len:
+    if data[i + 1] != ProtocolString[i]:
+      raise newException(PeerHandshakeError, "Peer sent an unrecognized BitTorrent handshake")
   copyMem(addr result.reserved[0], unsafeAddr data[20], 8)
   copyMem(addr result.infoHash[0], unsafeAddr data[28], 20)
   copyMem(addr result.peerId[0], unsafeAddr data[48], 20)
@@ -93,61 +109,81 @@ proc supportsExtensions*(h: Handshake): bool =
   ## Check if peer supports BEP 10 extension protocol.
   (h.reserved[5] and 0x10) != 0
 
-# Message encoding
-proc encodeMessage*(msg: PeerMessage): string =
-  ## Encode a peer message with 4-byte length prefix. Single allocation.
-  let payloadLen = case msg.id
-    of msgChoke, msgUnchoke, msgInterested, msgNotInterested,
-       msgHaveAll, msgHaveNone: 1
-    of msgHave, msgSuggestPiece, msgAllowedFast: 5
-    of msgBitfield: 1 + msg.bitfield.len
-    of msgRequest, msgCancel, msgRejectRequest: 13
-    of msgPiece: 9 + msg.blockData.len
-    of msgPort: 3
-    of msgExtended: 2 + msg.extPayload.len
-  result = newStringOfCap(4 + payloadLen)
-  result.writeUint32BE(uint32(payloadLen))
-  result.add(char(msg.id.byte))
+proc supportsUpgrade*(h: Handshake): bool =
+  ## A hybrid initiator offers a v2 info hash in the responder's handshake.
+  (h.reserved[7] and 0x10) != 0
+
+proc supportsDht*(h: Handshake): bool =
+  ## The final reserved handshake bit advertises BEP 5 port exchange.
+  (h.reserved[7] and 0x01) != 0
+
+proc payloadSize(msg: PeerMessage): int {.inline.} =
+  # Framing and upload pacing must agree on every message's length.
+  if msg.keepAlive: return 0
+  case msg.id
+  of msgChoke, msgUnchoke, msgInterested, msgNotInterested,
+     msgHaveAll, msgHaveNone: 1
+  of msgHave, msgSuggestPiece, msgAllowedFast: 5
+  of msgBitfield: 1 + msg.bitfield.len
+  of msgRequest, msgCancel, msgRejectRequest: 13
+  of msgPiece: 9 + msg.blockData.len
+  of msgPort: 3
+  of msgExtended: 2 + msg.extPayload.len
+  of msgHashRequest, msgHashes, msgHashReject: 49 + msg.hashes.len
+
+proc writeFrame(dst: var string, msg: PeerMessage, payloadLen: int) =
+  dst.writeUint32BE(uint32(payloadLen))
+  if payloadLen == 0: return
+  dst.add(char(msg.id.byte))
   case msg.id
   of msgChoke, msgUnchoke, msgInterested, msgNotInterested,
      msgHaveAll, msgHaveNone:
     discard
   of msgHave:
-    result.writeUint32BE(msg.pieceIndex)
+    dst.writeUint32BE(msg.pieceIndex)
   of msgBitfield:
     if msg.bitfield.len > 0:
-      let pos = result.len
-      result.setLen(pos + msg.bitfield.len)
-      copyMem(addr result[pos], unsafeAddr msg.bitfield[0], msg.bitfield.len)
+      let pos = dst.len
+      dst.setLen(pos + msg.bitfield.len)
+      copyMem(addr dst[pos], unsafeAddr msg.bitfield[0], msg.bitfield.len)
   of msgRequest, msgCancel, msgRejectRequest:
-    result.writeUint32BE(msg.reqIndex)
-    result.writeUint32BE(msg.reqBegin)
-    result.writeUint32BE(msg.reqLength)
+    dst.writeUint32BE(msg.reqIndex)
+    dst.writeUint32BE(msg.reqBegin)
+    dst.writeUint32BE(msg.reqLength)
   of msgPiece:
-    result.writeUint32BE(msg.blockIndex)
-    result.writeUint32BE(msg.blockBegin)
-    result.add(msg.blockData)
+    dst.writeUint32BE(msg.blockIndex)
+    dst.writeUint32BE(msg.blockBegin)
+    dst.add(msg.blockData)
   of msgPort:
-    result.writeUint16BE(msg.dhtPort)
+    dst.writeUint16BE(msg.dhtPort)
   of msgSuggestPiece, msgAllowedFast:
-    result.writeUint32BE(msg.fastPieceIndex)
+    dst.writeUint32BE(msg.fastPieceIndex)
   of msgExtended:
-    result.add(char(msg.extId))
-    result.add(msg.extPayload)
+    dst.add(char(msg.extId))
+    dst.add(msg.extPayload)
+  of msgHashRequest, msgHashes, msgHashReject:
+    let req = msg.hashRequest
+    dst.add(req.root.hashBytes)
+    dst.writeUint32BE(req.baseLayer)
+    dst.writeUint32BE(req.index)
+    dst.writeUint32BE(req.length)
+    dst.writeUint32BE(req.proofLayers)
+    dst.add(msg.hashes)
+
+proc appendMessage*(dst: var string, msg: PeerMessage) {.inline.} =
+  ## Append one length-prefixed frame without allocating a temporary string.
+  dst.writeFrame(msg, msg.payloadSize)
+
+proc encodeMessage*(msg: PeerMessage): string =
+  ## Encode a peer message with 4-byte length prefix. Single allocation.
+  let payloadLen = msg.payloadSize
+  result = newStringOfCap(4 + payloadLen)
+  result.writeFrame(msg, payloadLen)
 
 proc wireSize*(msg: PeerMessage): int {.inline.} =
   ## Total wire bytes for a framed message (4-byte length prefix + payload).
   ## Does not allocate.
-  let payloadLen = case msg.id
-    of msgChoke, msgUnchoke, msgInterested, msgNotInterested,
-       msgHaveAll, msgHaveNone: 1
-    of msgHave, msgSuggestPiece, msgAllowedFast: 5
-    of msgBitfield: 1 + msg.bitfield.len
-    of msgRequest, msgCancel, msgRejectRequest: 13
-    of msgPiece: 9 + msg.blockData.len
-    of msgPort: 3
-    of msgExtended: 2 + msg.extPayload.len
-  4 + payloadLen
+  4 + msg.payloadSize
 
 proc encodeKeepAlive*(): string =
   ## Encode a keep-alive message (4 zero bytes).
@@ -191,7 +227,7 @@ proc decodeMessage*(data: string): PeerMessage =
     result = PeerMessage(id: msgPiece,
       blockIndex: readUint32BE(data, 1),
       blockBegin: readUint32BE(data, 5),
-      blockData: data[9..^1])
+      blockData: data.substr(9))
   of msgCancel.byte:
     if data.len < 13:
       raise newException(ValueError, "cancel message too short")
@@ -200,15 +236,29 @@ proc decodeMessage*(data: string): PeerMessage =
       reqBegin: readUint32BE(data, 5),
       reqLength: readUint32BE(data, 9))
   of msgPort.byte:
-    if data.len < 3:
-      raise newException(ValueError, "port message too short")
+    if data.len != 3:
+      raise newException(ValueError, "invalid port message length")
     result = PeerMessage(id: msgPort, dhtPort: readUint16BE(data, 1))
   of msgExtended.byte:
     if data.len < 2:
       raise newException(ValueError, "extended message too short")
     result = PeerMessage(id: msgExtended,
       extId: data[1].byte,
-      extPayload: if data.len > 2: data[2..^1] else: "")
+      extPayload: data.substr(2))
+  of msgHashRequest.byte, msgHashes.byte, msgHashReject.byte:
+    if data.len < 49 or (id != msgHashes.byte and data.len != 49) or
+        (id == msgHashes.byte and
+         (data.len == 49 or (data.len - 49) mod 32 != 0 or data.len > 49 + (MaxHashRange + 32) * 32)):
+      raise newException(ValueError, "malformed BEP 52 hash message")
+    let req = HashRequest(root: readHash(data, 1),
+      baseLayer: readUint32BE(data, 33), index: readUint32BE(data, 37),
+      length: readUint32BE(data, 41), proofLayers: readUint32BE(data, 45))
+    if id == msgHashes.byte:
+      result = PeerMessage(id: msgHashes, hashRequest: req, hashes: data.substr(49))
+    elif id == msgHashRequest.byte:
+      result = PeerMessage(id: msgHashRequest, hashRequest: req)
+    else:
+      result = PeerMessage(id: msgHashReject, hashRequest: req)
   of msgSuggestPiece.byte:
     if data.len < 5:
       raise newException(ValueError, "suggest piece message too short")
@@ -259,6 +309,10 @@ proc countPieces*(bitfield: seq[byte], total: int): int =
   countBitsSet(bitfield, total)
 
 # Convenience constructors
+proc keepAliveMsg*(): PeerMessage =
+  ## Queue a keep-alive for the same writer as all other peer frames.
+  PeerMessage(keepAlive: true)
+
 ## Build a BitTorrent choke peer message.
 proc chokeMsg*(): PeerMessage = PeerMessage(id: msgChoke)
 ## Build a BitTorrent unchoke peer message.

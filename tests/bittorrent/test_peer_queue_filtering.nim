@@ -1,55 +1,6 @@
-## Tests for peer queue filtering logic.
-##
-## Since client.nim has pre-existing compile errors unrelated to this fix,
-## these tests validate the IP/port filtering logic independently using the
-## same isPublicIpv4 algorithm used by queuePeerIfNeeded.
-
-import std/[strutils]
-
-proc isPrivateIp(ip: string): bool =
-  ## Check if IP is in a private range (RFC 1918, CGNAT, link-local).
-  let parts = ip.split('.')
-  if parts.len != 4: return false
-  let a = try: parseInt(parts[0]) except ValueError: return false
-  let b = try: parseInt(parts[1]) except ValueError: return false
-  # 10.0.0.0/8
-  if a == 10: return true
-  # 172.16.0.0/12
-  if a == 172 and b >= 16 and b <= 31: return true
-  # 192.168.0.0/16
-  if a == 192 and b == 168: return true
-  # 100.64.0.0/10 (CGNAT)
-  if a == 100 and b >= 64 and b <= 127: return true
-  # 169.254.0.0/16 (link-local)
-  if a == 169 and b == 254: return true
-  false
-
-proc isPublicIpv4(ip: string): bool =
-  ## True only for globally routable IPv4 addresses.
-  ## Mirror of the logic in client.nim.
-  if ip.len == 0: return false
-  if ip.contains(':'): return false
-  if ip.count('.') != 3: return false
-  let parts = ip.split('.')
-  if parts.len != 4: return false
-  var a: int
-  try: a = parseInt(parts[0])
-  except ValueError: return false
-  if a == 0: return false
-  if a == 127: return false
-  if a >= 224: return false
-  not isPrivateIp(ip)
-
-# === Port validation ===
-
-block: # port 0 should be rejected
-  assert 0'u16 == 0
-  echo "PASS: port 0 is invalid"
-
-block: # valid ports accepted
-  assert 6881'u16 > 0
-  assert 65535'u16 > 0
-  echo "PASS: valid ports are non-zero"
+## Exercise the same filters as trackers, DHT, PEX and LAN discovery.
+include cps/bittorrent/client
+import std/options
 
 # === IP validation ===
 
@@ -107,43 +58,177 @@ block: # malformed rejected
   assert not isPublicIpv4("1.2.3.4.5")
   echo "PASS: malformed IPs rejected"
 
-# === Bounded queue simulation ===
+block test_ipv6_public_accepted:
+  assert isPublicIpv6("2001:db8::1")
+  assert isPublicIpv6("2607:f8b0:4004:800::200e")  # Google
+  echo "PASS: public IPv6 addresses accepted"
 
-block: # MaxPendingPeers cap
-  const MaxPendingPeers = 200
-  var queue: seq[tuple[ip: string, port: uint16]]
-  var i = 0
-  while i < MaxPendingPeers + 10:
-    if queue.len >= MaxPendingPeers:
-      discard  # would be rejected
-    else:
-      queue.add(("1.0.0." & $((i mod 254) + 1), uint16(6881 + i div 254)))
-    i += 1
-  assert queue.len == MaxPendingPeers, "queue should be capped at " & $MaxPendingPeers & ", got " & $queue.len
-  echo "PASS: MaxPendingPeers cap enforced"
+block test_ipv6_loopback_rejected:
+  assert not isPublicIpv6("::1")
+  echo "PASS: IPv6 loopback rejected"
 
-# === Dedup simulation ===
+block test_ipv6_unspecified_rejected:
+  assert not isPublicIpv6("::")
+  echo "PASS: IPv6 unspecified rejected"
 
-block: # duplicate peer rejected
-  var queue: seq[tuple[ip: string, port: uint16]]
-  let ip = "8.8.8.8"
-  let port = 6881'u16
-  # First add succeeds
-  var found = false
-  for p in queue:
-    if p.ip == ip and p.port == port:
-      found = true
-      break
-  if not found:
-    queue.add((ip, port))
-  assert queue.len == 1
-  # Second add should be rejected (already in queue)
-  found = false
-  for p in queue:
-    if p.ip == ip and p.port == port:
-      found = true
-      break
-  assert found, "duplicate should be detected"
-  echo "PASS: duplicate peer detection works"
+block test_ipv6_link_local_rejected:
+  assert not isPublicIpv6("fe80::1")
+  assert not isPublicIpv6("fe80::abcd:1234")
+  echo "PASS: IPv6 link-local rejected"
 
-echo "ALL PEER QUEUE FILTERING TESTS PASSED"
+block test_ipv6_unique_local_rejected:
+  assert not isPublicIpv6("fc00::1")
+  assert not isPublicIpv6("fd00::1")
+  echo "PASS: IPv6 unique-local rejected"
+
+block test_ipv6_multicast_rejected:
+  assert not isPublicIpv6("ff02::1")
+  assert not isPublicIpv6("ff0e::1")
+  echo "PASS: IPv6 multicast rejected"
+
+block test_ipv6_empty_and_ipv4_rejected:
+  assert not isPublicIpv6("")
+  assert not isPublicIpv6("8.8.8.8")
+  echo "PASS: empty/IPv4 rejected by isPublicIpv6"
+
+proc lease(bound, mapped: uint16, proto = mpTcp): NatMapping =
+  NatMapping(internalPort: bound, externalPort: mapped, proto: proto,
+             natProto: npNatPmp, createdAt: epochTime(), lifetime: 7200)
+
+proc fixture(): TorrentClient =
+  result = newMagnetClient(default(array[20, byte]), @[], "discovery")
+  result.config.listenPort = 6881
+  result.natMgr = NatManager(localIp: "192.168.10.13", externalIp: "123.213.32.10",
+    mappings: @[lease(6881, 16881)])
+
+block admission:
+  let tc = fixture()
+  for invalid in ["4.3.2.256", "9..2.3", "7.12.1.", "12.3.4", "1.2.3.4.5", "1..2.3",
+                  "2001::1::1", "2001:fffff::", "::ffff:7f00:1", "::ffff:192.168.1.1"]:
+    doAssert not tc.queuePeerIfNeeded(invalid, 6881, srcTracker), invalid
+  doAssert not tc.queuePeerIfNeeded("98.76.54.32", 0, srcDht)
+  doAssert tc.queuePeerIfNeeded("98.76.54.32", 6881, srcDht)
+  doAssert not tc.queuePeerIfNeeded("::ffff:624c:3620", 6881, srcPex)
+  doAssert tc.popPendingPeer().priority == 0xec2d7224'u32
+  doAssert tc.queuePeerIfNeeded("192.168.10.12", 65535, srcLsd)
+  doAssert tc.popPendingPeer().priority == peerPriority(tc.natMgr.localIp, "192.168.10.12")
+  echo "PASS: real queue checks addresses, ports, mapped duplicates and discovery source"
+
+block mixedFamilies:
+  let tc = fixture()
+  doAssert tc.queuePeerIfNeeded("2001:db8::1", 6881, srcTracker)
+  doAssert tc.popPendingPeer().priority == UnknownPeerPriority
+  tc.localIpv6 = "2001:db8::3"
+  doAssert not tc.queuePeerIfNeeded("2001:db8:0::3", 6881, srcTracker)
+  doAssert tc.queuePeerIfNeeded("2001:db8::1", 6881, srcPex)
+  doAssert tc.popPendingPeer().priority == peerPriority(tc.localIpv6, "2001:db8::1")
+  echo "PASS: IPv4 NAT information no longer suppresses IPv6 discovery"
+
+block sharedPublicAddress:
+  let tc = fixture()
+  let ip = tc.natMgr.externalIp
+  doAssert not tc.queuePeerIfNeeded(ip, 16881, srcTracker)
+  doAssert not tc.queuePeerIfNeeded("::ffff:" & ip, 16881, srcPex)
+  doAssert tc.queuePeerIfNeeded(ip, 6881, srcTracker)
+  doAssert tc.popPendingPeer().priority == peerPriority(ip, ip, 16881, 6881)
+  echo "PASS: public mapping and a different port behind the same NAT"
+
+block splitPorts:
+  let tc = fixture()
+  tc.utpMgr = UtpManager(port: 6882)
+  let ip = tc.natMgr.externalIp
+  let udp = lease(6882, 26881, mpUdp)
+  tc.natMgr.mappings.add(udp)
+  doAssert tc.ownTransports(ip, 16881) == {ptTcp}
+  doAssert tc.ownTransports(ip, 26881) == {ptUtp}
+  doAssert tc.ownTransports(tc.natMgr.localIp, 6882) == {ptUtp}
+  doAssert tc.ownTransports("::1", 6882) == {ptUtp}
+  doAssert not tc.queuePeerIfNeeded("::ffff:" & ip, 26881, srcPex, uint8(pexUtp))
+  doAssert not tc.queuePeerIfNeeded(ip, 26881, srcPex, uint8(pexHolepunch))
+  doAssert not tc.queuePeerIfNeeded(ip, 26881, srcHolepunch)
+  # A different peer may have TCP on this number behind the same gateway.
+  doAssert tc.queuePeerIfNeeded(ip, 26881, srcTracker)
+  doAssert tc.queuePeerIfNeeded(ip, 26882, srcPex, uint8(pexUtp))
+  udp.externalPort = 27881
+  doAssert not tc.isOwnAddress(ip, 26881)
+  doAssert tc.isOwnAddress(ip, 27881)
+  tc.natMgr.doubleNat = true
+  let outer = lease(27881, 37881, mpUdp)
+  tc.natMgr.outerMgr = NatManager(mappings: @[outer])
+  doAssert tc.ownTransports(ip, 37881) == {ptUtp}
+  doAssert not tc.isOwnAddress(ip, 27881)
+  outer.createdAt -= 8000
+  doAssert not tc.isOwnAddress(ip, 37881)
+  echo "PASS: split TCP and uTP bindings, remapped UDP and expired outer leases"
+
+block pendingRemap:
+  let tc = fixture()
+  tc.state = csDownloading
+  tc.utpMgr = UtpManager(port: 6882)
+  tc.natMgr.externalIp = "127.0.0.1"
+  doAssert tc.queuePeerIfNeeded("127.0.0.1", 26881, srcLsd, uint8(pexUtp))
+  tc.natMgr.mappings.add(lease(6882, 26881, mpUdp))
+  let pending = tc.popPendingPeer()
+  doAssert not runCps(tc.addPeer(pending.ip, pending.port, pending.source, pending.pexFlags))
+  doAssert tc.halfOpenCount == 0 and tc.peers.len == 0
+  echo "PASS: a new lease invalidates a queued self-dial before it opens a connection"
+
+block advertisedEndpoints:
+  let tc = fixture()
+  tc.natMgr.mappings = @[lease(6881, 12345, mpUdp), lease(7882, 22222)]
+  let params = tc.trackerParams()
+  let public = "203.0.113.2"
+  doAssert params.resolvePort(public) == 6881
+  # A gateway reply can arrive during address resolution or the handshake.
+  let tcp = lease(6881, 16881)
+  tc.natMgr.mappings.add(tcp)
+  doAssert params.resolvePort(public) == 16881
+  doAssert params.resolvePort("::ffff:" & public) == 16881
+  for ip in ["127.0.0.1", "192.168.10.2", "::1", "2001:db8::5"]:
+    doAssert params.resolvePort(ip) == 6881
+    doAssert decodeDhtMessage(tc.dhtAnnouncement(default(NodeId), ip, "token")).announcePort == 6881
+  let announced = decodeDhtMessage(tc.dhtAnnouncement(default(NodeId), public, "token"))
+  doAssert announced.announcePort == 16881 and not announced.impliedPort
+  let peer = newPeerConn(public, 4321, tc.metainfo.info.infoHash, tc.peerId,
+                         tc.peerEvents, tc.localExtensions)
+  peer.state = psActive
+  peer.peerSupportsExtensions = true
+  peer.localUtpPort = 6881
+  peer.localMetadataSize = 100
+  doAssert tc.refreshPeerPort(peer) and tc.refreshPeerPort(peer)
+  doAssert peer.commands.len == 1
+  let update = peer.commands.tryRecv().get()
+  let payload = decode(update.extPayload)
+  doAssert payload["p"].intVal == 16881 and payload["metadata_size"].intVal == 100
+  tcp.externalPort = 18881
+  doAssert params.resolvePort(public) == 18881
+  doAssert tc.refreshPeerPort(peer) and peer.localUtpPort == 18881
+  tc.natMgr.doubleNat = true
+  doAssert params.resolvePort(public) == 6881
+  let outer = lease(18881, 26881)
+  tc.natMgr.outerMgr = NatManager(mappings: @[outer])
+  doAssert params.resolvePort(public) == 26881
+  outer.internalPort = 18882
+  doAssert params.resolvePort(public) == 6881
+  when declared(isActive):
+    outer.internalPort = 18881
+    outer.createdAt -= 8000
+    doAssert params.resolvePort(public) == 6881
+    tc.natMgr.outerMgr = nil
+    tc.natMgr.doubleNat = false
+    tcp.createdAt -= 8000
+    doAssert params.resolvePort(public) == 6881
+  echo "PASS: late TCP remaps, DHT and BEP 10 ports, double NAT and lease expiry"
+
+block latePublicAddress:
+  let tc = fixture()
+  let node = DhtNode(id: generateNodeId(), ip: "203.0.113.42", port: 4321)
+  doAssert tc.dhtRoutingTable.addNode(node)
+  tc.refreshSecureDhtIdentity()
+  let newId = tc.dhtNodeId
+  doAssert isValidSecureNodeId(newId, tc.natMgr.externalIp)
+  doAssert tc.dhtRoutingTable.ownId == newId and tc.dhtRoutingTable6.ownId == newId
+  doAssert tc.dhtRoutingTable.totalNodes() == 1
+  tc.refreshSecureDhtIdentity()
+  doAssert tc.dhtNodeId == newId
+  echo "PASS: late gateway identity keeps learned DHT contacts"

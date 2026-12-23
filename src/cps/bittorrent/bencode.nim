@@ -204,6 +204,8 @@ type
     len: int
     pos: int
     depth: int
+    metadata: bool
+    infoStart, infoStop: int
 
 template atEnd(p: BencodeParser): bool =
   p.pos >= p.len
@@ -226,7 +228,7 @@ proc enterNested(p: var BencodeParser) {.inline.} =
 proc leaveNested(p: var BencodeParser) {.inline.} =
   dec p.depth
 
-proc parseValue(p: var BencodeParser): BencodeValue
+proc parseValue(p: var BencodeParser): BencodeValue {.gcsafe.}
 
 proc parseInt(p: var BencodeParser): BencodeValue =
   p.expect('i')
@@ -262,7 +264,7 @@ proc parseRawStr(p: var BencodeParser): string =
   let strLen = parseInt(lenStr)
   if strLen < 0:
     raise newException(BencodeError, "negative string length")
-  if p.pos + strLen > p.len:
+  if strLen > p.len - p.pos:
     raise newException(BencodeError, "string length exceeds data")
   result = newString(strLen)
   if strLen > 0:
@@ -287,7 +289,13 @@ proc parseDict(p: var BencodeParser): BencodeValue =
   result = bDict()
   while p.peek() != 'e':
     let key = parseRawStr(p)
+    if p.metadata and key in result.dictVal:
+      raise newException(BencodeError, "duplicate dictionary key in metainfo")
+    let start = p.pos
     let val = parseValue(p)
+    if p.metadata and p.depth == 1 and key == "info":
+      p.infoStart = start
+      p.infoStop = p.pos
     result.dictVal[key] = val
   p.expect('e')
   p.leaveNested()
@@ -320,6 +328,17 @@ proc decode*(data: string): BencodeValue =
   if p.pos != p.len:
     raise newException(BencodeError, "trailing data at pos " & $p.pos)
 
+proc decodeMetainfo*(data: string): tuple[value: BencodeValue, rawInfo: string] =
+  ## Decode once, reject ambiguous keys and retain the original info bytes.
+  ## Hashing these exact bytes also supports legacy unsorted dictionaries.
+  var p = initParser(data)
+  p.metadata = true
+  result.value = parseValue(p)
+  if p.pos != p.len:
+    raise newException(BencodeError, "trailing data at pos " & $p.pos)
+  if p.infoStop > p.infoStart:
+    result.rawInfo = data.substr(p.infoStart, p.infoStop - 1)
+
 proc decodePartial*(data: string, startPos: int = 0): tuple[value: BencodeValue, endPos: int] =
   ## Decode a bencode value starting at startPos, returning value and end position.
   var p = initParser(data, startPos)
@@ -340,5 +359,5 @@ proc extractRawValue*(data: string, key: string): string =
     discard parseValue(p)
     let valEnd = p.pos
     if k == key:
-      return data[valStart ..< valEnd]
+      return data.substr(valStart, valEnd - 1)
   raise newException(BencodeError, "key not found: " & key)

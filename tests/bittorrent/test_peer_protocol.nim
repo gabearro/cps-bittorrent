@@ -108,6 +108,24 @@ block testPieceMessage:
   assert decoded.blockData == data
   echo "PASS: piece message"
 
+block testBinaryPayloads:
+  for length in [0, 1, 16_384, 16_385]:
+    var data = newString(length)
+    for i in 0 ..< length: data[i] = char(i and 255)
+    for msg in [pieceMsg(71000, 32768, data), extendedMsg(7, data)]:
+      var frame = encodeMessage(msg)
+      doAssert frame.len == wireSize(msg)
+      doAssert readUint32BE(frame, 0).int == frame.len - 4
+      let decoded = decodeMessage(frame.substr(4))
+      frame.setLen(0)
+      doAssert decoded.id == msg.id
+      if msg.id == msgPiece:
+        doAssert decoded.blockIndex == 71000 and decoded.blockBegin == 32768
+        doAssert decoded.blockData == data
+      else:
+        doAssert decoded.extId == 7 and decoded.extPayload == data
+  echo "PASS: empty, short and full binary payloads preserve framing and data"
+
 # Cancel message
 block testCancelMessage:
   let msg = cancelMsg(7, 32768, 16384)
@@ -190,6 +208,12 @@ block testUint32BE:
 
 block testCanonicalPeerAddressFormatting:
   assert formatPeerAddr("1.2.3.4", 6881) == "1.2.3.4:6881"
+  assert formatPeerAddr("::ffff:1.2.3.4", 6881) == "1.2.3.4:6881"
+  assert formatPeerAddr("::FFFF:1.2.3.4", 6881) == "1.2.3.4:6881"
+  let mapped = newPeerConn("::ffff:1.2.3.4", 6881, default(array[20, byte]),
+                           default(array[20, byte]), nil)
+  assert mapped.ip == "1.2.3.4"
+  assert mapped.cachedAddr == formatPeerAddr(mapped.ip, mapped.port)
   assert formatPeerAddr("2001:db8::1", 6881) == "[2001:db8::1]:6881"
   assert formatPeerAddr("[2001:db8::1]", 6881) == "[2001:db8::1]:6881"
   echo "PASS: canonical peer address formatting"

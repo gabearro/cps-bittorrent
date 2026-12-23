@@ -15,18 +15,52 @@ task checkDocs, "Verify developer documentation coverage":
 task docs, "Generate the HTML API reference":
   exec "python3 scripts/build_docs.py"
 
-task test, "Run the project test suite":
-  exec "nim c -r tests/bittorrent/test_bencode.nim"
-  exec "nim c -r tests/bittorrent/test_metainfo.nim"
-  exec "nim c -r tests/bittorrent/test_peer_protocol.nim"
-  exec "nim c -r tests/bittorrent/test_extensions.nim"
-  exec "nim c -r tests/bittorrent/test_dht_validation.nim"
+const offlineSuites = [
+  "bencode", "metainfo", "metadata", "metadata_scheduler", "peer_protocol", "extensions",
+  "dht_validation", "dht_bootstrap", "discovery_inbox", "lsd_dispatch", "pieces", "storage", "webseed",
+  "transfer", "lifecycle", "optimistic_verify", "optimistic_client", "scheduler", "unchoke", "tracker_timing", "tracker_addresses",
+  "tracker_protocol", "scrape", "ipv6_canonical", "udp_dualstack",
+  "peer_priority", "peer_queue_filtering", "peer_filter", "peer_controls",
+  "magnet_peers", "httpseed", "network_route", "seeding", "tracker_control",
+  "tracker_exchange_interop", "protocol_preferences", "dht_sampling", "trackerless_pex", "lsd_interop",
+  "peer_scheduling", "resource_scheduling", "dht_items", "dht_extensions",
+  "pex_ipv6", "holepunch", "holepunch_validation", "holepunch_client",
+  "holepunch_scheduler", "holepunch_ipv6", "holepunch_swarm", "peer_handshakes",
+  "utp_stream", "utp_congestion", "fast_ext", "swarm_issues", "webseed_cleanup",
+  "ratelimit", "ratelimit_cps", "pacing", "transfer_limits", "fast_resume",
+  "disk_pipeline", "transfer_workload", "dht_service", "v2", "v2_client",
+  "adaptive_scheduler", "candidate_index", "lazy_piece_alloc",
+  "dht", "dht_advanced", "dht_eviction", "dht_midpoint", "completed_count", "endgame_dedup",
+  "file_priority_cleanup", "magnet_transition", "peerid", "pex_lsd_advanced", "sha1",
+  "utp", "utp_ledbat", "mse", "peer_e2e", "client_integration", "mse_utp_stress"
+]
+
+task test, "Run deterministic and loopback BitTorrent tests":
+  for suite in offlineSuites:
+    exec "nim c -r tests/bittorrent/test_" & suite & ".nim"
 
 task testMms, "Run BitTorrent under ARC, ORC, and AtomicARC":
   for mm in ["arc", "orc", "atomicArc"]:
     exec "nim c --compileOnly --threads:on --mm:" & mm & " src/cps/bittorrent.nim"
-    exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_bencode.nim"
-    exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_metainfo.nim"
-    exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_peer_protocol.nim"
-    exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_extensions.nim"
-    exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_dht_validation.nim"
+    for suite in offlineSuites:
+      exec "nim c -r --threads:on --mm:" & mm & " tests/bittorrent/test_" & suite & ".nim"
+
+task testMt, "Exercise client lifecycle and discovery on the worker pool":
+  for (suite, flag) in [("transfer", "testTransferMt"), ("lifecycle", "testLifecycleMt"),
+                        ("httpseed", "testHttpSeedMt"), ("magnet_peers", "testMagnetMt"),
+                        ("network_route", "testRoutesMt"), ("resource_scheduling", "testDiskMt"),
+                        ("dht_extensions", "testDhtMt"),
+                        ("dht_sampling", "testDhtMt"),
+                        ("optimistic_client", "testOptimisticMt"),
+                        ("disk_pipeline", "testDiskMt"), ("transfer_workload", "testWorkloadMt"),
+                        ("dht_service", "testDhtMt"), ("v2_client", "testV2Mt"),
+                        ("dht_bootstrap", "testDhtMt"), ("discovery_inbox", "testDiscoveryMt"),
+                        ("lsd_dispatch", "testDiscoveryMt"), ("tracker_timing", "testTrackerMt"),
+                        ("lsd_interop", "testDiscoveryMt"),
+                        ("tracker_addresses", "testTrackerMt"), ("unchoke", "testUnchokeMt"),
+                        ("pacing", "testPacingMt"), ("holepunch_client", "testHolepunchMt"),
+                        ("holepunch_ipv6", "testHolepunchMt"),
+                        ("holepunch_swarm", "testHolepunchMt"),
+                        ("peer_handshakes", "testPeerHandshakesMt"),
+                        ("utp_stream", "testUtpCancellationMt")]:
+    exec "nim c -r --threads:on --mm:atomicArc -d:" & flag & " tests/bittorrent/test_" & suite & ".nim"

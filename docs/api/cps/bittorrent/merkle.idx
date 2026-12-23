@@ -1,0 +1,17 @@
+nimTitle	merkle	cps/bittorrent/merkle.html	module cps/bittorrent/merkle		0
+nim	MerkleBlockSize	cps/bittorrent/merkle.html#MerkleBlockSize	const MerkleBlockSize		9
+nim	MaxHashRange	cps/bittorrent/merkle.html#MaxHashRange	const MaxHashRange		10
+nim	Hash256	cps/bittorrent/merkle.html#Hash256	type Hash256		12
+nim	HashRequest	cps/bittorrent/merkle.html#HashRequest	object HashRequest		13
+nim	PieceCheck	cps/bittorrent/merkle.html#PieceCheck	object PieceCheck		17
+nim	sha256	cps/bittorrent/merkle.html#sha256,openArray[char]	proc sha256(data: openArray[char]): Hash256		40
+nim	truncated	cps/bittorrent/merkle.html#truncated,Hash256	proc truncated(hash: Hash256): array[20, byte]		45
+nim	hashBytes	cps/bittorrent/merkle.html#hashBytes,Hash256	proc hashBytes(hash: Hash256): string		49
+nim	readHash	cps/bittorrent/merkle.html#readHash,string,int	proc readHash(data: string; start = 0): Hash256		54
+nim	merkleParent	cps/bittorrent/merkle.html#merkleParent,Hash256,Hash256	proc merkleParent(left, right: Hash256): Hash256		60
+nim	zeroNode	cps/bittorrent/merkle.html#zeroNode,int	proc zeroNode(level: int): Hash256		65
+nim	treeHeight	cps/bittorrent/merkle.html#treeHeight,int	proc treeHeight(leaves: int): int		70
+nim	pieceLevel	cps/bittorrent/merkle.html#pieceLevel,int	proc pieceLevel(pieceLength: int): int		74
+nim	pieceRoot	cps/bittorrent/merkle.html#pieceRoot,openArray[char],int	proc pieceRoot(data: openArray[char]; width: int): Hash256		107
+nim	layerRoot	cps/bittorrent/merkle.html#layerRoot,string,int	proc layerRoot(layer: string; base: int): Hash256		122
+nim	checkPiece	cps/bittorrent/merkle.html#checkPiece,PieceCheck,openArray[char]	proc checkPiece(check: PieceCheck; data: openArray[char]): bool		158

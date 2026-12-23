@@ -1,9 +1,9 @@
 ## BEP 5: DHT Protocol (Distributed Hash Table).
 ##
 ## Implements the Kademlia-based DHT for trackerless peer discovery.
-## Supports: ping, find_node, get_peers, announce_peer.
+## KRPC, IPv4/IPv6 routing, scrapes, read-only nodes, items and samples.
 
-import std/[tables, times, strutils, hashes]
+import std/[tables, times, strutils, hashes, sets, math, bitops]
 
 import utils
 import bencode
@@ -18,6 +18,11 @@ const
   BucketRefreshInterval* = 900  ## Refresh buckets every 15 min
   MaxTokenAge* = 600
   MaxPeersPerInfoHash = 100  ## Max stored peers per info hash
+  DhtPacketLimit* = 1024  ## BEP 32 payload budget for discovery and samples.
+  DhtMaxSamples* = 20     ## Leave room for contacts in both address families.
+  DhtItemTtl* = 7200.0    ## Two hours from the latest valid publication.
+  DhtMaxItems* = 256      ## Bound transient item storage per service.
+  DhtMaxItemBytes* = 1000 ## Maximum bencoded value size, excluding KRPC framing.
 
 type
   NodeId* = array[20, byte]
@@ -45,6 +50,32 @@ type
     dqFindNode
     dqGetPeers
     dqAnnouncePeer
+    dqGetItem
+    dqPutItem
+    dqSampleInfohashes
+
+  DhtItem* = object
+    ## Canonical encoded value, with optional Ed25519 publication fields.
+    ## An empty encoded string means a missing or suppressed value.
+    encoded*, publicKey*, signature*, salt*: string
+    sequence*: int64
+
+  DhtItemStore* = object
+    entries: Table[NodeId, tuple[item: DhtItem, expires: float]]
+
+  DhtFilters* = object
+    ## BEP 33 raw filters. Absent filters are represented by empty strings.
+    peers*, seeds*: string
+
+  DhtScrape* = object
+    ## Estimates from the union of valid filters, deduplicated by IP.
+    peers*, seeds*, responses*: int
+
+  DhtSamples* = object
+    ## A single BEP 51 response. An empty sample can be a valid response.
+    supported*: bool
+    interval*, total*: int
+    hashes*: seq[NodeId]
 
   DhtResponseKind* = enum
     drPing
@@ -60,9 +91,15 @@ type
 
   DhtMessage* = object
     transactionId*: string
+    item*: DhtItem
+    itemError*: int
+    hasSequence*: bool
     case isQuery*: bool
     of true:
-      queryType*: string  ## "ping", "find_node", "get_peers", "announce_peer"
+      queryType*: string
+      readOnly*, seed*, noSeed*, scrape*, want4*, want6*: bool
+      hasId*, hasTarget*, hasInfoHash*: bool
+      cas*: int64
       queryerId*: NodeId
       targetId*: NodeId   ## For find_node / get_peers
       infoHash*: NodeId   ## For get_peers / announce_peer
@@ -75,6 +112,8 @@ type
       nodes*: seq[CompactNodeInfo]
       values*: seq[tuple[ip: string, port: uint16]]  ## Peers for get_peers
       respToken*: string  ## Token for future announce_peer
+      filters*: DhtFilters
+      samples*: DhtSamples
       errorCode*: int
       errorMsg*: string
 
@@ -289,6 +328,12 @@ proc addNodeImpl(rt: var RoutingTable, node: DhtNode, depth: int): bool =
   # Check if node already exists
   for existing in bucket.nodes.mitems:
     if existing.id == node.id:
+      # Incoming queries alone do not prove that the claimed address is
+      # reachable. Keep the last confirmed endpoint until it answers again.
+      if existing.lastQueried > 0 and node.lastQueried == 0:
+        if existing.ip != node.ip or existing.port != node.port: return false
+      elif node.lastQueried > 0:
+        existing.lastQueried = node.lastQueried
       existing.lastSeen = node.lastSeen
       existing.ip = node.ip
       existing.port = node.port
@@ -357,6 +402,7 @@ proc addNode*(rt: var RoutingTable, node: DhtNode): bool =
 proc findClosest*(rt: RoutingTable, target: NodeId, count: int = K): seq[DhtNode] =
   ## Find the K closest nodes to a target ID using partial selection.
   ## O(n·K) instead of O(n log n) full sort — K is typically 8.
+  if count <= 0: return
   result = newSeqOfCap[DhtNode](count)
   var resultDists = newSeqOfCap[NodeId](count)
   for bucket in rt.buckets:
@@ -386,6 +432,19 @@ proc markFailed*(rt: var RoutingTable, id: NodeId) =
     if node.id == id:
       node.failCount += 1
       break
+
+proc markFailed*(rt: var RoutingTable, expected: DhtNode): bool =
+  ## Ignore late timeouts after a successful refresh or endpoint change.
+  ## Retire unresponsive entries so a completely stale table can bootstrap.
+  let idx = rt.findBucket(expected.id)
+  for i, current in rt.buckets[idx].nodes:
+    if current.id == expected.id and current.ip == expected.ip and
+        current.port == expected.port and current.lastQueried <= expected.lastQueried:
+      if current.failCount >= 1:
+        rt.buckets[idx].nodes.delete(i)
+      else:
+        inc rt.buckets[idx].nodes[i].failCount
+      return true
 
 proc removeNode*(rt: var RoutingTable, id: NodeId) =
   ## Remove a node from the routing table.
@@ -476,14 +535,17 @@ proc decodeCompactNodes6*(data: string): seq[CompactNodeInfo] =
     node.port = readUint16BE(data, offset + 36)
     result.add(node)
 
+include "./private/dht_items.nim.inc"
+
 proc encodeDhtQuery*(transId: string, queryType: string,
-                     args: Table[string, BencodeValue]): string =
+                     args: Table[string, BencodeValue], readOnly = false): string =
   ## Encode a KRPC query message.
   var d = initTable[string, BencodeValue]()
   d["t"] = bStr(transId)
   d["y"] = bStr("q")
   d["q"] = bStr(queryType)
   d["a"] = bDict(args)
+  if readOnly: d["ro"] = bInt(1)
   return encode(bDict(d))
 
 proc encodeDhtResponse*(transId: string,
@@ -505,29 +567,37 @@ proc encodeDhtError*(transId: string, code: int, msg: string): string =
 
 # Query builders
 
-proc encodePingQuery*(transId: string, ownId: NodeId): string =
+proc encodePingQuery*(transId: string, ownId: NodeId, readOnly = false): string =
   ## Encode ping query into its wire representation.
   var args = initTable[string, BencodeValue]()
   args["id"] = bStr(nodeIdToStr(ownId))
-  return encodeDhtQuery(transId, "ping", args)
+  return encodeDhtQuery(transId, "ping", args, readOnly)
 
-proc encodeFindNodeQuery*(transId: string, ownId: NodeId, target: NodeId): string =
+proc encodeFindNodeQuery*(transId: string, ownId: NodeId, target: NodeId,
+                          readOnly = false, dualStack = false): string =
   ## Encode find node query into its wire representation.
   var args = initTable[string, BencodeValue]()
   args["id"] = bStr(nodeIdToStr(ownId))
   args["target"] = bStr(nodeIdToStr(target))
-  return encodeDhtQuery(transId, "find_node", args)
+  if dualStack: args["want"] = bList(bStr("n4"), bStr("n6"))
+  return encodeDhtQuery(transId, "find_node", args, readOnly)
 
-proc encodeGetPeersQuery*(transId: string, ownId: NodeId, infoHash: NodeId): string =
+proc encodeGetPeersQuery*(transId: string, ownId: NodeId, infoHash: NodeId,
+                          scrape = false, noSeed = false, readOnly = false,
+                          dualStack = false): string =
   ## Encode get peers query into its wire representation.
   var args = initTable[string, BencodeValue]()
   args["id"] = bStr(nodeIdToStr(ownId))
   args["info_hash"] = bStr(nodeIdToStr(infoHash))
-  return encodeDhtQuery(transId, "get_peers", args)
+  if scrape: args["scrape"] = bInt(1)
+  if noSeed: args["noseed"] = bInt(1)
+  if dualStack: args["want"] = bList(bStr("n4"), bStr("n6"))
+  return encodeDhtQuery(transId, "get_peers", args, readOnly)
 
 proc encodeAnnouncePeerQuery*(transId: string, ownId: NodeId,
                                infoHash: NodeId, port: uint16,
-                               token: string, impliedPort: bool = false): string =
+                               token: string, impliedPort: bool = false,
+                               seed = false, readOnly = false): string =
   ## Encode announce peer query into its wire representation.
   var args = initTable[string, BencodeValue]()
   args["id"] = bStr(nodeIdToStr(ownId))
@@ -536,7 +606,30 @@ proc encodeAnnouncePeerQuery*(transId: string, ownId: NodeId,
   args["token"] = bStr(token)
   if impliedPort:
     args["implied_port"] = bInt(1)
-  return encodeDhtQuery(transId, "announce_peer", args)
+  if seed: args["seed"] = bInt(1)
+  return encodeDhtQuery(transId, "announce_peer", args, readOnly)
+
+proc encodeGetItemQuery*(transId: string, ownId, target: NodeId,
+                         afterSeq = -1'i64, readOnly = false): string =
+  ## Request the item at target, optionally suppressing older mutable values.
+  var args = {"id": bStr(nodeIdToStr(ownId)), "target": bStr(nodeIdToStr(target))}.toTable
+  if afterSeq >= 0: args["seq"] = bInt(afterSeq)
+  encodeDhtQuery(transId, "get", args, readOnly)
+
+proc encodePutItemQuery*(transId: string, ownId: NodeId, item: DhtItem,
+                         token: string, cas = -1'i64, readOnly = false): string =
+  ## Encode a signed or immutable publication using a get response token.
+  var args = {"id": bStr(nodeIdToStr(ownId)), "token": bStr(token)}.toTable
+  args.writeItem(item, true)
+  if cas >= 0: args["cas"] = bInt(cas)
+  encodeDhtQuery(transId, "put", args, readOnly)
+
+proc encodeSampleQuery*(transId: string, ownId, target: NodeId,
+                        readOnly = false, dualStack = false): string =
+  ## Request a BEP 51 sample from one storage node.
+  var args = {"id": bStr(nodeIdToStr(ownId)), "target": bStr(nodeIdToStr(target))}.toTable
+  if dualStack: args["want"] = bList(bStr("n4"), bStr("n6"))
+  encodeDhtQuery(transId, "sample_infohashes", args, readOnly)
 
 # Response builders
 
@@ -586,29 +679,53 @@ proc encodeFindNodeResponse*(transId: string, ownId: NodeId,
 proc encodeGetPeersResponse*(transId: string, ownId: NodeId,
                               token: string,
                               peers: seq[tuple[ip: string, port: uint16]] = @[],
-                              nodes: seq[CompactNodeInfo] = @[]): string =
+                              nodes: seq[CompactNodeInfo] = @[],
+                              filters = DhtFilters()): string =
   ## Encode get peers response into its wire representation.
   var resp = initTable[string, BencodeValue]()
   resp["id"] = bStr(nodeIdToStr(ownId))
-  resp["token"] = bStr(token)
+  if token.len > 0: resp["token"] = bStr(token)
+  if filters.peers.len == 256 and filters.seeds.len == 256:
+    resp["BFpe"] = bStr(filters.peers)
+    resp["BFsd"] = bStr(filters.seeds)
 
   if peers.len > 0:
     var values: seq[BencodeValue]
-    var values6: seq[BencodeValue]
     for p in peers:
       let encoded = encodeCompactPeerValue(p.ip, p.port)
-      if isIpv6(p.ip):
-        values6.add(bStr(encoded))
-      else:
-        values.add(bStr(encoded))
+      values.add(bStr(encoded))
     if values.len > 0:
       resp["values"] = BencodeValue(kind: bkList, listVal: values)
-    if values6.len > 0:
-      resp["values6"] = BencodeValue(kind: bkList, listVal: values6)
-  else:
-    resp.addCompactNodeList(nodes)
+  resp.addCompactNodeList(nodes)
 
   return encodeDhtResponse(transId, resp)
+
+proc encodeGetItemResponse*(transId: string, ownId: NodeId, token: string,
+                            item: DhtItem, nodes: seq[CompactNodeInfo] = @[],
+                            afterSeq = -1'i64): string =
+  ## Include token and both routing keys even on a miss or suppressed value.
+  var fields = {"id": bStr(nodeIdToStr(ownId)), "token": bStr(token),
+                "nodes": bStr(""), "nodes6": bStr("")}.toTable
+  fields.writeItem(item, false, afterSeq)
+  fields.addCompactNodeList(nodes)
+  result = encodeDhtResponse(transId, fields)
+  if result.len > DhtPacketLimit and nodes.len > 0:
+    fields["nodes"] = bStr("")
+    fields["nodes6"] = bStr("")
+    result = encodeDhtResponse(transId, fields)
+
+proc encodeSampleResponse*(transId: string, ownId: NodeId, sample: DhtSamples,
+                           nodes: seq[CompactNodeInfo] = @[]): string =
+  ## Fit a compact random sample and nearby contacts within BEP 32's budget.
+  var fields = {"id": bStr(nodeIdToStr(ownId)), "num": bInt(sample.total),
+                "interval": bInt(sample.interval), "samples": bStr("")}.toTable
+  fields.addCompactNodeList(nodes)
+  let room = max(0, DhtPacketLimit - encodeDhtResponse(transId, fields).len - 3)
+  var packed = ""
+  for i in 0 ..< min(sample.hashes.len, min(DhtMaxSamples, room div 20)):
+    packed.add(nodeIdToStr(sample.hashes[i]))
+  fields["samples"] = bStr(packed)
+  encodeDhtResponse(transId, fields)
 
 # Message parser
 
@@ -629,20 +746,31 @@ proc decodeDhtMessage*(data: string): DhtMessage =
   case yNode.strVal
   of "q":
     # Query
-    result = DhtMessage(isQuery: true, transactionId: result.transactionId)
+    result = DhtMessage(isQuery: true, transactionId: result.transactionId,
+                        readOnly: root.optInt("ro") == 1, cas: -1)
     let qNode = root.getOrDefault("q")
     if qNode != nil and qNode.kind == bkStr:
       result.queryType = qNode.strVal
     let aNode = root.getOrDefault("a")
     if aNode != nil and aNode.kind == bkDict:
+      result.scrape = aNode.optInt("scrape") == 1
+      result.noSeed = aNode.optInt("noseed") == 1
+      result.seed = aNode.optInt("seed") == 1
+      for family in aNode.optStrList("want"):
+        if family == "n4": result.want4 = true
+        if family == "n6": result.want6 = true
+      if result.queryType in ["put", "get"]: result.decodeItem(aNode, data)
       let idNode = aNode.getOrDefault("id")
       if idNode != nil and idNode.kind == bkStr and idNode.strVal.len == NodeIdLen:
+        result.hasId = true
         result.queryerId = strToNodeId(idNode.strVal)
       let targetNode = aNode.getOrDefault("target")
       if targetNode != nil and targetNode.kind == bkStr and targetNode.strVal.len == NodeIdLen:
+        result.hasTarget = true
         result.targetId = strToNodeId(targetNode.strVal)
       let ihNode = aNode.getOrDefault("info_hash")
       if ihNode != nil and ihNode.kind == bkStr and ihNode.strVal.len == NodeIdLen:
+        result.hasInfoHash = true
         result.infoHash = strToNodeId(ihNode.strVal)
       let portNode = aNode.getOrDefault("port")
       if portNode != nil and portNode.kind == bkInt:
@@ -663,6 +791,22 @@ proc decodeDhtMessage*(data: string): DhtMessage =
     result = DhtMessage(isQuery: false, transactionId: result.transactionId)
     let rNode = root.getOrDefault("r")
     if rNode != nil and rNode.kind == bkDict:
+      if "v" in rNode or "seq" in rNode: result.decodeItem(rNode, data)
+      let bfpe = rNode.optStr("BFpe")
+      let bfsd = rNode.optStr("BFsd")
+      if bfpe.len == 256 and bfsd.len == 256:
+        result.filters = DhtFilters(peers: bfpe, seeds: bfsd)
+      if "samples" in rNode and rNode["samples"].kind == bkStr and
+          "interval" in rNode and rNode["interval"].kind == bkInt and
+          "num" in rNode and rNode["num"].kind == bkInt:
+        let packed = rNode["samples"].strVal
+        let interval = rNode["interval"].intVal
+        let total = rNode["num"].intVal
+        if packed.len mod 20 == 0 and packed.len <= DhtPacketLimit and
+            interval in 0..21600 and total >= packed.len div 20 and total <= high(int):
+          result.samples = DhtSamples(supported: true, interval: interval.int, total: total.int)
+          for offset in countup(0, packed.len - 1, 20):
+            result.samples.hashes.add(strToNodeId(packed[offset ..< offset + 20]))
       let idNode = rNode.getOrDefault("id")
       if idNode != nil and idNode.kind == bkStr and idNode.strVal.len == NodeIdLen:
         result.responderId = strToNodeId(idNode.strVal)
@@ -675,6 +819,9 @@ proc decodeDhtMessage*(data: string): DhtMessage =
         result.nodes.add(decodeCompactNodes6(nodes6Node.strVal))
       let valuesNode = rNode.getOrDefault("values")
       if valuesNode != nil and valuesNode.kind == bkList:
+        # BEP 32: each list element is one compact endpoint. A longer
+        # blob is ambiguous (e.g. 36 bytes could be six IPv4 or two IPv6
+        # peers). Never invent IPv4 endpoints by splitting such a value.
         for v in valuesNode.listVal:
           if v.kind == bkStr:
             if v.strVal.len == 18:
@@ -687,12 +834,8 @@ proc decodeDhtMessage*(data: string): DhtMessage =
               let peers = decodeCompactPeers(v.strVal)
               for p in peers:
                 result.values.add(p)
-            else:
-              # Batch: try IPv4 first (more common), fall back to IPv6
-              let peers = decodeCompactPeers(v.strVal)
-              for p in peers:
-                result.values.add(p)
-      # BEP 32: IPv6 peer values in separate key
+      # Nonstandard values6 compatibility: the separate key explicitly
+      # identifies IPv6, so each list element may pack multiple peers.
       let values6Node = rNode.getOrDefault("values6")
       if values6Node != nil and values6Node.kind == bkList:
         for v in values6Node.listVal:
@@ -735,28 +878,45 @@ proc validateToken*(token: string, ip: string, secret: string, prevSecret: strin
   return false
 
 # Peer storage for DHT
+const MaxStoredInfoHashes* = 1024  ## Max distinct swarms in a DHT peer store.
+const DhtPeerTtl* = 1800.0       ## Lifetime of an advertised endpoint in seconds.
+
 type
   DhtPeerStore* = object
     peers*: Table[NodeId, seq[tuple[ip: string, port: uint16, addedAt: float]]]
+    seeds: HashSet[tuple[infoHash: NodeId, ip: string]]
 
 proc addPeer*(store: var DhtPeerStore, infoHash: NodeId,
-              ip: string, port: uint16) =
-  ## Record a peer endpoint for the info hash.
+              ip: string, port: uint16, seed = false, now = epochTime()) =
+  ## Store one address per swarm. Port and seed status follow the latest announce.
+  if port == 0: return
+  let endpoint = unmapIpv4(ip)
+  let host = if isIpv6(endpoint): canonicalizeIpv6(endpoint) else: endpoint
   if infoHash notin store.peers:
+    if store.peers.len >= MaxStoredInfoHashes: return
     store.peers[infoHash] = @[]
-  # Check for duplicates
-  for existing in store.peers[infoHash]:
-    if existing.ip == ip and existing.port == port:
+  if seed: store.seeds.incl((infoHash, host))
+  else: store.seeds.excl((infoHash, host))
+  for existing in store.peers[infoHash].mitems:
+    if existing.ip == host:
+      existing.port = port
+      existing.addedAt = now
       return
-  store.peers[infoHash].add((ip, port, epochTime()))
-  if store.peers[infoHash].len > MaxPeersPerInfoHash:
-    store.peers[infoHash].delete(0)
+  if store.peers[infoHash].len >= MaxPeersPerInfoHash:
+    var oldest = 0
+    for i, peer in store.peers[infoHash]:
+      if peer.addedAt < store.peers[infoHash][oldest].addedAt: oldest = i
+    store.seeds.excl((infoHash, store.peers[infoHash][oldest].ip))
+    store.peers[infoHash].del(oldest)
+  store.peers[infoHash].add((host, port, now))
 
-proc getPeers*(store: DhtPeerStore, infoHash: NodeId): seq[tuple[ip: string, port: uint16]] =
-  ## Return known peer endpoints for the info hash.
+proc getPeers*(store: DhtPeerStore, infoHash: NodeId, noSeed = false,
+               now = epochTime()): seq[tuple[ip: string, port: uint16]] =
+  ## Return unexpired endpoints, optionally excluding announced seeds.
   if infoHash in store.peers:
     for p in store.peers[infoHash]:
-      result.add((p.ip, p.port))
+      if now - p.addedAt < DhtPeerTtl and (not noSeed or (infoHash, p.ip) notin store.seeds):
+        result.add((p.ip, p.port))
 
 proc expirePeers*(store: var DhtPeerStore, ttlSec: float) =
   ## Remove peers older than ttlSec seconds.
@@ -768,9 +928,70 @@ proc expirePeers*(store: var DhtPeerStore, ttlSec: float) =
     for p in peers:
       if p.addedAt >= cutoff:
         kept.add(p)
+      else:
+        store.seeds.excl((hash, p.ip))
     if kept.len == 0:
       emptyHashes.add(hash)
     else:
       peers = kept
   for h in emptyHashes:
     store.peers.del(h)
+
+proc addScrapeIp*(bloom: var string, ip: string) =
+  ## Insert the packed IP address into a BEP 33 filter, excluding the port.
+  if bloom.len == 0: bloom = newString(256)
+  if bloom.len != 256: raise newException(ValueError, "invalid BEP 33 filter size")
+  let packed = encodeCompactPeerValue(unmapIpv4(ip), 0)
+  let digest = sha1(unsafeAddr packed[0], packed.len - 2)
+  for i in [0, 2]:
+    let bit = (digest[i].int or (digest[i+1].int shl 8)) and 2047
+    let index = bit shr 3
+    bloom[index] = char(ord(bloom[index]) or (1 shl (bit and 7)))
+
+proc estimateScrape*(bloom: string): float =
+  ## Estimate a filter's population. A saturated filter returns the 6000-IP ceiling.
+  if bloom.len != 256: return 0
+  var zeros = 2048
+  for b in bloom: zeros -= countSetBits(b.uint8)
+  if zeros == 0: return 6000
+  if zeros == 2048: return 0
+  ln(zeros.float / 2048.0) / (2 * ln(1.0 - 1.0 / 2048.0))
+
+proc mergeFilters*(into: var DhtFilters, other: DhtFilters): bool =
+  ## Merge valid paired filters without counting duplicate IPs multiple times.
+  if other.seeds.len != 256 or other.peers.len != 256: return false
+  if into.seeds.len != 256 or into.peers.len != 256:
+    into = other
+  else:
+    for i in 0 ..< 256:
+      into.seeds[i] = char(ord(into.seeds[i]) or ord(other.seeds[i]))
+      into.peers[i] = char(ord(into.peers[i]) or ord(other.peers[i]))
+  true
+
+proc scrapeFilters*(store: DhtPeerStore, infoHash: NodeId, now = epochTime()): DhtFilters =
+  ## Build separate peer and seed filters, omitting both for a missing swarm.
+  if infoHash notin store.peers: return
+  for peer in store.peers[infoHash]:
+    if now - peer.addedAt >= DhtPeerTtl: continue
+    if result.seeds.len == 0:
+      result.seeds = newString(256)
+      result.peers = newString(256)
+    if (infoHash, peer.ip) in store.seeds: result.seeds.addScrapeIp(peer.ip)
+    else: result.peers.addScrapeIp(peer.ip)
+
+proc sampleInfohashes*(store: DhtPeerStore, now = epochTime()): DhtSamples =
+  ## Draw an unbiased, bounded sample of live peer-store keys on demand.
+  ## No cached subset is used, so interval is zero.
+  result.supported = true
+  for target, peers in store.peers:
+    var live = false
+    for peer in peers:
+      if now - peer.addedAt < DhtPeerTtl:
+        live = true
+        break
+    if not live: continue
+    inc result.total
+    if result.hashes.len < DhtMaxSamples: result.hashes.add(target)
+    else:
+      let choice = btRand(result.total)
+      if choice < result.hashes.len: result.hashes[choice] = target

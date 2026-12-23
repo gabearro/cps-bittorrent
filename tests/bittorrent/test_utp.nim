@@ -1,6 +1,6 @@
 ## Tests for BEP 29: uTorrent Transport Protocol (uTP).
 
-import std/deques
+import std/[deques, strutils]
 import cps/bittorrent/utp
 
 block test_header_encode_decode_roundtrip:
@@ -361,5 +361,108 @@ block test_simultaneous_fin:
   let serverResp = server.processIncoming(clientFin)
   assert server.state == usDestroyed
   echo "PASS: simultaneous FIN"
+
+block test_shared_receive_budget:
+  let tx = newUtpSocket(1)
+  let rx = newUtpSocket(0, receiveLimit = 4096)
+  rx.maxWindow = 1  # Sending congestion is independent from receiving.
+  doAssert newUtpSocket(1, receiveLimit = 0).receiveWindow == UtpMaxDatagramSize
+  doAssert newUtpSocket(1, receiveLimit = high(int)).receiveWindow == DefaultWindowSize
+  discard tx.processIncoming(rx.processIncoming(tx.makeSynPacket()).response)
+  doAssert tx.wndSize == 4096
+  let a = tx.makeDataPacket(repeat('a', 1300))
+  let b = tx.makeDataPacket(repeat('b', 1300))
+  let c = tx.makeDataPacket(repeat('c', 1300))
+  let d = tx.makeDataPacket(repeat('d', 196))
+  let e = tx.makeDataPacket("e")
+  template deliver(pkt: untyped): untyped =
+    decodeHeader(rx.processIncoming(pkt, bufferPayload = true).response)
+  doAssert deliver(b).windowSize == 2796
+  doAssert deliver(b).windowSize == 2796
+  doAssert deliver(c).windowSize == 1496
+  doAssert rx.inBuffer.len == 2 and rx.readableBytes == 0
+  # Reserve space for the missing packet. This packet remains unacknowledged.
+  doAssert deliver(d).windowSize == 1496
+  doAssert rx.inBuffer.len == 2
+  doAssert deliver(a).windowSize == 196
+  doAssert rx.inBuffer.len == 0 and rx.readableBytes == 3900
+  let full = deliver(d)
+  doAssert full.windowSize == 0
+  let refused = deliver(e)
+  doAssert refused.ackNr == full.ackNr and refused.windowSize == 0
+  discard tx.processIncoming(encodeHeader(refused))
+  doAssert rx.readableBytes == 4096 and rx.bytesReceived == 4096
+  doAssert rx.takeReceived(1) == "a"
+  let update = rx.windowUpdate()
+  doAssert decodeHeader(update).windowSize == 1
+  doAssert rx.windowUpdate().len == 0
+  let retry = tx.processIncoming(update).response
+  doAssert decodeHeader(retry).seqNr == decodeHeader(e).seqNr
+  doAssert deliver(retry).ackNr == full.ackNr + 1
+  doAssert rx.takeReceived(5000) ==
+    repeat('a', 1299) & repeat('b', 1300) & repeat('c', 1300) & repeat('d', 196) & "e"
+  doAssert rx.readableBytes == 0 and rx.receiveWindow == 4096
+  doAssert rx.bytesReceived == 4097
+  echo "PASS: unread and reordered payload share a receive window with room for gaps"
+
+block test_ring_wraps:
+  let rx = newUtpSocket(0, receiveLimit = 2048)
+  let tx = newUtpSocket(1)
+  discard tx.processIncoming(rx.processIncoming(tx.makeSynPacket()).response)
+  var pending = ""
+  for i in 0 ..< 500:
+    let data = repeat(char(i mod 256), min(rx.receiveWindow, 1 + (379 * i) mod 1400))
+    let packet = rx.processIncoming(tx.makeDataPacket(data), bufferPayload = true)
+    discard tx.processIncoming(packet.response)
+    pending.add(data)
+    let n = min(pending.len, (97 * i) mod 1139)
+    doAssert rx.takeReceived(n) == pending.substr(0, n - 1)
+    pending = pending.substr(n)
+    doAssert rx.readableBytes == pending.len and rx.receiveWindow == 2048 - pending.len
+    doAssert rx.receiveBuffer.len <= 2048
+  doAssert rx.takeReceived(high(int)) == pending
+  doAssert rx.readableBytes == 0
+  echo "PASS: partial reads and appends wrap without shifting or growing the receive ring"
+
+block test_tiny_reorder_limit:
+  let rx = newUtpSocket(1)
+  rx.state = usConnected
+  proc packet(seqNr: uint16): string =
+    encodeHeader(UtpPacketHeader(packetType: StData, version: UtpVersion,
+                                seqNr: seqNr, windowSize: 4096)) & char(seqNr mod 256)
+  for i in countdown(1 + UtpMaxReorderPackets, 2):
+    discard rx.processIncoming(packet(i.uint16))
+  discard rx.processIncoming(packet(uint16(UtpMaxReorderPackets + 2)))
+  doAssert rx.inBuffer.len == UtpMaxReorderPackets
+  let data = rx.processIncoming(packet(1)).payload
+  doAssert data.len == 1 + UtpMaxReorderPackets
+  for i, c in data: doAssert c == char((i + 1) mod 256)
+  doAssert rx.inBuffer.len == 0 and rx.receiveWindow == DefaultWindowSize
+  echo "PASS: tiny reorder metadata stays bounded through reverse-order delivery"
+
+block test_fin_after_gap_across_wrap:
+  let tx = newUtpSocket(2)
+  let rx = newUtpSocket(0)
+  tx.seqNr = 65533
+  discard tx.processIncoming(rx.processIncoming(tx.makeSynPacket()).response)
+  let a = tx.makeDataPacket("a")
+  let b = tx.makeDataPacket("b")
+  let c = tx.makeDataPacket("c")
+  let fin = tx.makeFinPacket()
+  discard rx.processIncoming(c)
+  let early = rx.processIncoming(fin)
+  doAssert not early.stateChanged and decodeHeader(early.response).ackNr == 65533
+  discard tx.processIncoming(early.response)
+  doAssert tx.state == usFinSent
+  discard rx.processIncoming(fin)
+  doAssert rx.processIncoming(a).payload == "a"
+  doAssert rx.state == usConnected and rx.ackNr == 65534
+  let tail = rx.processIncoming(b)
+  doAssert tail.payload == "bc" and tail.stateChanged
+  doAssert rx.state == usDestroyed and decodeHeader(tail.response).ackNr == 1
+  doAssert rx.bytesReceived == 3
+  discard tx.processIncoming(tail.response)
+  doAssert tx.state == usDestroyed
+  echo "PASS: FIN waits for the last missing DATA through sequence wrap"
 
 echo "All uTP tests passed!"

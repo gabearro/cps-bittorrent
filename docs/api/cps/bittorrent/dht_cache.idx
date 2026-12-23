@@ -1,0 +1,8 @@
+nimTitle	dht_cache	cps/bittorrent/dht_cache.html	module cps/bittorrent/dht_cache		0
+nim	MaxSavedNodes	cps/bittorrent/dht_cache.html#MaxSavedNodes	const MaxSavedNodes		9
+nim	MaxRouteAge	cps/bittorrent/dht_cache.html#MaxRouteAge	const MaxRouteAge		10
+nim	DhtSnapshot	cps/bittorrent/dht_cache.html#DhtSnapshot	object DhtSnapshot		13
+nim	encodeDhtSnapshot	cps/bittorrent/dht_cache.html#encodeDhtSnapshot,DhtSnapshot	proc encodeDhtSnapshot(snapshot: DhtSnapshot; now = epochTime()): string		22
+nim	decodeDhtSnapshot	cps/bittorrent/dht_cache.html#decodeDhtSnapshot,string	proc decodeDhtSnapshot(data: string; now = epochTime()): DhtSnapshot		40
+nim	readDhtSnapshot	cps/bittorrent/dht_cache.html#readDhtSnapshot,string	proc readDhtSnapshot(path: string): DhtSnapshot		65
+nim	writeDhtSnapshot	cps/bittorrent/dht_cache.html#writeDhtSnapshot,string,DhtSnapshot	proc writeDhtSnapshot(path: string; snapshot: DhtSnapshot)		85

@@ -1,6 +1,6 @@
 ## Tests for BEP 48: Tracker Scrape.
 
-import std/[tables, strutils]
+import std/tables
 import cps/bittorrent/tracker
 import cps/bittorrent/bencode
 import cps/bittorrent/sha1
@@ -62,8 +62,7 @@ proc testParseCompactPeers6() =
   let peers = parseCompactPeers6(data)
   assert peers.len == 1
   assert peers[0].port == 6881
-  # IP should end with :0001
-  assert peers[0].ip.endsWith(":0001")
+  assert peers[0].ip == "::1"
   echo "PASS: parse compact IPv6 peers"
 
 testAnnounceToScrapeUrl()

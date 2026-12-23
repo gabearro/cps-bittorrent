@@ -218,6 +218,12 @@ proc readExactDhPub(stream: AsyncStream): CpsFuture[array[DhKeyLen, byte]] {.cps
     filled += chunk.len
   return pub
 
+proc unreadTail(stream: AsyncStream, packet: string, consumed: int): AsyncStream =
+  # A marker scan can read the start of the next frame. Preserve its wire
+  # bytes so they pass through the selected stream mode exactly once.
+  if consumed >= packet.len: return stream
+  newPrefixedStream(stream, copySlice(packet, consumed, packet.len)).AsyncStream
+
 proc scanStreamFor(stream: AsyncStream, pattern: string,
                    maxScan: int, errMsg: string): CpsFuture[tuple[buf: string, pos: int]] {.cps, nosinks.} =
   ## Read from stream until `pattern` is found or `maxScan` bytes exhausted.
@@ -403,7 +409,8 @@ proc mseInitiate*(stream: AsyncStream, infoHash: array[20, byte],
   # 5. Read crypto selection + PadD
   dec.discardBytes(MseVcLen)
   let afterVc: int = scan.pos + MseVcLen
-  var respBuf: string = copySlice(scan.buf, afterVc, scan.buf.len)
+  let headerEnd = afterVc + 6
+  var respBuf: string = copySlice(scan.buf, afterVc, min(headerEnd, scan.buf.len))
   while respBuf.len < 6:
     let more: string = await stream.read(6 - respBuf.len)
     if more.len == 0:
@@ -416,12 +423,12 @@ proc mseInitiate*(stream: AsyncStream, infoHash: array[20, byte],
   if (cryptoSelect and cryptoProvide) == 0:
     raise newException(AsyncIoError, "MSE: no common crypto method")
 
-  # Consume PadD
-  let padDHave: int = respBuf.len - 6
-  if padDHave < padDLen:
-    var remaining: int = padDLen - padDHave
+  # The first BitTorrent handshake can follow PadD in the same read.
+  let afterHeader = stream.unreadTail(scan.buf, headerEnd)
+  if padDLen > 0:
+    var remaining: int = padDLen
     while remaining > 0:
-      let more: string = await stream.read(min(256, remaining))
+      let more: string = await afterHeader.read(min(256, remaining))
       if more.len == 0:
         raise newException(AsyncIoError, "MSE: incomplete PadD")
       var decMore: string = more
@@ -429,7 +436,8 @@ proc mseInitiate*(stream: AsyncStream, infoHash: array[20, byte],
       remaining -= more.len
 
   var emptyHash: array[20, byte]
-  return buildMseResult(stream, enc, dec, cryptoSelect, "", emptyHash)
+  let carrier = if scan.buf.len > headerEnd + padDLen: afterHeader else: stream
+  return buildMseResult(carrier, enc, dec, cryptoSelect, "", emptyHash)
 
 # ============ MSE Responder Handshake ============
 
@@ -516,7 +524,10 @@ proc mseRespondMulti*(stream: AsyncStream, infoHashes: seq[array[20, byte]],
       raise newException(AsyncIoError, "MSE: incomplete encrypted block")
     scanBuf.add(more)
 
-  var encBlock: string = copySlice(scanBuf, encStart, scanBuf.len)
+  # Limit each read to its declared field, including the initiator's
+  # initial payload. Further coalesced wire bytes belong to the carrier.
+  var encBlock: string = copySlice(scanBuf, encStart, needMin)
+  let afterHeader = stream.unreadTail(scanBuf, needMin)
   dec.processInPlace(encBlock)
 
   verifyVc(encBlock)
@@ -527,7 +538,7 @@ proc mseRespondMulti*(stream: AsyncStream, infoHashes: seq[array[20, byte]],
   # Read PadC + IA length
   let needPadC: int = MseVcLen + 4 + 2 + padCLen + 2
   while encBlock.len < needPadC:
-    var more: string = await stream.read(needPadC - encBlock.len)
+    var more: string = await afterHeader.read(needPadC - encBlock.len)
     if more.len == 0:
       raise newException(AsyncIoError, "MSE: incomplete PadC")
     dec.processInPlace(more)
@@ -541,7 +552,7 @@ proc mseRespondMulti*(stream: AsyncStream, infoHashes: seq[array[20, byte]],
     let iaStart: int = MseVcLen + 4 + 2 + padCLen + 2
     let needIa: int = iaStart + iaLen
     while encBlock.len < needIa:
-      var more: string = await stream.read(needIa - encBlock.len)
+      var more: string = await afterHeader.read(needIa - encBlock.len)
       if more.len == 0:
         raise newException(AsyncIoError, "MSE: incomplete IA")
       dec.processInPlace(more)
@@ -557,7 +568,8 @@ proc mseRespondMulti*(stream: AsyncStream, infoHashes: seq[array[20, byte]],
   enc.processInPlace(respPayload)
   await stream.write(respPayload)
 
-  return buildMseResult(stream, enc, dec, selectedCrypto, ia, matchedHash)
+  let carrier = if scanBuf.len > encStart + needPadC + iaLen: afterHeader else: stream
+  return buildMseResult(carrier, enc, dec, selectedCrypto, ia, matchedHash)
 
 proc mseRespond*(stream: AsyncStream, infoHash: array[20, byte],
                  yaData: string,

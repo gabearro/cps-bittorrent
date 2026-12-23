@@ -101,7 +101,7 @@
   rto*: int                  ## Retransmission timeout in ms
   outBuffer*: Deque[OutstandingPacket]
   inBuffer*: seq[tuple[seqNr: uint16, data: string]] ## Out-of-order receive buffer
-  receiveBuffer*: string     ## Ordered data ready for reading
+  receiveBuffer*: string     ## Ring storage. Use readableBytes and takeReceived to read.
   bytesAcked*: int64
   bytesReceived*: int64
   lastRecvTime*: float
@@ -140,6 +140,8 @@
 <li><a class="reference" href="#StSyn" title="StSyn = 4'u8">StSyn</a></li>
 <li><a class="reference" href="#SynTimeout" title="SynTimeout = 3000">SynTimeout</a></li>
 <li><a class="reference" href="#UtpHeaderSize" title="UtpHeaderSize = 20">UtpHeaderSize</a></li>
+<li><a class="reference" href="#UtpMaxDatagramSize" title="UtpMaxDatagramSize = 1500">UtpMaxDatagramSize</a></li>
+<li><a class="reference" href="#UtpMaxReorderPackets" title="UtpMaxReorderPackets = 1024">UtpMaxReorderPackets</a></li>
 <li><a class="reference" href="#UtpVersion" title="UtpVersion = 1'u8">UtpVersion</a></li>
 
     </ul>
@@ -202,13 +204,21 @@
 
 </ul>
 <ul class="simple nested-toc-section">newUtpSocket
-  <li><a class="reference" href="#newUtpSocket%2Cuint16" title="newUtpSocket(connId: uint16): UtpSocket">newUtpSocket(connId: uint16): UtpSocket</a></li>
+  <li><a class="reference" href="#newUtpSocket%2Cuint16" title="newUtpSocket(connId: uint16; receiveLimit = DefaultWindowSize): UtpSocket">newUtpSocket(connId: uint16; receiveLimit = DefaultWindowSize): UtpSocket</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">processIncoming
-  <li><a class="reference" href="#processIncoming%2CUtpSocket%2Cstring" title="processIncoming(sock: UtpSocket; data: string): tuple[response: string,
-    payload: string, stateChanged: bool]">processIncoming(sock: UtpSocket; data: string): tuple[response: string,
-    payload: string, stateChanged: bool]</a></li>
+  <li><a class="reference" href="#processIncoming%2CUtpSocket%2Cstring" title="processIncoming(sock: UtpSocket; data: string; bufferPayload = false): tuple[
+    response: string, payload: string, stateChanged: bool]">processIncoming(sock: UtpSocket; data: string; bufferPayload = false): tuple[
+    response: string, payload: string, stateChanged: bool]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">readableBytes
+  <li><a class="reference" href="#readableBytes%2CUtpSocket" title="readableBytes(sock: UtpSocket): int">readableBytes(sock: UtpSocket): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">receiveWindow
+  <li><a class="reference" href="#receiveWindow%2CUtpSocket" title="receiveWindow(sock: UtpSocket): int">receiveWindow(sock: UtpSocket): int</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">sendWindowAvailable
@@ -219,8 +229,16 @@
   <li><a class="reference" href="#seqNrAfter%2Cuint16%2Cuint16" title="seqNrAfter(a, b: uint16): bool">seqNrAfter(a, b: uint16): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">takeReceived
+  <li><a class="reference" href="#takeReceived%2CUtpSocket%2Cint" title="takeReceived(sock: UtpSocket; size: int): string">takeReceived(sock: UtpSocket; size: int): string</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">updateBaseDelay
   <li><a class="reference" href="#updateBaseDelay%2CUtpSocket%2Cuint32" title="updateBaseDelay(sock: UtpSocket; delaySample: uint32)">updateBaseDelay(sock: UtpSocket; delaySample: uint32)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">windowUpdate
+  <li><a class="reference" href="#windowUpdate%2CUtpSocket" title="windowUpdate(sock: UtpSocket): string">windowUpdate(sock: UtpSocket): string</a></li>
 
 </ul>
 
@@ -232,9 +250,9 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>BEP 29: uTorrent Transport Protocol (uTP).</p>
 <p>A UDP-based transport protocol with LEDBAT congestion control. Provides reliable, ordered data delivery like TCP but over UDP, with congestion control that yields to TCP traffic.</p>
 </p>
@@ -254,9 +272,9 @@
   <span class="Identifier">sentAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>             <span class="Comment">## When it was sent</span>
   <span class="Identifier">retransmits</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="UtpPacket">
@@ -265,9 +283,9 @@
   <span class="Identifier">payload</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">extensions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">kind</span><span class="Other">:</span> <span class="Identifier">uint8</span><span class="Other">,</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">]</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="UtpPacketHeader">
@@ -282,9 +300,9 @@
   <span class="Identifier">seqNr</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">ackNr</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="UtpSocket">
@@ -312,15 +330,15 @@
   <span class="Identifier">rto</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                  <span class="Comment">## Retransmission timeout in ms</span>
   <span class="Identifier">outBuffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Deque</span><span class="Other">[</span><a href="utp.html#OutstandingPacket"><span class="Identifier">OutstandingPacket</span></a><span class="Other">]</span>
   <span class="Identifier">inBuffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">seqNr</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">,</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">]</span><span class="Other">]</span> <span class="Comment">## Out-of-order receive buffer</span>
-  <span class="Identifier">receiveBuffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>     <span class="Comment">## Ordered data ready for reading</span>
+  <span class="Identifier">receiveBuffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>     <span class="Comment">## Ring storage. Use readableBytes and takeReceived to read.</span>
   <span class="Identifier">bytesAcked</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">bytesReceived</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">lastRecvTime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
   <span class="Identifier">maxRetransmit</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>        <span class="Comment">## Per-socket retransmit limit (0 = use global MaxRetransmit)</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="UtpState">
@@ -332,9 +350,9 @@
   <span class="Identifier">usReset</span><span class="Other">,</span>                  <span class="Comment">## Connection reset</span>
   <span class="Identifier">usDestroyed</span>                <span class="Comment">## Connection closed</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -346,161 +364,177 @@
     <div id="BaseDelayInterval">
   <dt><pre><a href="utp.html#BaseDelayInterval"><span class="Identifier">BaseDelayInterval</span></a> <span class="Other">=</span> <span class="FloatNumber">10.0</span></pre></dt>
   <dd>
-    
+
     Seconds per base delay slot rotation
-    
+
   </dd>
 </div>
 <div id="BaseDelaySlots">
   <dt><pre><a href="utp.html#BaseDelaySlots"><span class="Identifier">BaseDelaySlots</span></a> <span class="Other">=</span> <span class="DecNumber">13</span></pre></dt>
   <dd>
-    
+
     ~2 min base delay history (libutp convention)
-    
+
   </dd>
 </div>
 <div id="ConnTimeout">
   <dt><pre><a href="utp.html#ConnTimeout"><span class="Identifier">ConnTimeout</span></a> <span class="Other">=</span> <span class="DecNumber">5000</span></pre></dt>
   <dd>
-    
+
     Connection timeout in ms
-    
+
   </dd>
 </div>
 <div id="DefaultWindowSize">
   <dt><pre><a href="utp.html#DefaultWindowSize"><span class="Identifier">DefaultWindowSize</span></a> <span class="Other">=</span> <span class="DecNumber">1048576</span></pre></dt>
   <dd>
-    
-    1 MiB default max window (used as initial ssthresh)
-    
+
+    1 MiB receive capacity and initial send ssthresh
+
   </dd>
 </div>
 <div id="DelayTarget">
   <dt><pre><a href="utp.html#DelayTarget"><span class="Identifier">DelayTarget</span></a> <span class="Other">=</span> <span class="DecNumber">100000</span></pre></dt>
   <dd>
-    
+
     LEDBAT target delay in microseconds (100ms)
-    
+
   </dd>
 </div>
 <div id="MaxCwndIncrease">
   <dt><pre><a href="utp.html#MaxCwndIncrease"><span class="Identifier">MaxCwndIncrease</span></a> <span class="Other">=</span> <span class="DecNumber">3000</span></pre></dt>
   <dd>
-    
+
     Max cwnd increase per RTT in bytes (BEP 29)
-    
+
   </dd>
 </div>
 <div id="MaxDelayMicros">
   <dt><pre><a href="utp.html#MaxDelayMicros"><span class="Identifier">MaxDelayMicros</span></a> <span class="Other">=</span> <span class="DecNumber">10000000'u32</span></pre></dt>
   <dd>
-    
+
     Discard delay samples above 10s (clock anomaly)
-    
+
   </dd>
 </div>
 <div id="MaxPacketSize">
   <dt><pre><a href="utp.html#MaxPacketSize"><span class="Identifier">MaxPacketSize</span></a> <span class="Other">=</span> <span class="DecNumber">1400</span></pre></dt>
   <dd>
-    
+
     Max UDP payload (MTU-safe)
-    
+
   </dd>
 </div>
 <div id="MaxRetransmit">
   <dt><pre><a href="utp.html#MaxRetransmit"><span class="Identifier">MaxRetransmit</span></a> <span class="Other">=</span> <span class="DecNumber">4</span></pre></dt>
   <dd>
-    
+
     Max retransmission attempts
-    
+
   </dd>
 </div>
 <div id="MinCwndBytes">
   <dt><pre><a href="utp.html#MinCwndBytes"><span class="Identifier">MinCwndBytes</span></a> <span class="Other">=</span> <span class="DecNumber">1400</span></pre></dt>
   <dd>
-    
+
     Minimum congestion window = 1 MSS
-    
+
   </dd>
 </div>
 <div id="MinPacketSize">
   <dt><pre><a href="utp.html#MinPacketSize"><span class="Identifier">MinPacketSize</span></a> <span class="Other">=</span> <span class="DecNumber">150</span></pre></dt>
   <dd>
-    
+
     Minimum packet size
-    
+
   </dd>
 </div>
 <div id="PacketLossTimeout">
   <dt><pre><a href="utp.html#PacketLossTimeout"><span class="Identifier">PacketLossTimeout</span></a> <span class="Other">=</span> <span class="DecNumber">500</span></pre></dt>
   <dd>
-    
+
     ms before considering a packet lost
-    
+
   </dd>
 </div>
 <div id="StData">
   <dt><pre><a href="utp.html#StData"><span class="Identifier">StData</span></a> <span class="Other">=</span> <span class="DecNumber">0'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="StFin">
   <dt><pre><a href="utp.html#StFin"><span class="Identifier">StFin</span></a> <span class="Other">=</span> <span class="DecNumber">1'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="StReset">
   <dt><pre><a href="utp.html#StReset"><span class="Identifier">StReset</span></a> <span class="Other">=</span> <span class="DecNumber">3'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="StState">
   <dt><pre><a href="utp.html#StState"><span class="Identifier">StState</span></a> <span class="Other">=</span> <span class="DecNumber">2'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="StSyn">
   <dt><pre><a href="utp.html#StSyn"><span class="Identifier">StSyn</span></a> <span class="Other">=</span> <span class="DecNumber">4'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="SynTimeout">
   <dt><pre><a href="utp.html#SynTimeout"><span class="Identifier">SynTimeout</span></a> <span class="Other">=</span> <span class="DecNumber">3000</span></pre></dt>
   <dd>
-    
+
     SYN timeout in ms
-    
+
   </dd>
 </div>
 <div id="UtpHeaderSize">
   <dt><pre><a href="utp.html#UtpHeaderSize"><span class="Identifier">UtpHeaderSize</span></a> <span class="Other">=</span> <span class="DecNumber">20</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
+  </dd>
+</div>
+<div id="UtpMaxDatagramSize">
+  <dt><pre><a href="utp.html#UtpMaxDatagramSize"><span class="Identifier">UtpMaxDatagramSize</span></a> <span class="Other">=</span> <span class="DecNumber">1500</span></pre></dt>
+  <dd>
+
+    Largest incoming UDP datagram handled by the adapter
+
+  </dd>
+</div>
+<div id="UtpMaxReorderPackets">
+  <dt><pre><a href="utp.html#UtpMaxReorderPackets"><span class="Identifier">UtpMaxReorderPackets</span></a> <span class="Other">=</span> <span class="DecNumber">1024</span></pre></dt>
+  <dd>
+
+    Also bound metadata for tiny out-of-order packets
+
   </dd>
 </div>
 <div id="UtpVersion">
   <dt><pre><a href="utp.html#UtpVersion"><span class="Identifier">UtpVersion</span></a> <span class="Other">=</span> <span class="DecNumber">1'u8</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -513,9 +547,9 @@
   <div id="canSend,UtpSocket">
   <dt><pre><span class="Keyword">proc</span> <a href="#canSend%2CUtpSocket"><span class="Identifier">canSend</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Check if we can send more data (window allows it).
-    
+
   </dd>
 </div>
 
@@ -525,9 +559,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#checkTimeouts%2CUtpSocket"><span class="Identifier">checkTimeouts</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Check for timed-out packets and return those needing retransmission. sentAt is updated on retransmit so the packet waits another full RTO before being eligible again. Window is halved at most once per loss event (not per timed-out packet).
-    
+
   </dd>
 </div>
 
@@ -537,9 +571,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#computeTimestampDiff%2CUtpSocket"><span class="Identifier">computeTimestampDiff</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compute timestampDiff for outgoing packets: nowMicros() - lastPeerTimestamp. Tells the peer their one-way delay. Returns 0 before first recv.
-    
+
   </dd>
 </div>
 
@@ -549,9 +583,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#decodeHeader%2Cstring"><span class="Identifier">decodeHeader</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="utp.html#UtpPacketHeader"><span class="Identifier">UtpPacketHeader</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a uTP header from bytes.
-    
+
   </dd>
 </div>
 
@@ -561,9 +595,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#decodePacket%2Cstring"><span class="Identifier">decodePacket</span></a><span class="Other">(</span><span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="utp.html#UtpPacket"><span class="Identifier">UtpPacket</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Decode a complete uTP packet.
-    
+
   </dd>
 </div>
 
@@ -573,9 +607,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeHeader%2CUtpPacketHeader"><span class="Identifier">encodeHeader</span></a><span class="Other">(</span><span class="Identifier">h</span><span class="Other">:</span> <a href="utp.html#UtpPacketHeader"><span class="Identifier">UtpPacketHeader</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a uTP header to bytes (20 bytes).
-    
+
   </dd>
 </div>
 
@@ -584,9 +618,9 @@
   <div id="encodePacket,UtpPacket">
   <dt><pre><span class="Keyword">proc</span> <a href="#encodePacket%2CUtpPacket"><span class="Identifier">encodePacket</span></a><span class="Other">(</span><span class="Identifier">pkt</span><span class="Other">:</span> <a href="utp.html#UtpPacket"><span class="Identifier">UtpPacket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Encode a complete uTP packet. Extension chain format: header.extension = first ext type, each ext starts with <a class="reference internal" href="#next_ext_type, length, data">next_ext_type, length, data</a>.
-    
+
   </dd>
 </div>
 
@@ -595,9 +629,9 @@
   <div id="getBaseDelay,UtpSocket">
   <dt><pre><span class="Keyword">proc</span> <a href="#getBaseDelay%2CUtpSocket"><span class="Identifier">getBaseDelay</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint32</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return the minimum delay across all valid base delay slots.
-    
+
   </dd>
 </div>
 
@@ -607,9 +641,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#makeDataPacket%2CUtpSocket%2Cstring"><span class="Identifier">makeDataPacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">payload</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a DATA packet.
-    
+
   </dd>
 </div>
 
@@ -619,9 +653,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#makeFinPacket%2CUtpSocket"><span class="Identifier">makeFinPacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a FIN packet to close connection.
-    
+
   </dd>
 </div>
 
@@ -631,9 +665,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#makeResetPacket%2CUtpSocket"><span class="Identifier">makeResetPacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a RESET packet.
-    
+
   </dd>
 </div>
 
@@ -643,9 +677,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#makeStatePacket%2CUtpSocket"><span class="Identifier">makeStatePacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a STATE (ACK) packet.
-    
+
   </dd>
 </div>
 
@@ -655,34 +689,58 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#makeSynPacket%2CUtpSocket"><span class="Identifier">makeSynPacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Create a SYN packet to initiate connection.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="newUtpSocket-procs-all">
   <div id="newUtpSocket,uint16">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newUtpSocket%2Cuint16"><span class="Identifier">newUtpSocket</span></a><span class="Other">(</span><span class="Identifier">connId</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#newUtpSocket%2Cuint16"><span class="Identifier">newUtpSocket</span></a><span class="Other">(</span><span class="Identifier">connId</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">;</span> <span class="Identifier">receiveLimit</span> <span class="Other">=</span> <span class="Identifier">DefaultWindowSize</span><span class="Other">)</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Create a new uTP socket.
-    
+
+    Create a uTP socket. The per-socket receive limit covers unread ordered and reordered payload together. Storage grows on demand. The limit is clamped to 1500 bytes through 1 MiB (default).
+
   </dd>
 </div>
 
 </div>
 <div id="processIncoming-procs-all">
   <div id="processIncoming,UtpSocket,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#processIncoming%2CUtpSocket%2Cstring"><span class="Identifier">processIncoming</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">response</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span>
-    <span class="Identifier">payload</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">stateChanged</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#processIncoming%2CUtpSocket%2Cstring"><span class="Identifier">processIncoming</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">bufferPayload</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span>
+    <span class="Identifier">response</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">payload</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">stateChanged</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Process an incoming uTP packet. Returns: response packet to send (if any), extracted payload, whether state changed.
-    
+
+    Process an incoming uTP packet. Returns: response packet to send (if any), extracted payload, whether state changed. By default returned payload is considered consumed. For a slow low-level reader pass bufferPayload=true to queue it instead, charging it against the advertised receive window until takeReceived consumes it.
+
+  </dd>
+</div>
+
+</div>
+<div id="readableBytes-procs-all">
+  <div id="readableBytes,UtpSocket">
+  <dt><pre><span class="Keyword">proc</span> <a href="#readableBytes%2CUtpSocket"><span class="Identifier">readableBytes</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Ordered bytes waiting for the low-level consumer or UtpStream reader.
+
+  </dd>
+</div>
+
+</div>
+<div id="receiveWindow-procs-all">
+  <div id="receiveWindow,UtpSocket">
+  <dt><pre><span class="Keyword">proc</span> <a href="#receiveWindow%2CUtpSocket"><span class="Identifier">receiveWindow</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Space remaining for both unread and out-of-order payload, in bytes.
+
   </dd>
 </div>
 
@@ -692,9 +750,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#sendWindowAvailable%2CUtpSocket"><span class="Identifier">sendWindowAvailable</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     How many bytes we can send right now.
-    
+
   </dd>
 </div>
 
@@ -703,9 +761,21 @@
   <div id="seqNrAfter,uint16,uint16">
   <dt><pre><span class="Keyword">proc</span> <a href="#seqNrAfter%2Cuint16%2Cuint16"><span class="Identifier">seqNrAfter</span></a><span class="Other">(</span><span class="Identifier">a</span><span class="Other">,</span> <span class="Identifier">b</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     True if sequence number <tt class="docutils literal"><span class="pre"><span class="Identifier">a</span></span></tt> is after <tt class="docutils literal"><span class="pre"><span class="Identifier">b</span></span></tt> (with uint16 wraparound).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="takeReceived-procs-all">
+  <div id="takeReceived,UtpSocket,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#takeReceived%2CUtpSocket%2Cint"><span class="Identifier">takeReceived</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">size</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Take up to size ordered bytes after a low-level processIncoming call with bufferPayload=true. Send a windowUpdate if returned after reading. UtpStream handles both operations for its callers.
+
   </dd>
 </div>
 
@@ -715,9 +785,21 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#updateBaseDelay%2CUtpSocket%2Cuint32"><span class="Identifier">updateBaseDelay</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">delaySample</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Update the rolling base delay with a new one-way delay sample.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="windowUpdate-procs-all">
+  <div id="windowUpdate,UtpSocket">
+  <dt><pre><span class="Keyword">proc</span> <a href="#windowUpdate%2CUtpSocket"><span class="Identifier">windowUpdate</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Low-level receive-side STATE to send after takeReceived, or empty. Reopen zero windows immediately. Coalesce smaller increases unless the peer just gained enough room for a full packet.
+
   </dd>
 </div>
 
@@ -732,10 +814,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:29 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

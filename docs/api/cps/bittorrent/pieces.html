@@ -59,7 +59,7 @@
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#BlockAgreement" title="BlockAgreement = object
-  crc*: uint32               ## CRC32C of the accepted block data
+  crc*: uint32               ## Diagnostic only. Agreement requires an exact byte comparison.
   agreeCount*: int           ## Number of additional peers whose data matched">BlockAgreement</a></li>
 <li><a class="reference" href="#BlockInfo" title="BlockInfo = object
   offset*: int
@@ -68,7 +68,7 @@
 <li><a class="reference" href="#BlockKey" title="BlockKey = tuple[pieceIdx: int, offset: int]">BlockKey</a></li>
 <li><a class="reference" href="#BlockRaceInfo" title="BlockRaceInfo = object
   requesters*: seq[string]   ## Peer keys that have requested this block
-  firstRequestTime*: float   ## When the first request was sent">BlockRaceInfo</a></li>
+  firstRequestTime*: float   ## First request, measured on the lead requester's clock">BlockRaceInfo</a></li>
 <li><a class="reference" href="#BlockRaceTracker" title="BlockRaceTracker = object
   raced*: Table[BlockKey, BlockRaceInfo]
   maxRacers*: int            ## Max concurrent requesters per block">BlockRaceTracker</a></li>
@@ -76,32 +76,46 @@
   bsEmpty, bsRequested, bsReceived">BlockState</a></li>
 <li><a class="reference" href="#PieceConsensus" title="PieceConsensus = object
   blockAgreements*: seq[BlockAgreement] ## One per block in the piece
-  agreedBlockCount*: int     ## Blocks with agreeCount &gt;= 1">PieceConsensus</a></li>
+  agreedBlockCount*: int     ## Blocks with agreeCount &gt;= 1
+  sampledBlockCount*: int    ## Blocks reserved for an existing race">PieceConsensus</a></li>
 <li><a class="reference" href="#PieceData" title="PieceData = object
   index*: int
   state*: PieceState
-  blocks*: seq[BlockInfo]
-  data*: string              ## Accumulated piece data
+  optimisticVerified*: bool  ## Current verified copy came from a successful background commit
+  sampleMask*: uint8         ## Initial blocks deliberately raced (up to eight)
+  sampleMatched*: bool       ## At least one proactive race produced a matching vote
+  data*: string              ## Contiguous buffer once assembled. Sparse partials have no dense buffer.
   totalLength*: int
   receivedBytes*: int
   lastBlockTime*: float      ## Last time a new block was received for this piece
   consensus*: PieceConsensus ## Per-block agreement from racing peers">PieceData</a></li>
 <li><a class="reference" href="#PieceManager" title="PieceManager = ref object
   info*: TorrentInfo
-  pieces*: seq[PieceData]
-  completedCount*: int       ## Pieces in psComplete + psOptimistic + psVerified
+  pieces*: seq[PieceData]    ## Inspect directly, mutate via the manager to update indexes
+  completedCount*: int       ## Assembled pieces (including pending hashes), for picking only
   verifiedCount*: int        ## Pieces in psVerified
   optimisticCount*: int      ## Pieces in psOptimistic
+  optimisticAccepted*: int   ## Lifetime pieces scheduled for background verification
+  optimisticVerified*: int   ## Lifetime candidates verified and successfully stored
+  sampledVerified*: int      ## Optimistic commits with a proactive matching vote
+  optimisticFailed*: int     ## Lifetime failed hashes or writes, excluding cancellations
   totalPieces*: int
-  downloaded*: int64
+  downloaded*: int64         ## Buffered and stored unique bytes, including partial pieces
   uploaded*: int64
   raceTracker*: BlockRaceTracker
-  trackAgreement*: bool      ## Gate CRC32C tracking (only when optimistic verification enabled)">PieceManager</a></li>
+  trackAgreement*: bool      ## Track samples from competing block requests">PieceManager</a></li>
+<li><a class="reference" href="#PieceRegion" title="PieceRegion = object
+  total*: int
+  verified*: int             ## Includes optimisticVerified
+  optimisticVerified*: int   ## Verified by the background commit path
+  pending*: int              ## Awaiting background verification or storage
+  partial*: int              ## Includes assembled pieces awaiting ordinary commit
+  failed*: int">PieceRegion</a></li>
 <li><a class="reference" href="#PieceState" title="PieceState = enum
   psEmpty,                  ## No blocks downloaded
   psPartial,                ## Some blocks downloaded
   psComplete,               ## All blocks downloaded, not verified
-  psOptimistic,             ## Consensus-verified by peer agreement, pending background SHA1
+  psOptimistic,             ## Peer agreement observed. Awaiting hash and storage, never available.
   psVerified,               ## SHA1 verified
   psFailed                   ## SHA1 mismatch">PieceState</a></li>
 
@@ -114,7 +128,9 @@
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#BlockSize" title="BlockSize = 16384">BlockSize</a></li>
 <li><a class="reference" href="#CompletedStates" title="CompletedStates = {psComplete, psOptimistic, psVerified}">CompletedStates</a></li>
+<li><a class="reference" href="#DefaultPartialBytes" title="DefaultPartialBytes = 33554432">DefaultPartialBytes</a></li>
 <li><a class="reference" href="#MaxBlockSize" title="MaxBlockSize = 32768">MaxBlockSize</a></li>
+<li><a class="reference" href="#MaxPieceRegions" title="MaxPieceRegions = 768">MaxPieceRegions</a></li>
 
     </ul>
   </details>
@@ -131,6 +147,18 @@
   <li><a class="reference" href="#applyVerification%2CPieceManager%2Cint%2Cbool" title="applyVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)">applyVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">atPartialLimit
+  <li><a class="reference" href="#atPartialLimit%2CPieceManager" title="atPartialLimit(pm: PieceManager; urgent = false): bool">atPartialLimit(pm: PieceManager; urgent = false): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">blockAt
+  <li><a class="reference" href="#blockAt%2CPieceData%2Cint" title="blockAt(piece: PieceData; index: int): BlockInfo">blockAt(piece: PieceData; index: int): BlockInfo</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">blockCount
+  <li><a class="reference" href="#blockCount%2CPieceData" title="blockCount(piece: PieceData): int">blockCount(piece: PieceData): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">blockIndex
   <li><a class="reference" href="#blockIndex%2Cint" title="blockIndex(offset: int): int">blockIndex(offset: int): int</a></li>
 
@@ -140,7 +168,17 @@
 
 </ul>
 <ul class="simple nested-toc-section">blockNeedsAgreement
-  <li><a class="reference" href="#blockNeedsAgreement%2CPieceData%2Cint" title="blockNeedsAgreement(piece: PieceData; bi: int): bool">blockNeedsAgreement(piece: PieceData; bi: int): bool</a></li>
+  <li><a class="reference" href="#blockNeedsAgreement%2CPieceData%2Cint%2Cint" title="blockNeedsAgreement(piece: PieceData; bi: int; minAgreePeers = 2): bool">blockNeedsAgreement(piece: PieceData; bi: int; minAgreePeers = 2): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">blocks
+  <li><a class="reference" href="#blocks%2CPieceData_2" title="blocks(piece: PieceData): seq[BlockInfo]">blocks(piece: PieceData): seq[BlockInfo]</a></li>
+<li><a class="reference" href="#blocks%2Cptr.PieceData" title="blocks(piece: ptr PieceData): var seq[BlockInfo]">blocks(piece: ptr PieceData): var seq[BlockInfo]</a></li>
+<li><a class="reference" href="#blocks%2CPieceData" title="blocks(piece: var PieceData): var seq[BlockInfo]">blocks(piece: var PieceData): var seq[BlockInfo]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">blocks=
+  <li><a class="reference" href="#blocks%3D%2CPieceData%2Csinkseq%5BBlockInfo%5D" title="blocks=(piece: var PieceData; values: sink seq[BlockInfo])">blocks=(piece: var PieceData; values: sink seq[BlockInfo])</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">bytesRemaining
@@ -157,10 +195,18 @@
                    requests: seq[tuple[pieceIdx: int, offset: int]])</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">canOverlapPiece
+  <li><a class="reference" href="#canOverlapPiece%2CPieceManager" title="canOverlapPiece(pm: PieceManager): bool">canOverlapPiece(pm: PieceManager): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">canStartPiece
+  <li><a class="reference" href="#canStartPiece%2CPieceManager%2Cint" title="canStartPiece(pm: PieceManager; pi: int; urgent = false): bool">canStartPiece(pm: PieceManager; pi: int; urgent = false): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">checkBlockAgreement
   <li><a class="reference" href="#checkBlockAgreement%2CPieceManager%2Cint%2Cint%2CopenArray%5Bbyte%5D" title="checkBlockAgreement(pm: PieceManager; pieceIdx: int; offset: int;
-                    data: openArray[byte]): bool">checkBlockAgreement(pm: PieceManager; pieceIdx: int; offset: int;
-                    data: openArray[byte]): bool</a></li>
+                    data: openArray[byte]; sourceId = default(array[20, byte])): bool">checkBlockAgreement(pm: PieceManager; pieceIdx: int; offset: int;
+                    data: openArray[byte]; sourceId = default(array[20, byte])): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">clearPieceRaceEntries
@@ -171,6 +217,10 @@
   <li><a class="reference" href="#clearRaceEntry%2CPieceManager%2Cint%2Cint" title="clearRaceEntry(pm: PieceManager; pieceIdx: int; offset: int)">clearRaceEntry(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">discardUnfinished
+  <li><a class="reference" href="#discardUnfinished%2CPieceManager" title="discardUnfinished(pm: PieceManager)">discardUnfinished(pm: PieceManager)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">failAndResetPiece
   <li><a class="reference" href="#failAndResetPiece%2CPieceManager%2Cint" title="failAndResetPiece(pm: PieceManager; pieceIdx: int)">failAndResetPiece(pm: PieceManager; pieceIdx: int)</a></li>
 
@@ -179,21 +229,31 @@
   <li><a class="reference" href="#failPiece%2CPieceManager%2Cint" title="failPiece(pm: PieceManager; pieceIdx: int)">failPiece(pm: PieceManager; pieceIdx: int)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">findNeededPiece
+  <li><a class="reference" href="#findNeededPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bbool%5D%2Cint" title="findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int">findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">generateBitfield
   <li><a class="reference" href="#generateBitfield%2CPieceManager" title="generateBitfield(pm: PieceManager): seq[byte]">generateBitfield(pm: PieceManager): seq[byte]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">getCrossRaceBlocks
-  <li><a class="reference" href="#getCrossRaceBlocks%2CPieceManager%2Cstring%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bint%5D" title="getCrossRaceBlocks(pm: PieceManager; peerKey: string; peerBitfield: seq[byte];
-                   maxBlocks: int = 16; excludePieces: seq[int] = @[]): seq[
+  <li><a class="reference" href="#getCrossRaceBlocks%2CPieceManager%2Cstring%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bint%5D%2Cseq%5Bbool%5D" title="getCrossRaceBlocks(pm: PieceManager; peerKey: string; peerBitfield: seq[byte];
+                   maxBlocks: int = 16; excludePieces: seq[int] = @[];
+                   wanted: seq[bool] = @[]): seq[
     tuple[pieceIdx: int, offset: int, length: int]]">getCrossRaceBlocks(pm: PieceManager; peerKey: string; peerBitfield: seq[byte];
-                   maxBlocks: int = 16; excludePieces: seq[int] = @[]): seq[
+                   maxBlocks: int = 16; excludePieces: seq[int] = @[];
+                   wanted: seq[bool] = @[]): seq[
     tuple[pieceIdx: int, offset: int, length: int]]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">getEndgameBlocks
-  <li><a class="reference" href="#getEndgameBlocks%2CPieceManager%2Cseq%5Bbyte%5D%2Cint" title="getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5): seq[
-    tuple[pieceIdx: int, offset: int, length: int]]">getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5): seq[
+  <li><a class="reference" href="#getEndgameBlocks%2CPieceManager%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bbool%5D%2Cstring%2Cseq%5Buint32%5D%2Cint%2Cint" title="getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5;
+                 wanted: seq[bool] = @[]; peerKey = &quot;&quot;; choked = false;
+                 allowedFast: seq[uint32] = @[]; preferFirst = 0; preferPast = 0): seq[
+    tuple[pieceIdx: int, offset: int, length: int]]">getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5;
+                 wanted: seq[bool] = @[]; peerKey = &quot;&quot;; choked = false;
+                 allowedFast: seq[uint32] = @[]; preferFirst = 0; preferPast = 0): seq[
     tuple[pieceIdx: int, offset: int, length: int]]</a></li>
 
 </ul>
@@ -221,8 +281,12 @@
   <li><a class="reference" href="#getRacingPeers%2CPieceManager%2Cint%2Cint" title="getRacingPeers(pm: PieceManager; pieceIdx: int; offset: int): seq[string]">getRacingPeers(pm: PieceManager; pieceIdx: int; offset: int): seq[string]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">hasNeededPiece
+  <li><a class="reference" href="#hasNeededPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bbool%5D" title="hasNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]): bool">hasNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">inEndgame
-  <li><a class="reference" href="#inEndgame%2CPieceManager" title="inEndgame(pm: PieceManager): bool">inEndgame(pm: PieceManager): bool</a></li>
+  <li><a class="reference" href="#inEndgame%2CPieceManager%2Cseq%5Bbool%5D" title="inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool">inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">initConsensus
@@ -258,9 +322,27 @@
 
 </ul>
 <ul class="simple nested-toc-section">newPieceManager
-  <li><a class="reference" href="#newPieceManager%2CTorrentInfo%2Cint%2Cbool" title="newPieceManager(info: TorrentInfo; maxRacers: int = 3;
-                trackAgreement: bool = false): PieceManager">newPieceManager(info: TorrentInfo; maxRacers: int = 3;
-                trackAgreement: bool = false): PieceManager</a></li>
+  <li><a class="reference" href="#newPieceManager%2CTorrentInfo%2Cint%2Cbool%2Cint" title="newPieceManager(info: TorrentInfo; maxRacers: int = 3;
+                trackAgreement: bool = false;
+                partialBytes: int = DefaultPartialBytes): PieceManager">newPieceManager(info: TorrentInfo; maxRacers: int = 3;
+                trackAgreement: bool = false;
+                partialBytes: int = DefaultPartialBytes): PieceManager</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">optimisticBytes
+  <li><a class="reference" href="#optimisticBytes%2CPieceManager" title="optimisticBytes(pm: PieceManager): int64">optimisticBytes(pm: PieceManager): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">partialBufferBytes
+  <li><a class="reference" href="#partialBufferBytes%2CPieceManager" title="partialBufferBytes(pm: PieceManager): int">partialBufferBytes(pm: PieceManager): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">pieceRegions
+  <li><a class="reference" href="#pieceRegions%2CPieceManager" title="pieceRegions(pm: PieceManager): seq[PieceRegion]">pieceRegions(pm: PieceManager): seq[PieceRegion]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">pieceRevision
+  <li><a class="reference" href="#pieceRevision%2CPieceManager" title="pieceRevision(pm: PieceManager): uint64">pieceRevision(pm: PieceManager): uint64</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">piecesRemaining
@@ -272,7 +354,13 @@
 
 </ul>
 <ul class="simple nested-toc-section">receiveBlock
-  <li><a class="reference" href="#receiveBlock%2CPieceManager%2Cint%2Cint%2Cstring" title="receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: string): bool">receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: string): bool</a></li>
+  <li><a class="reference" href="#receiveBlock%2CPieceManager%2Cint%2Cint%2Csinkstring" title="receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: sink string;
+             sourceId = default(array[20, byte]); sample = true): bool">receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: sink string;
+             sourceId = default(array[20, byte]); sample = true): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">receiveWholePiece
+  <li><a class="reference" href="#receiveWholePiece%2CPieceManager%2Cint%2Csinkstring" title="receiveWholePiece(pm: PieceManager; pi: int; data: sink string): bool">receiveWholePiece(pm: PieceManager; pi: int; data: sink string): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordBlockCrc
@@ -281,16 +369,37 @@
 </ul>
 <ul class="simple nested-toc-section">registerRacer
   <li><a class="reference" href="#registerRacer%2CPieceManager%2Cint%2Cint%2Cstring" title="registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)">registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)</a></li>
+<li><a class="reference" href="#registerRacer%2CPieceManager%2Cint%2Cint%2Cstring%2Cfloat" title="registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string;
+              requestedAt: float)">registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string;
+              requestedAt: float)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">resetPiece
   <li><a class="reference" href="#resetPiece%2CPieceManager%2Cint" title="resetPiece(pm: PieceManager; pieceIdx: int)">resetPiece(pm: PieceManager; pieceIdx: int)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">restoreVerifiedPiece
+  <li><a class="reference" href="#restoreVerifiedPiece%2CPieceManager%2Cint" title="restoreVerifiedPiece(pm: PieceManager; pi: int)">restoreVerifiedPiece(pm: PieceManager; pi: int)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">selectPiece
-  <li><a class="reference" href="#selectPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2CHashSet%5Bint%5D" title="selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
-            exclude: HashSet[int] = initHashSet[int]()): int">selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
-            exclude: HashSet[int] = initHashSet[int]()): int</a></li>
+  <li><a class="reference" href="#selectPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2CHashSet%5Bint%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cint%2Cint" title="selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
+            exclude: HashSet[int] = default(HashSet[int]);
+            wanted: seq[bool] = @[]; highPriority: seq[bool] = @[];
+            sequential: seq[bool] = @[]; skipFirst = 0; skipPast = 0): int">selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
+            exclude: HashSet[int] = default(HashSet[int]);
+            wanted: seq[bool] = @[]; highPriority: seq[bool] = @[];
+            sequential: seq[bool] = @[]; skipFirst = 0; skipPast = 0): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">selectPieces
+  <li><a class="reference" href="#selectPieces%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2Cint%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cint%2Cint" title="selectPieces(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
+             limit: int; wanted: seq[bool] = @[];
+             highPriority: seq[bool] = @[]; sequential: seq[bool] = @[];
+             skipFirst = 0; skipPast = 0): seq[int]">selectPieces(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];
+             limit: int; wanted: seq[bool] = @[];
+             highPriority: seq[bool] = @[]; sequential: seq[bool] = @[];
+             skipFirst = 0; skipPast = 0): seq[int]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">selectPieceSimple
@@ -301,8 +410,39 @@
   <li><a class="reference" href="#unregisterRacer%2CPieceManager%2Cint%2Cint%2Cstring" title="unregisterRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)">unregisterRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">verifiedRevision
+  <li><a class="reference" href="#verifiedRevision%2CPieceManager" title="verifiedRevision(pm: PieceManager): uint64">verifiedRevision(pm: PieceManager): uint64</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">verifyPiece
   <li><a class="reference" href="#verifyPiece%2CPieceManager%2Cint" title="verifyPiece(pm: PieceManager; pieceIdx: int): bool">verifyPiece(pm: PieceManager; pieceIdx: int): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">withdrawRacer
+  <li><a class="reference" href="#withdrawRacer%2CPieceManager%2Cint%2Cint%2Cstring" title="withdrawRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string): string">withdrawRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string): string</a></li>
+
+</ul>
+
+    </ul>
+  </details>
+</li>
+<li>
+  <details open>
+    <summary><a class="reference reference-toplevel" href="#15" id="65">Iterators</a></summary>
+    <ul class="simple simple-toc-section">
+      <ul class="simple nested-toc-section">blockEntries
+  <li><a class="reference" href="#blockEntries.i%2CPieceData" title="blockEntries(piece: PieceData): BlockInfo">blockEntries(piece: PieceData): BlockInfo</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">partialPieces
+  <li><a class="reference" href="#partialPieces.i%2CPieceManager" title="partialPieces(pm: PieceManager): int">partialPieces(pm: PieceManager): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">requestablePieces
+  <li><a class="reference" href="#requestablePieces.i%2CPieceManager%2Cint" title="requestablePieces(pm: PieceManager; first = 0; past = high(int); urgent = false): int">requestablePieces(pm: PieceManager; first = 0; past = high(int); urgent = false): int</a></li>
+<li><a class="reference" href="#requestablePieces.i%2CPieceManager%2Cseq%5Bbyte%5D%2Cint" title="requestablePieces(pm: PieceManager; peer: seq[byte]; first = 0;
+                  past = high(int); urgent = false): int">requestablePieces(pm: PieceManager; peer: seq[byte]; first = 0;
+                  past = high(int); urgent = false): int</a></li>
 
 </ul>
 
@@ -314,16 +454,16 @@
 
   </div>
   <div class="nine columns" id="content">
-    
+
     <div id="tocRoot"></div>
-    
+
     <p class="module-desc"><p>Piece manager for BitTorrent downloads.</p>
 <p>Manages piece state, block requests, verification, and rarest-first selection.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="sha1.html">sha1</a>, <a class="reference external" href="utils.html">utils</a>
+    <a class="reference external" href="metainfo.html">metainfo</a>, <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="utils.html">utils</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -331,12 +471,12 @@
   <dl class="item">
     <div id="BlockAgreement">
   <dt><pre><a href="pieces.html#BlockAgreement"><span class="Identifier">BlockAgreement</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">crc</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>               <span class="Comment">## CRC32C of the accepted block data</span>
+  <span class="Identifier">crc</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>               <span class="Comment">## Diagnostic only. Agreement requires an exact byte comparison.</span>
   <span class="Identifier">agreeCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Number of additional peers whose data matched</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BlockInfo">
@@ -345,27 +485,27 @@
   <span class="Identifier">length</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">state</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#BlockState"><span class="Identifier">BlockState</span></a></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BlockKey">
   <dt><pre><a href="pieces.html#BlockKey"><span class="Identifier">BlockKey</span></a> <span class="Other">=</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BlockRaceInfo">
   <dt><pre><a href="pieces.html#BlockRaceInfo"><span class="Identifier">BlockRaceInfo</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">requesters</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>   <span class="Comment">## Peer keys that have requested this block</span>
-  <span class="Identifier">firstRequestTime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>   <span class="Comment">## When the first request was sent</span></pre></dt>
+  <span class="Identifier">firstRequestTime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>   <span class="Comment">## First request, measured on the lead requester's clock</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BlockRaceTracker">
@@ -373,62 +513,83 @@
   <span class="Identifier">raced</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="pieces.html#BlockKey"><span class="Identifier">BlockKey</span></a><span class="Other">,</span> <a href="pieces.html#BlockRaceInfo"><span class="Identifier">BlockRaceInfo</span></a><span class="Other">]</span>
   <span class="Identifier">maxRacers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>            <span class="Comment">## Max concurrent requesters per block</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="BlockState">
   <dt><pre><a href="pieces.html#BlockState"><span class="Identifier">BlockState</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">bsEmpty</span><span class="Other">,</span> <span class="Identifier">bsRequested</span><span class="Other">,</span> <span class="Identifier">bsReceived</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="PieceConsensus">
   <dt><pre><a href="pieces.html#PieceConsensus"><span class="Identifier">PieceConsensus</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">blockAgreements</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockAgreement"><span class="Identifier">BlockAgreement</span></a><span class="Other">]</span> <span class="Comment">## One per block in the piece</span>
-  <span class="Identifier">agreedBlockCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>     <span class="Comment">## Blocks with agreeCount &gt;= 1</span></pre></dt>
+  <span class="Identifier">agreedBlockCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>     <span class="Comment">## Blocks with agreeCount &gt;= 1</span>
+  <span class="Identifier">sampledBlockCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>    <span class="Comment">## Blocks reserved for an existing race</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 <div id="PieceData">
   <dt><pre><a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">index</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">state</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceState"><span class="Identifier">PieceState</span></a>
-  <span class="Identifier">blocks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a><span class="Other">]</span>
-  <span class="Identifier">data</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## Accumulated piece data</span>
+  <span class="Identifier">optimisticVerified</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>  <span class="Comment">## Current verified copy came from a successful background commit</span>
+  <span class="Identifier">sampleMask</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>         <span class="Comment">## Initial blocks deliberately raced (up to eight)</span>
+  <span class="Identifier">sampleMatched</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## At least one proactive race produced a matching vote</span>
+  <span class="Identifier">data</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## Contiguous buffer once assembled. Sparse partials have no dense buffer.</span>
   <span class="Identifier">totalLength</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">receivedBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">lastBlockTime</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>      <span class="Comment">## Last time a new block was received for this piece</span>
   <span class="Identifier">consensus</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceConsensus"><span class="Identifier">PieceConsensus</span></a> <span class="Comment">## Per-block agreement from racing peers</span></pre></dt>
   <dd>
-    
-    
-    
+
+    Mutable .blocks creates a stable sequence on first access. For manual construction supply totalLength and assign .blocks afterwards. Use blockCount, blockAt and blockEntries for allocation-free inspection.
+
   </dd>
 </div>
 <div id="PieceManager">
   <dt><pre><a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
   <span class="Identifier">info</span><span class="Operator">*</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a>
-  <span class="Identifier">pieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">]</span>
-  <span class="Identifier">completedCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## Pieces in psComplete + psOptimistic + psVerified</span>
+  <span class="Identifier">pieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">]</span>    <span class="Comment">## Inspect directly, mutate via the manager to update indexes</span>
+  <span class="Identifier">completedCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## Assembled pieces (including pending hashes), for picking only</span>
   <span class="Identifier">verifiedCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>        <span class="Comment">## Pieces in psVerified</span>
   <span class="Identifier">optimisticCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Pieces in psOptimistic</span>
+  <span class="Identifier">optimisticAccepted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## Lifetime pieces scheduled for background verification</span>
+  <span class="Identifier">optimisticVerified</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## Lifetime candidates verified and successfully stored</span>
+  <span class="Identifier">sampledVerified</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Optimistic commits with a proactive matching vote</span>
+  <span class="Identifier">optimisticFailed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>     <span class="Comment">## Lifetime failed hashes or writes, excluding cancellations</span>
   <span class="Identifier">totalPieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">downloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
+  <span class="Identifier">downloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>         <span class="Comment">## Buffered and stored unique bytes, including partial pieces</span>
   <span class="Identifier">uploaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">raceTracker</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#BlockRaceTracker"><span class="Identifier">BlockRaceTracker</span></a>
-  <span class="Identifier">trackAgreement</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Gate CRC32C tracking (only when optimistic verification enabled)</span></pre></dt>
+  <span class="Identifier">trackAgreement</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Track samples from competing block requests</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
+  </dd>
+</div>
+<div id="PieceRegion">
+  <dt><pre><a href="pieces.html#PieceRegion"><span class="Identifier">PieceRegion</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">total</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">verified</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Includes optimisticVerified</span>
+  <span class="Identifier">optimisticVerified</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## Verified by the background commit path</span>
+  <span class="Identifier">pending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>              <span class="Comment">## Awaiting background verification or storage</span>
+  <span class="Identifier">partial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>              <span class="Comment">## Includes assembled pieces awaiting ordinary commit</span>
+  <span class="Identifier">failed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <dd>
+
+    Counts for one contiguous interval of piece indices.
+
   </dd>
 </div>
 <div id="PieceState">
@@ -436,13 +597,13 @@
   <span class="Identifier">psEmpty</span><span class="Other">,</span>                  <span class="Comment">## No blocks downloaded</span>
   <span class="Identifier">psPartial</span><span class="Other">,</span>                <span class="Comment">## Some blocks downloaded</span>
   <span class="Identifier">psComplete</span><span class="Other">,</span>               <span class="Comment">## All blocks downloaded, not verified</span>
-  <span class="Identifier">psOptimistic</span><span class="Other">,</span>             <span class="Comment">## Consensus-verified by peer agreement, pending background SHA1</span>
+  <span class="Identifier">psOptimistic</span><span class="Other">,</span>             <span class="Comment">## Peer agreement observed. Awaiting hash and storage, never available.</span>
   <span class="Identifier">psVerified</span><span class="Other">,</span>               <span class="Comment">## SHA1 verified</span>
   <span class="Identifier">psFailed</span>                   <span class="Comment">## SHA1 mismatch</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
   </dd>
 </div>
 
@@ -454,25 +615,41 @@
     <div id="BlockSize">
   <dt><pre><a href="pieces.html#BlockSize"><span class="Identifier">BlockSize</span></a> <span class="Other">=</span> <span class="DecNumber">16384</span></pre></dt>
   <dd>
-    
+
     Standard block size (16 KiB)
-    
+
   </dd>
 </div>
 <div id="CompletedStates">
   <dt><pre><a href="pieces.html#CompletedStates"><span class="Identifier">CompletedStates</span></a> <span class="Other">=</span> <span class="Other">{</span><span class="DecNumber">psComplete</span><span class="Other">,</span> <span class="DecNumber">psOptimistic</span><span class="Other">,</span> <span class="DecNumber">psVerified</span><span class="Other">}</span></pre></dt>
   <dd>
-    
-    
-    
+
+
+
+  </dd>
+</div>
+<div id="DefaultPartialBytes">
+  <dt><pre><a href="pieces.html#DefaultPartialBytes"><span class="Identifier">DefaultPartialBytes</span></a> <span class="Other">=</span> <span class="DecNumber">33554432</span></pre></dt>
+  <dd>
+
+    Client working set for pieces with requests in flight
+
   </dd>
 </div>
 <div id="MaxBlockSize">
   <dt><pre><a href="pieces.html#MaxBlockSize"><span class="Identifier">MaxBlockSize</span></a> <span class="Other">=</span> <span class="DecNumber">32768</span></pre></dt>
   <dd>
-    
+
     Maximum allowed block size
-    
+
+  </dd>
+</div>
+<div id="MaxPieceRegions">
+  <dt><pre><a href="pieces.html#MaxPieceRegions"><span class="Identifier">MaxPieceRegions</span></a> <span class="Other">=</span> <span class="DecNumber">768</span></pre></dt>
+  <dd>
+
+    Upper bound on ordered regions in a piece snapshot
+
   </dd>
 </div>
 
@@ -487,9 +664,9 @@
                                  <span class="Identifier">hashMatch</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Finalize an optimistic piece after background SHA1 confirmation. On success: psOptimistic -&gt; psVerified. On failure: full rollback via failPiece.
-    
+
   </dd>
 </div>
 
@@ -499,9 +676,45 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#applyVerification%2CPieceManager%2Cint%2Cbool"><span class="Identifier">applyVerification</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">hashMatch</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Apply the result of a SHA1 hash check to piece state. Called after computing SHA1 (possibly on a blocking thread).
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="atPartialLimit-procs-all">
+  <div id="atPartialLimit,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#atPartialLimit%2CPieceManager"><span class="Identifier">atPartialLimit</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">urgent</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True when new multi-block work should wait for an active piece to drain. One extra slot can serve a seek without cancelling unrelated progress.
+
+  </dd>
+</div>
+
+</div>
+<div id="blockAt-procs-all">
+  <div id="blockAt,PieceData,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blockAt%2CPieceData%2Cint"><span class="Identifier">blockAt</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Inspect an individual block without creating storage for the whole piece.
+
+  </dd>
+</div>
+
+</div>
+<div id="blockCount-procs-all">
+  <div id="blockCount,PieceData">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blockCount%2CPieceData"><span class="Identifier">blockCount</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Number of real blocks, including the possibly short tail.
+
   </dd>
 </div>
 
@@ -510,9 +723,9 @@
   <div id="blockIndex,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#blockIndex%2Cint"><span class="Identifier">blockIndex</span></a><span class="Other">(</span><span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Compute block index from byte offset. O(1) since blocks are fixed-size.
-    
+
   </dd>
 </div>
 
@@ -522,21 +735,63 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#blockLength%2CPieceManager%2Cint%2Cint"><span class="Identifier">blockLength</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Look up block length from piece index and offset. O(1) via index.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="blockNeedsAgreement-procs-all">
-  <div id="blockNeedsAgreement,PieceData,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#blockNeedsAgreement%2CPieceData%2Cint"><span class="Identifier">blockNeedsAgreement</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">bi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <div id="blockNeedsAgreement,PieceData,int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blockNeedsAgreement%2CPieceData%2Cint%2Cint"><span class="Identifier">blockNeedsAgreement</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">bi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">minAgreePeers</span> <span class="Other">=</span> <span class="DecNumber">2</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A CRC of zero is a valid checksum. Use the actual sample state.
+
+  </dd>
+</div>
+
+</div>
+<div id="blocks-procs-all">
+  <div id="blocks,PieceData_2">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blocks%2CPieceData_2"><span class="Identifier">blocks</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Snapshot the blocks of an immutable piece.
+
+  </dd>
+</div>
+<div id="blocks,ptr.PieceData">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blocks%2Cptr.PieceData"><span class="Identifier">blocks</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Keyword">ptr</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a><span class="Other">]</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    True if a received block has a CRC recorded but no peer agreement yet.
-    
+
+
+
+  </dd>
+</div>
+<div id="blocks,PieceData">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blocks%2CPieceData"><span class="Identifier">blocks</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a><span class="Other">]</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+
+</div>
+<div id="blocks=-procs-all">
+  <div id="blocks=,PieceData,sinkseq[BlockInfo]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#blocks%3D%2CPieceData%2Csinkseq%5BBlockInfo%5D"><span class="Identifier">blocks=</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">values</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Assign a sequence to a manually built piece.
+
   </dd>
 </div>
 
@@ -545,9 +800,9 @@
   <div id="bytesRemaining,PieceManager">
   <dt><pre><span class="Keyword">proc</span> <a href="#bytesRemaining%2CPieceManager"><span class="Identifier">bytesRemaining</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Return the number of piece bytes still missing.
-    
+
+    Bytes still needed for a complete torrent, including unverified pieces.
+
   </dd>
 </div>
 
@@ -557,9 +812,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#cancelBlockRequest%2CPieceManager%2Cint%2Cint"><span class="Identifier">cancelBlockRequest</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Cancel a block request (mark as empty again). If other peers are still racing this block, keep it as bsRequested.
-    
+
   </dd>
 </div>
 
@@ -570,9 +825,33 @@
                         <span class="Identifier">requests</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Cancel all block requests from a disconnected/choked peer.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="canOverlapPiece-procs-all">
+  <div id="canOverlapPiece,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canOverlapPiece%2CPieceManager"><span class="Identifier">canOverlapPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Allow a second source to share the seek slot when one large piece would otherwise monopolize the working set.
+
+  </dd>
+</div>
+
+</div>
+<div id="canStartPiece-procs-all">
+  <div id="canStartPiece,PieceManager,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canStartPiece%2CPieceManager%2Cint"><span class="Identifier">canStartPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">urgent</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True if the client may issue a request without opening another working set slot beyond its limit. Races share their original slot.
+
   </dd>
 </div>
 
@@ -580,12 +859,13 @@
 <div id="checkBlockAgreement-procs-all">
   <div id="checkBlockAgreement,PieceManager,int,int,openArray[byte]">
   <dt><pre><span class="Keyword">proc</span> <a href="#checkBlockAgreement%2CPieceManager%2Cint%2Cint%2CopenArray%5Bbyte%5D"><span class="Identifier">checkBlockAgreement</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
-                         <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                         <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                         <span class="Identifier">sourceId</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Compare a racing duplicate block against stored data via CRC32C. Returns true if the data agrees (CRC match). Does not store the data.
-    
+
+    Count an exact match from a distinct, identified peer at most once.
+
   </dd>
 </div>
 
@@ -595,9 +875,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#clearPieceRaceEntries%2CPieceManager%2Cint"><span class="Identifier">clearPieceRaceEntries</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Remove all race tracking entries for a piece (after verification).
-    
+
   </dd>
 </div>
 
@@ -607,9 +887,20 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#clearRaceEntry%2CPieceManager%2Cint%2Cint"><span class="Identifier">clearRaceEntry</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Remove the race tracking entry for a block (after block received).
-    
+
+    Release the last owner of a racing block, including pending samples.
+
+  </dd>
+</div>
+
+</div>
+<div id="discardUnfinished-procs-all">
+  <div id="discardUnfinished,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#discardUnfinished%2CPieceManager"><span class="Identifier">discardUnfinished</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Release partial buffers and abandoned request slots after all sources have been stopped. Preserve verified state for resume and snapshots.
+
   </dd>
 </div>
 
@@ -619,9 +910,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#failAndResetPiece%2CPieceManager%2Cint"><span class="Identifier">failAndResetPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Fail a piece and immediately transition to psEmpty for re-download. Single-pass accounting — avoids fragile failPiece + resetPiece chains.
-    
+
   </dd>
 </div>
 
@@ -631,9 +922,21 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#failPiece%2CPieceManager%2Cint"><span class="Identifier">failPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Common failure path: reset blocks, adjust accounting, deallocate buffer. Handles counter adjustments based on the piece's current state.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="findNeededPiece-procs-all">
+  <div id="findNeededPiece,PieceManager,seq[byte],seq[bool],int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#findNeededPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bbool%5D%2Cint"><span class="Identifier">findNeededPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span><span class="Other">;</span>
+                     <span class="Identifier">first</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Find a selected, unassembled piece offered by this peer, or -1. Start at the supplied position and wrap once to include earlier HAVEs.
+
   </dd>
 </div>
 
@@ -643,38 +946,40 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#generateBitfield%2CPieceManager"><span class="Identifier">generateBitfield</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Generate our bitfield for sending to peers.
-    
+
+    Return an owned wire-order snapshot, with zero padding in the last byte. The first call indexes existing piece states. Later calls only copy ceil(totalPieces / 8) bytes. Change states through the manager and hold client.mtx when taking a snapshot of a live client.
+
   </dd>
 </div>
 
 </div>
 <div id="getCrossRaceBlocks-procs-all">
-  <div id="getCrossRaceBlocks,PieceManager,string,seq[byte],int,seq[int]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#getCrossRaceBlocks%2CPieceManager%2Cstring%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bint%5D"><span class="Identifier">getCrossRaceBlocks</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+  <div id="getCrossRaceBlocks,PieceManager,string,seq[byte],int,seq[int],seq[bool]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#getCrossRaceBlocks%2CPieceManager%2Cstring%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bint%5D%2Cseq%5Bbool%5D"><span class="Identifier">getCrossRaceBlocks</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
                         <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">maxBlocks</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">16</span><span class="Other">;</span>
-                        <span class="Identifier">excludePieces</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
+                        <span class="Identifier">excludePieces</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
     <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get blocks from partial pieces for cross-piece agreement building. Two passes: near-complete pieces (&gt;50% received) first, then any partial.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="getEndgameBlocks-procs-all">
-  <div id="getEndgameBlocks,PieceManager,seq[byte],int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#getEndgameBlocks%2CPieceManager%2Cseq%5Bbyte%5D%2Cint"><span class="Identifier">getEndgameBlocks</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
-                      <span class="Identifier">maxBlocks</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">5</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
+  <div id="getEndgameBlocks,PieceManager,seq[byte],int,seq[bool],string,seq[uint32],int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#getEndgameBlocks%2CPieceManager%2Cseq%5Bbyte%5D%2Cint%2Cseq%5Bbool%5D%2Cstring%2Cseq%5Buint32%5D%2Cint%2Cint"><span class="Identifier">getEndgameBlocks</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                      <span class="Identifier">maxBlocks</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">5</span><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">peerKey</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
+                      <span class="Identifier">choked</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">allowedFast</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                      <span class="Identifier">preferFirst</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">preferPast</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
     <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    In endgame mode, return blocks that are requested but not yet received. These will be sent as duplicate requests to speed up the final pieces. Respects maxRacers limit to avoid excessive duplicate traffic.
-    
+
+    Filter before applying the slot limit so duplicates never starve later blocks.
+
   </dd>
 </div>
 
@@ -684,9 +989,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#getNeededBlocks%2CPieceManager%2Cint%2Cint"><span class="Identifier">getNeededBlocks</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">maxBlocks</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">5</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
     <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get unrequested blocks for a piece.
-    
+
   </dd>
 </div>
 
@@ -696,9 +1001,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#getPieceData%2CPieceManager%2Cint"><span class="Identifier">getPieceData</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get the data for a verified piece and release the buffer. After this call, the piece buffer is deallocated (uploads read from disk).
-    
+
   </dd>
 </div>
 
@@ -711,9 +1016,9 @@
     <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get blocks from a piece eligible for racing. Returns bsRequested blocks, and optionally bsReceived blocks needing agreement (when includeVerifiable).
-    
+
   </dd>
 </div>
 
@@ -723,20 +1028,33 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#getRacingPeers%2CPieceManager%2Cint%2Cint"><span class="Identifier">getRacingPeers</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Get all peer keys that have requested this block.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="hasNeededPiece-procs-all">
+  <div id="hasNeededPiece,PieceManager,seq[byte],seq[bool]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasNeededPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bbool%5D"><span class="Identifier">hasNeededPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Remain interested while requested blocks could still enter endgame.
+
   </dd>
 </div>
 
 </div>
 <div id="inEndgame-procs-all">
-  <div id="inEndgame,PieceManager">
-  <dt><pre><span class="Keyword">proc</span> <a href="#inEndgame%2CPieceManager"><span class="Identifier">inEndgame</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="inEndgame,PieceManager,seq[bool]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#inEndgame%2CPieceManager%2Cseq%5Bbool%5D"><span class="Identifier">inEndgame</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Returns true when we're in endgame mode (few pieces left, all requested). Endgame: every remaining block has been requested at least once.
-    
+
   </dd>
 </div>
 
@@ -745,9 +1063,9 @@
   <div id="initConsensus,PieceData">
   <dt><pre><span class="Keyword">proc</span> <a href="#initConsensus%2CPieceData"><span class="Identifier">initConsensus</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Initialize per-block agreement tracking. Called on first block receipt.
-    
+
   </dd>
 </div>
 
@@ -758,9 +1076,9 @@
                               <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     True if the block can accept another racing requester from peerKey.
-    
+
   </dd>
 </div>
 
@@ -769,9 +1087,9 @@
   <div id="isComplete,PieceManager">
   <dt><pre><span class="Keyword">proc</span> <a href="#isComplete%2CPieceManager"><span class="Identifier">isComplete</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return whether every torrent piece is complete.
-    
+
   </dd>
 </div>
 
@@ -781,9 +1099,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#isStuckPartial%2CPieceData%2Cfloat"><span class="Identifier">isStuckPartial</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">timeoutSec</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Returns true if a partial piece hasn't received a new block within timeoutSec. The piece must have at least one received block and at least one outstanding (requested) block.
-    
+
   </dd>
 </div>
 
@@ -793,9 +1111,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#markBlockRequested%2CPieceManager%2Cint%2Cint"><span class="Identifier">markBlockRequested</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Mark a block as requested (in-flight).
-    
+
   </dd>
 </div>
 
@@ -805,9 +1123,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#markOptimistic%2CPieceManager%2Cint"><span class="Identifier">markOptimistic</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Transition a piece from psComplete to psOptimistic.
-    
+
   </dd>
 </div>
 
@@ -818,22 +1136,71 @@
                               <span class="Identifier">minAgreePeers</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">2</span><span class="Other">;</span> <span class="Identifier">minAgreeBlocks</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">3</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Check if a completed piece has enough peer consensus for optimistic verification. <tt class="docutils literal"><span class="pre"><span class="Identifier">minAgreePeers</span></span></tt> is the total peers that must agree (including the original). <tt class="docutils literal"><span class="pre"><span class="Identifier">minAgreeBlocks</span></span></tt> is the absolute number of blocks that must have agreement.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="newPieceManager-procs-all">
-  <div id="newPieceManager,TorrentInfo,int,bool">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newPieceManager%2CTorrentInfo%2Cint%2Cbool"><span class="Identifier">newPieceManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">maxRacers</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">3</span><span class="Other">;</span>
-                     <span class="Identifier">trackAgreement</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="newPieceManager,TorrentInfo,int,bool,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newPieceManager%2CTorrentInfo%2Cint%2Cbool%2Cint"><span class="Identifier">newPieceManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">maxRacers</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">3</span><span class="Other">;</span>
+                     <span class="Identifier">trackAgreement</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span>
+                     <span class="Identifier">partialBytes</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="Identifier">DefaultPartialBytes</span><span class="Other">)</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Create a new piece manager.
-    
+
+    Create a piece manager. Size the client's active multi-block working set by nominal piece length. Keep a separate half-size cache of idle partials. Each pool can always accommodate at least one piece. Non-positive partialBytes selects the 32 MiB default.
+
+  </dd>
+</div>
+
+</div>
+<div id="optimisticBytes-procs-all">
+  <div id="optimisticBytes,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#optimisticBytes%2CPieceManager"><span class="Identifier">optimisticBytes</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Pending payload bytes, excluding all alignment gaps.
+
+  </dd>
+</div>
+
+</div>
+<div id="partialBufferBytes-procs-all">
+  <div id="partialBufferBytes,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#partialBufferBytes%2CPieceManager"><span class="Identifier">partialBufferBytes</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Bytes of retained payload storage across all incomplete pieces. Excludes block metadata and assembled pieces handed to verification.
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceRegions-procs-all">
+  <div id="pieceRegions,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceRegions%2CPieceManager"><span class="Identifier">pieceRegions</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="pieces.html#PieceRegion"><span class="Identifier">PieceRegion</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Return an independent snapshot in torrent order. Piece i belongs to region i * result.len div totalPieces. The first call indexes existing states once. Later calls copy at most MaxPieceRegions counters. On a live client read this and pieceRevision while holding client.mtx.
+
+  </dd>
+</div>
+
+</div>
+<div id="pieceRevision-procs-all">
+  <div id="pieceRevision,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#pieceRevision%2CPieceManager"><span class="Identifier">pieceRevision</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint64</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Changes on piece state transitions, even before the first region snapshot. Compare revisions only within the same manager. Zero is a valid revision.
+
   </dd>
 </div>
 
@@ -842,9 +1209,9 @@
   <div id="piecesRemaining,PieceManager">
   <dt><pre><span class="Keyword">proc</span> <a href="#piecesRemaining%2CPieceManager"><span class="Identifier">piecesRemaining</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Number of pieces not yet verified (optimistic pieces count as done).
-    
+
+    Number of pieces still awaiting verification, including pending candidates.
+
   </dd>
 </div>
 
@@ -853,21 +1220,35 @@
   <div id="progress,PieceManager">
   <dt><pre><span class="Keyword">proc</span> <a href="#progress%2CPieceManager"><span class="Identifier">progress</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Return completed piece bytes as a fraction of the torrent size.
-    
+
   </dd>
 </div>
 
 </div>
 <div id="receiveBlock-procs-all">
-  <div id="receiveBlock,PieceManager,int,int,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#receiveBlock%2CPieceManager%2Cint%2Cint%2Cstring"><span class="Identifier">receiveBlock</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+  <div id="receiveBlock,PieceManager,int,int,sinkstring">
+  <dt><pre><span class="Keyword">proc</span> <a href="#receiveBlock%2CPieceManager%2Cint%2Cint%2Csinkstring"><span class="Identifier">receiveBlock</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
+                  <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">sourceId</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">;</span>
+                  <span class="Identifier">sample</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Store a received block. Large pieces retain sparse replies until half full. A true result guarantees one contiguous buffer for verification.
+
+  </dd>
+</div>
+
+</div>
+<div id="receiveWholePiece-procs-all">
+  <div id="receiveWholePiece,PieceManager,int,sinkstring">
+  <dt><pre><span class="Keyword">proc</span> <a href="#receiveWholePiece%2CPieceManager%2Cint%2Csinkstring"><span class="Identifier">receiveWholePiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Store a received block. Returns true if the piece is now complete.
-    
+
+    Accept a complete HTTP buffer without slicing it into individual blocks. Fall back to receiveBlock for overlapping arrivals or partial ranges. As with individual blocks, no availability is published before commit.
+
   </dd>
 </div>
 
@@ -877,9 +1258,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#recordBlockCrc%2CPieceData%2Cint%2CopenArray%5Bbyte%5D"><span class="Identifier">recordBlockCrc</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">;</span> <span class="Identifier">blockIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Record the CRC32C of an accepted block for later agreement comparison.
-    
+
+    Record the CRC32C of an accepted sample for diagnostics.
+
   </dd>
 </div>
 
@@ -889,9 +1270,19 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#registerRacer%2CPieceManager%2Cint%2Cint%2Cstring"><span class="Identifier">registerRacer</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Record that peerKey has requested this block. Creates a race entry if needed.
-    
+
+  </dd>
+</div>
+<div id="registerRacer,PieceManager,int,int,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#registerRacer%2CPieceManager%2Cint%2Cint%2Cstring%2Cfloat"><span class="Identifier">registerRacer</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
+                   <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">requestedAt</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Record a request using a clock that excludes local backpressure.
+
   </dd>
 </div>
 
@@ -901,23 +1292,52 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#resetPiece%2CPieceManager%2Cint"><span class="Identifier">resetPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Reset a piece for re-download (e.g., after verification failure).
-    
+
+    Release partial, complete or verified data and allow a fresh download.
+
+  </dd>
+</div>
+
+</div>
+<div id="restoreVerifiedPiece-procs-all">
+  <div id="restoreVerifiedPiece,PieceManager,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#restoreVerifiedPiece%2CPieceManager%2Cint"><span class="Identifier">restoreVerifiedPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pi</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Restore one empty piece after a successful disk hash on startup or recheck.
+
   </dd>
 </div>
 
 </div>
 <div id="selectPiece-procs-all">
-  <div id="selectPiece,PieceManager,seq[byte],seq[int],HashSet[int]">
-  <dt><pre><span class="Keyword">proc</span> <a href="#selectPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2CHashSet%5Bint%5D"><span class="Identifier">selectPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+  <div id="selectPiece,PieceManager,seq[byte],seq[int],HashSet[int],seq[bool],seq[bool],seq[bool],int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#selectPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2CHashSet%5Bint%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cint%2Cint"><span class="Identifier">selectPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
                  <span class="Identifier">availability</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span><span class="Other">;</span>
-                 <span class="Identifier">exclude</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Other">=</span> <span class="Identifier">initHashSet</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+                 <span class="Identifier">exclude</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">HashSet</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span><span class="Other">)</span><span class="Other">;</span>
+                 <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">highPriority</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                 <span class="Identifier">sequential</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">skipFirst</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">skipPast</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Pick a requestable piece in one pass. Sequential files take precedence, then high priority, then normal. Within a rarity tier sample uniformly without allocating a candidate list. An empty wanted mask selects all.
+
+  </dd>
+</div>
+
+</div>
+<div id="selectPieces-procs-all">
+  <div id="selectPieces,PieceManager,seq[byte],seq[int],int,seq[bool],seq[bool],seq[bool],int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#selectPieces%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bint%5D%2Cint%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cseq%5Bbool%5D%2Cint%2Cint"><span class="Identifier">selectPieces</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
+                  <span class="Identifier">availability</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">limit</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">wanted</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                  <span class="Identifier">highPriority</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">sequential</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span>
+                  <span class="Identifier">skipFirst</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">skipPast</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Select the rarest piece that the peer has and we need. Among equally-rare pieces, pick randomly to avoid sequential behavior. Always prefers partially downloaded pieces first. Pieces in <tt class="docutils literal"><span class="pre"><span class="Identifier">exclude</span></span></tt> are skipped (used when a piece has no empty blocks left). Returns -1 if no suitable piece found.
-    
+
+    Return up to limit distinct requestable pieces in scheduling order. Scan once per pipeline refill and keep at most limit candidates. Break equal ranks randomly so peers do not all start at the same piece.
+
   </dd>
 </div>
 
@@ -927,9 +1347,9 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#selectPieceSimple%2CPieceManager%2Cseq%5Bbyte%5D"><span class="Identifier">selectPieceSimple</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peerBitfield</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Simple sequential piece selection (no rarity tracking). Prefers partially downloaded pieces.
-    
+
   </dd>
 </div>
 
@@ -939,9 +1359,21 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#unregisterRacer%2CPieceManager%2Cint%2Cint%2Cstring"><span class="Identifier">unregisterRacer</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
                      <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+
     Remove peerKey from the racers of this block.
-    
+
+  </dd>
+</div>
+
+</div>
+<div id="verifiedRevision-procs-all">
+  <div id="verifiedRevision,PieceManager">
+  <dt><pre><span class="Keyword">proc</span> <a href="#verifiedRevision%2CPieceManager"><span class="Identifier">verifiedRevision</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">uint64</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Changes only when a piece enters or leaves psVerified. Replacing a verified piece with another changes the revision even at equal counts. Zero is valid. Compare within one manager, under client.mtx on a live client.
+
   </dd>
 </div>
 
@@ -949,11 +1381,76 @@
 <div id="verifyPiece-procs-all">
   <div id="verifyPiece,PieceManager,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#verifyPiece%2CPieceManager%2Cint"><span class="Identifier">verifyPiece</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">MetainfoError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    Verify SHA1 hash of a completed piece. Returns true if valid.
-    
+
+    Verify all applicable hashes of a completed piece.
+
+  </dd>
+</div>
+
+</div>
+<div id="withdrawRacer-procs-all">
+  <div id="withdrawRacer,PieceManager,int,int,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#withdrawRacer%2CPieceManager%2Cint%2Cint%2Cstring"><span class="Identifier">withdrawRacer</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">peerKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Remove a requester, returning its successor only if the lead changed.
+
+  </dd>
+</div>
+
+</div>
+
+  </dl>
+</div>
+<div class="section" id="15">
+  <h1><a class="toc-backref" href="#15">Iterators</a></h1>
+  <dl class="item">
+    <div id="blockEntries-iterators-all">
+  <div id="blockEntries.i,PieceData">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#blockEntries.i%2CPieceData"><span class="Identifier">blockEntries</span></a><span class="Other">(</span><span class="Identifier">piece</span><span class="Other">:</span> <a href="pieces.html#PieceData"><span class="Identifier">PieceData</span></a><span class="Other">)</span><span class="Other">:</span> <a href="pieces.html#BlockInfo"><span class="Identifier">BlockInfo</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Inspect by the fixed piece geometry. The loop body may cancel the final request and retire the sequence before the iteration finishes.
+
+  </dd>
+</div>
+
+</div>
+<div id="partialPieces-iterators-all">
+  <div id="partialPieces.i,PieceManager">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#partialPieces.i%2CPieceManager"><span class="Identifier">partialPieces</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Indices with incomplete payloads. Safe to reset a yielded piece.
+
+  </dd>
+</div>
+
+</div>
+<div id="requestablePieces-iterators-all">
+  <div id="requestablePieces.i,PieceManager,int">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#requestablePieces.i%2CPieceManager%2Cint"><span class="Identifier">requestablePieces</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">first</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span> <span class="Identifier">past</span> <span class="Other">=</span> <span class="Identifier">high</span><span class="Other">(</span><span class="Identifier">int</span><span class="Other">)</span><span class="Other">;</span>
+                           <span class="Identifier">urgent</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Pieces in [first, past) with at least one free block, in index order.
+
+  </dd>
+</div>
+<div id="requestablePieces.i,PieceManager,seq[byte],int">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#requestablePieces.i%2CPieceManager%2Cseq%5Bbyte%5D%2Cint"><span class="Identifier">requestablePieces</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">first</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span>
+                           <span class="Identifier">past</span> <span class="Other">=</span> <span class="Identifier">high</span><span class="Other">(</span><span class="Identifier">int</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">urgent</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Intersect the live candidate index with a remote peer's bitfield.
+
   </dd>
 </div>
 
@@ -968,10 +1465,10 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-08-26 19:54:24 UTC</small>
+        <small style="color: var(--hint);">Made with Nim.</small>
       </div>
     </div>
   </div>
-  
+
 </body>
 </html>

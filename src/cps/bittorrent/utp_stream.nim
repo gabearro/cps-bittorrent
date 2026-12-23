@@ -4,27 +4,38 @@
 ## AsyncStream, integrated with the CPS event loop via a shared UDP socket.
 ## UtpManager multiplexes multiple uTP connections over a single UDP port.
 
-import std/[nativesockets, strutils, times, deques, atomics]
+import std/[nativesockets, strutils, times, monotimes, deques, atomics, tables]
+from std/posix import IPV6_V6ONLY, SO_RCVBUF
 import cps/runtime
 import cps/transform
 import cps/eventloop
 import cps/io/streams
 import cps/io/udp
-import cps/io/timeouts
 import cps/private/platform
 import cps/private/concurrent_table
 import utp
-
-const
-  IPPROTO_IPV6_C {.importc: "IPPROTO_IPV6", header: "<netinet/in.h>".}: cint = 0
-  IPV6_V6ONLY_C {.importc: "IPV6_V6ONLY", header: "<netinet/in.h>".}: cint = 0
+import network_route
+from utils import unmapIpv4, canonicalizeIpv6
 
 const
   UtpMaxPayload* = MaxPacketSize - UtpHeaderSize  ## Max data bytes per uTP packet
   UtpConnectTimeoutMs* = 3000  ## Default uTP connect timeout
   UtpAcceptBacklogSize* = 16   ## Max pending connections queued before accept
+  ReceiveBurstPackets = 64      # Give command pipes and timers a turn under sustained DATA
+  CloseGraceMs = 10_000         # Absolute limit, even with live zero-window updates
+  MaxClosingRoutes = 64
+  MaxClosingBytes = 4 * 1024 * 1024
+  HasBurstEnd = compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil))
+  RouteGraceMs = 600            # Bound a shared listener's wait for the first handshake
+  RouteCheckMs = 20
+  # A ready writer may run twice per I/O poll. Keep a single sender from
+  # overrunning a loopback receiver after a large window update.
+  SendBurstPackets = when declared(onRecvBurst): ReceiveBurstPackets div 2 else: 64
 
 type
+  UtpIncomingWins* = object of AsyncIoError
+    ## Crossed SYNs elected the peer's stream, which will arrive via utpAccept.
+
   UtpStream* = ref object of AsyncStream
     manager: UtpManager
     sock: UtpSocket
@@ -32,26 +43,48 @@ type
     remotePort*: int
     readWaiter: CpsFuture[string]
     readWaiterSize: int
-    connectWaiter: CpsVoidFuture
+    connectWaiter: CpsFuture[UtpStream]
+    routeUntil: float          # Fresh inbound SYN, before the first reply
     writeWaiter: CpsVoidFuture
+    writeScheduled: bool
     writePending: string       ## Unsent data waiting for window space
     writeOffset: int           ## Offset into writePending
 
+  ClosingRoute = ref object
+    # No stream, callbacks, pending writes or reader buffers survive local close.
+    sock: UtpSocket
+    ip: string
+    port, charge, retryMs, retries: int
+    expires, nextFin: MonoTime
+
   UtpManager* = ref object
+    route*: NetworkRoute
     udpSock*: UdpSocket
     port*: int                                    ## Local UDP port (for advertising in extension handshake)
     domain: Domain                                ## Socket domain (AF_INET or AF_INET6)
     connections: ConcurrentTable[string, UtpStream]  ## Key: "connId:ip:port" (thread-safe)
+    closing: Table[string, ClosingRoute]  # Reactor-only terminal DATA and FIN retries
+    closingBytes: int
+    routing: Table[(string, int), UtpStream] # Latest pending inbound per endpoint, reactor only
     nextConnId: Atomic[uint16]  ## Atomic for thread-safe allocation from CPS workers
     closed*: bool
     acceptWaiter: CpsFuture[UtpStream]  ## Single accept waiter (one accept loop)
     acceptBacklog: Deque[UtpStream]     ## Pending connections awaiting accept (capped)
     reactorLoop: EventLoop              ## Owning event loop (set in start)
+    receiveLimit: int                   ## Per-stream unread + reordered payload limit
+
+proc roundTripMs*(stream: UtpStream): float =
+  ## Read the transport's smoothed RTT on the owning reactor. Zero means
+  ## that no timed acknowledgment is available yet.
+  if stream != nil and not stream.closed and stream.sock != nil:
+    result = max(0, stream.sock.rtt).float / 1000.0
 
 # Forward declarations for AsyncStream vtable
 proc utpStreamRead(s: AsyncStream, size: int): CpsFuture[string]
 proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture
 proc utpStreamClose(s: AsyncStream)
+## Retire the route immediately, discarding any queued final retransmissions.
+proc abort*(stream: UtpStream)
 
 # ============================================================
 # Debug logging (compile with -d:utpDebug to enable)
@@ -77,16 +110,6 @@ proc pktTypeName(t: uint8): string =
 # Helpers
 # ============================================================
 
-proc normalizeIp(ip: string): string =
-  ## Strip IPv4-mapped IPv6 prefix so dual-stack sockets produce consistent
-  ## keys for IPv4 peers.  "::ffff:1.2.3.4" → "1.2.3.4".
-  if ip.len > 7 and ip.startsWith("::ffff:"):
-    let tail = ip[7 .. ^1]
-    # Verify the tail is an IPv4 address (contains dots, no colons)
-    if '.' in tail and ':' notin tail:
-      return tail
-  result = ip
-
 proc extractAddr(srcAddr: Sockaddr_storage, addrLen: SockLen): (string, int) =
   ## Extract IP string and port from a sockaddr.
   ## Normalizes IPv4-mapped IPv6 addresses (::ffff:x.x.x.x → x.x.x.x)
@@ -101,7 +124,7 @@ proc extractAddr(srcAddr: Sockaddr_storage, addrLen: SockLen): (string, int) =
     return ("", 0)
   host.setLen(host.cstring.len)
   portStr.setLen(portStr.cstring.len)
-  result = (normalizeIp(host), parseInt(portStr))
+  result = (unmapIpv4(host), parseInt(portStr))
 
 proc newUtpStream*(mgr: UtpManager, sock: UtpSocket, ip: string, port: int): UtpStream =
   ## Create a new uTP stream.
@@ -171,15 +194,19 @@ proc wakeConnectWaiter(stream: UtpStream) =
     let cw = stream.connectWaiter
     stream.connectWaiter = nil
     dispatchDeferred(stream.manager, proc() =
-      cw.complete()
+      if stream.sock.state == usConnected and not stream.closed:
+        cw.complete(stream)
+      else:
+        cw.fail(newException(AsyncIoError, "uTP closed during connect"))
     )
 
-proc failConnectWaiter(stream: UtpStream, msg: string) =
+proc failConnectWaiter(stream: UtpStream, msg: string, incomingWins = false) =
   if stream.connectWaiter != nil:
     let cw = stream.connectWaiter
     stream.connectWaiter = nil
     dispatchDeferred(stream.manager, proc() =
-      cw.fail(newException(AsyncIoError, msg))
+      if incomingWins: cw.fail(newException(UtpIncomingWins, msg))
+      else: cw.fail(newException(AsyncIoError, msg))
     )
 
 proc wakeReadWaiterEof(stream: UtpStream) =
@@ -210,19 +237,39 @@ proc failWriteWaiter(stream: UtpStream, msg: string) =
       ww.fail(newException(AsyncIoError, msg))
     )
 
-proc drainReceiveBuffer(stream: UtpStream, size: int): string =
-  ## Extract up to `size` bytes from the receive buffer, removing them.
-  let toRead = min(size, stream.sock.receiveBuffer.len)
-  if toRead <= 0: return ""
-  result = stream.sock.receiveBuffer[0 ..< toRead]
-  if toRead >= stream.sock.receiveBuffer.len:
-    stream.sock.receiveBuffer = ""
+proc deliverRead(stream: UtpStream, fut: CpsFuture[string], size: int, deferWake: bool) =
+  # Reserve the waiter before consuming bytes. A cancelled read must not
+  # discard data, including the last bytes delivered together with FIN.
+  when declared(tryClaimHandoff):
+    if not fut.tryClaimHandoff(): return
   else:
-    stream.sock.receiveBuffer.delete(0 .. toRead - 1)
+    if fut.finished: return
+  var buf = stream.sock.takeReceived(size)
+  let update = stream.sock.windowUpdate()
+  if update.len > 0:
+    stream.manager.sendPacket(update, stream.remoteIp, stream.remotePort)
+  template finish() =
+    when declared(completeHandoff):
+      fut.completeHandoff(move(buf))
+    else:
+      fut.complete(move(buf))
+  if deferWake:
+    dispatchDeferred(stream.manager, proc() = finish())
+  else:
+    finish()
 
-proc teardownStream(stream: UtpStream, reason: string) =
-  ## Tear down a stream: fail all pending waiters and mark as closed.
-  stream.closed = true
+proc finishRouting(stream: UtpStream) =
+  if stream.routeUntil == 0: return
+  stream.routeUntil = 0
+  let endpoint = (stream.remoteIp, stream.remotePort)
+  if stream.manager.routing.getOrDefault(endpoint) == stream:
+    stream.manager.routing.del(endpoint)
+
+proc teardownStream(stream: UtpStream, reason: string, remoteFin = false) =
+  # A remote FIN ends the transport. Leave the local AsyncStream readable
+  # so its caller can drain buffered bytes and then observe EOF.
+  stream.finishRouting()
+  if not remoteFin: stream.closed = true
   stream.failConnectWaiter(reason)
   if stream.sock.state == usReset:
     stream.failReadWaiter(reason)
@@ -230,22 +277,30 @@ proc teardownStream(stream: UtpStream, reason: string) =
     stream.wakeReadWaiterEof()
   stream.failWriteWaiter(reason)
 
-proc resumePendingWrite(stream: UtpStream) =
-  ## Try to send more of the pending write data now that window space opened.
-  if stream.writeWaiter == nil or stream.writePending.len == 0:
-    return
-  while stream.writeOffset < stream.writePending.len:
+proc sendBurst(stream: UtpStream, data: string, offset: int): int =
+  # A new receive window can admit a megabyte at once. Yield between
+  # bursts so local UDP buffers can drain and other streams can run.
+  var remaining = if stream.manager.reactorLoop == nil: high(int) else: SendBurstPackets
+  result = offset
+  while result < data.len and remaining > 0:
     let avail = stream.sock.sendWindowAvailable()
-    if avail <= 0:
-      return  # Still no space, wait for more ACKs
-    let chunkLen = min(min(UtpMaxPayload, avail),
-                       stream.writePending.len - stream.writeOffset)
-    let chunk = stream.writePending[stream.writeOffset ..<
-                                    stream.writeOffset + chunkLen]
+    if avail <= 0: break
+    let chunkLen = min(min(UtpMaxPayload, avail), data.len - result)
+    let chunk = data.substr(result, result + chunkLen - 1)
     let pkt = stream.sock.makeDataPacket(chunk)
     stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
-    stream.writeOffset += chunkLen
-  # All data sent
+    result += chunkLen
+    dec remaining
+
+proc schedulePendingWrite(stream: UtpStream)
+
+proc resumePendingWrite(stream: UtpStream) =
+  stream.writeScheduled = false
+  if stream.writeWaiter == nil or stream.closed: return
+  stream.writeOffset = stream.sendBurst(stream.writePending, stream.writeOffset)
+  if stream.writeOffset < stream.writePending.len:
+    stream.schedulePendingWrite()
+    return
   let ww = stream.writeWaiter
   stream.writeWaiter = nil
   stream.writePending = ""
@@ -254,16 +309,115 @@ proc resumePendingWrite(stream: UtpStream) =
     ww.complete()
   )
 
-proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) =
+proc schedulePendingWrite(stream: UtpStream) =
+  # Coalesce ACKs from one UDP drain into one writer callback. Leave a
+  # blocked writer asleep until an ACK or a zero-window probe wakes it.
+  if stream.writeWaiter == nil or stream.writeScheduled: return
+  if stream.writeOffset == stream.writePending.len:
+    # A final byte sent as a zero-window probe must be acknowledged first.
+    if stream.sock.curWindow > 0: return
+  elif stream.sock.sendWindowAvailable() <= 0:
+    return
+  stream.writeScheduled = true
+  dispatchDeferred(stream.manager, proc() = stream.resumePendingWrite())
+
+proc probeClosedWindow(stream: UtpStream) =
+  # If a window update was lost, there may be no outstanding packet to
+  # retransmit. Send one real pending byte under normal sequence tracking.
+  # Retries use the existing timer until the receiver accepts that byte.
+  let sock = stream.sock
+  if stream.writeWaiter != nil and stream.writeOffset < stream.writePending.len and
+      sock.state == usConnected and sock.wndSize == 0 and sock.outBuffer.len == 0 and
+      epochTime() - sock.lastRecvTime >= max(1.0, sock.rto.float / 1000.0):
+    let pkt = sock.makeDataPacket(stream.writePending.substr(stream.writeOffset, stream.writeOffset))
+    inc stream.writeOffset
+    stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
+
+proc forgetClosing(mgr: UtpManager, key: string) =
+  var route: ClosingRoute
+  if mgr.closing.pop(key, route):
+    mgr.closingBytes -= route.charge
+    route.sock.outBuffer = default(Deque[OutstandingPacket])
+
+proc clearClosing(mgr: UtpManager) =
+  for route in mgr.closing.values:
+    route.sock.outBuffer = default(Deque[OutstandingPacket])
+  mgr.closing.clear()
+  mgr.closingBytes = 0
+
+proc retainClosing(mgr: UtpManager, key: string, stream: UtpStream): bool =
+  # Include compacted deque slots and packet headers in the reservation.
+  # Charge the initial size until retirement, so ACKs need no budget work.
+  let sock = stream.sock
+  let charge = sock.curWindow + sock.outBuffer.len * (2 * sizeof(OutstandingPacket) + 64)
+  if mgr.reactorLoop == nil or mgr.closing.len >= MaxClosingRoutes or
+      charge > MaxClosingBytes - mgr.closingBytes: return false
+  let now = getMonoTime()
+  let timeout = clamp(sock.rto, PacketLossTimeout, CloseGraceMs)
+  mgr.closing[key] = ClosingRoute(sock: sock, ip: stream.remoteIp, port: stream.remotePort,
+    charge: charge, retryMs: timeout, nextFin: now + initDuration(milliseconds = timeout),
+    expires: now + initDuration(milliseconds = CloseGraceMs))
+  mgr.closingBytes += charge
+  true
+
+proc finishPacket(mgr: UtpManager, key, data: string) =
+  let route = mgr.closing.getOrDefault(key)
+  if route == nil: return
+  let sock = route.sock
+  let res = sock.processIncoming(data)
+  if res.response.len > 0: mgr.sendPacket(res.response, route.ip, route.port)
+  if sock.state in {usReset, usDestroyed}:
+    mgr.forgetClosing(key)
+    return
+  for packet in sock.takeFastRetransmits():
+    mgr.sendPacket(packet, route.ip, route.port)
+
+proc checkClosing(mgr: UtpManager) =
+  if mgr.closed or mgr.closing.len == 0: return
+  let now = getMonoTime()
+  var done: seq[string]
+  for key, route in mgr.closing:
+    let sock = route.sock
+    if now >= route.expires:
+      if sock.outBuffer.len > 0:
+        mgr.sendPacket(sock.makeResetPacket(), route.ip, route.port)
+      done.add(key)
+    elif sock.outBuffer.len > 0:
+      # Missing DATA must precede EOF. A receiver that already has the
+      # FIN will acknowledge it when the last gap closes.
+      for packet in sock.checkTimeouts():
+        mgr.sendPacket(packet, route.ip, route.port)
+      if sock.state == usReset:
+        mgr.sendPacket(sock.makeResetPacket(), route.ip, route.port)
+        done.add(key)
+    elif now >= route.nextFin:
+      if route.retries >= MaxRetransmit:
+        done.add(key)
+      else:
+        mgr.sendPacket(sock.makeFinPacket(), route.ip, route.port)
+        inc route.retries
+        route.retryMs = min(CloseGraceMs, route.retryMs * 2)
+        route.nextFin = now + initDuration(milliseconds = route.retryMs)
+  for key in done: mgr.forgetClosing(key)
+
+type BurstAck = object
+  stream: UtpStream
+  packet: string
+
+proc flush(ack: var BurstAck) {.inline.} =
+  if ack.stream != nil:
+    let s = ack.stream
+    s.manager.sendPacket(ack.packet, s.remoteIp, s.remotePort)
+    ack = default(BurstAck)
+
+proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
+                    pending: var BurstAck) =
   ## Route an incoming UDP packet to the correct UtpStream by connection ID.
-  if data.len < UtpHeaderSize:
+  if mgr.closed or data.len < UtpHeaderSize:
+    pending.flush()
     return
 
-  var hdr: UtpPacketHeader
-  try:
-    hdr = decodeHeader(data)
-  except ValueError:
-    return
+  let hdr = decodeHeader(data)
 
   utpLog("RECV " & pktTypeName(hdr.packetType) & " connId=" & $hdr.connectionId &
     " seq=" & $hdr.seqNr & " ack=" & $hdr.ackNr &
@@ -273,11 +427,21 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) 
   # Look up by (connectionId, srcIp, srcPort) to prevent cross-peer collision
   let connKey = utpConnKey(hdr.connectionId, srcIp, srcPort)
   var stream: UtpStream
-  if mgr.connections.tryGet(connKey, stream):
+  # A SYN carries the sender's receive ID. Even when it matches one of
+  # our outgoing dials, route it through simultaneous-open arbitration.
+  let known = hdr.packetType != StSyn and mgr.connections.tryGet(connKey, stream)
+  # Never carry a response across peers, control packets or a read that
+  # might send its own window update before this burst ends.
+  let ordinary = HasBurstEnd and known and stream.readWaiter == nil and
+    stream.sock.canPairAck(hdr, data.len)
+  if not ordinary or pending.stream != stream:
+    pending.flush()
+  if known:
     var res: tuple[response: string, payload: string, stateChanged: bool]
     try:
-      res = stream.sock.processIncoming(data)
+      res = stream.sock.processIncoming(data, bufferPayload = true)
     except CatchableError as e:
+      pending.flush()
       utpLog("processIncoming ERROR: " & e.msg)
       return
 
@@ -285,60 +449,78 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) 
       " maxWnd=" & $stream.sock.maxWindow & " peerWnd=" & $stream.sock.wndSize &
       " ackNr=" & $stream.sock.ackNr & " seqNr=" & $stream.sock.seqNr &
       " outBuf=" & $stream.sock.outBuffer.len &
-      " rcvBuf=" & $stream.sock.receiveBuffer.len &
-      " payload=" & $res.payload.len)
+      " rcvBuf=" & $stream.sock.readableBytes)
 
-    # Send response packet (ACK, etc.)
-    if res.response.len > 0:
+    # Keep at most one prepared STATE. A second accepted packet replaces it
+    # with a cumulative ACK sent immediately, never a third packet or timer.
+    let accepted = ordinary and not res.stateChanged and res.response.len > 0 and
+      stream.sock.ackNr == hdr.seqNr
+    if not accepted: pending.flush()
+    if accepted and pending.stream == nil:
+      pending.stream = stream
+      pending.packet = move(res.response)
+    elif res.response.len > 0:
+      if accepted: pending = default(BurstAck)
       mgr.sendPacket(res.response, srcIp, srcPort)
 
+    # A piggybacked selective ACK can identify more than one gap. Send
+    # those repairs ahead of new DATA without displacing the peer's ACK.
+    for packet in stream.sock.takeFastRetransmits():
+      mgr.sendPacket(packet, srcIp, srcPort)
+
     # ACK may have freed window space — try to send buffered write data
-    stream.resumePendingWrite()
+    stream.schedulePendingWrite()
 
     # Deliver received data to pending read waiter
-    if res.payload.len > 0:
-      stream.sock.receiveBuffer.add(res.payload)
-      if stream.readWaiter != nil:
-        let rw = stream.readWaiter
-        stream.readWaiter = nil
-        let requested = max(0, stream.readWaiterSize)
-        stream.readWaiterSize = 0
-        let buf = stream.drainReceiveBuffer(requested)
-        dispatchDeferred(stream.manager, proc() =
-          rw.complete(buf)
-        )
+    if stream.readWaiter != nil and stream.sock.readableBytes > 0:
+      let rw = stream.readWaiter
+      stream.readWaiter = nil
+      let requested = stream.readWaiterSize
+      stream.readWaiterSize = 0
+      stream.deliverRead(rw, requested, deferWake = true)
 
     # Handle state transitions
     if res.stateChanged:
       if stream.sock.state == usConnected:
         stream.wakeConnectWaiter()
       elif stream.sock.state in {usDestroyed, usReset}:
-        stream.teardownStream("uTP " & $stream.sock.state)
+        stream.teardownStream("uTP " & $stream.sock.state,
+                              remoteFin = stream.sock.state == usDestroyed)
         removeConnection(mgr, stream.sock.connectionId, stream.remoteIp, stream.remotePort)
 
-  elif hdr.packetType == StSyn:
+  elif hdr.packetType != StSyn:
+    if mgr.closing.len != 0: mgr.finishPacket(connKey, data)
+  else:
     # Incoming connection request
     let connId = hdr.connectionId + 1
     let synKey = utpConnKey(connId, srcIp, srcPort)
-    # Reject if a stream with this key already exists (prevent overwrite)
-    if synKey in mgr.connections:
+    # A retransmitted SYN may be the peer's only way to recover a lost
+    # STATE. Answer from the existing stream without a second accept.
+    if mgr.connections.tryGet(synKey, stream):
+      if stream.sock.state == usConnected and stream.sock.sendConnectionId == hdr.connectionId and
+          stream.sock.ackNr == hdr.seqNr:
+        stream.sock.observeTimestamp(hdr.timestamp)
+        mgr.sendPacket(stream.sock.makeStatePacket(), srcIp, srcPort)
       return
 
-    # BEP 55 simultaneous open: if we already have an outgoing connection
-    # attempt to this (ip, port), the remote sent their own SYN at the same
-    # time.  Accept the incoming SYN as the winner: create the new stream,
-    # transfer the outgoing connectWaiter to it, and remove the stale
-    # outgoing entry so that `utpConnect` unblocks on the incoming stream.
+    # Crossed SYNs must elect the same initiating stream on both sides.
+    # Compare wire values first: NAT can rewrite the source port. The
+    # timestamp distinguishes fresh managers that both start at ID 1000.
     var existingOutgoing: UtpStream = nil
     var existingKey: string = ""
     for (k, s) in mgr.connections.snapshotPairs():
       if s.remoteIp == srcIp and s.remotePort == srcPort and
-         s.connectWaiter != nil and s.sock.state == usSynSent:
+         s.connectWaiter != nil and s.sock.state == usSynSent and
+         s.sock.outBuffer.len > 0:
+        let local = decodeHeader(s.sock.outBuffer.peekFirst().data)
+        if (local.connectionId, local.timestamp, local.seqNr, mgr.port) >
+            (hdr.connectionId, hdr.timestamp, hdr.seqNr, srcPort):
+          return
         existingOutgoing = s
         existingKey = k
         break
 
-    let sock = newUtpSocket(connId)
+    let sock = newUtpSocket(connId, mgr.receiveLimit)
     let newStream = newUtpStream(mgr, sock, srcIp, srcPort)
     mgr.connections[synKey] = newStream
 
@@ -348,6 +530,7 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) 
     except CatchableError:
       mgr.connections.del(synKey)
       return
+    if mgr.closing.len != 0: mgr.forgetClosing(synKey)
 
     if res.response.len > 0:
       mgr.sendPacket(res.response, srcIp, srcPort)
@@ -361,8 +544,11 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) 
       utpLog("SIMULTANEOUS-OPEN: incoming SYN from " & srcIp & ":" & $srcPort &
         " cancelling outgoing connId=" & $existingOutgoing.sock.connectionId)
       existingOutgoing.sock.state = usReset
-      existingOutgoing.failConnectWaiter("uTP simultaneous open — incoming wins")
+      existingOutgoing.failConnectWaiter("uTP simultaneous open — incoming wins", incomingWins = true)
       mgr.connections.del(existingKey)
+    if mgr.acceptWaiter != nil or mgr.acceptBacklog.len < UtpAcceptBacklogSize:
+      newStream.routeUntil = epochTime() + RouteGraceMs.float / 1000
+      mgr.routing[(srcIp, srcPort)] = newStream
     if mgr.acceptWaiter != nil:
       let aw = mgr.acceptWaiter
       mgr.acceptWaiter = nil
@@ -382,26 +568,54 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int) 
 # Manager lifecycle
 # ============================================================
 
-proc newUtpManager*(listenPort: int = 0, domain: Domain = AF_INET): UtpManager =
-  ## Create a new uTP manager.
+proc prepareReceiveQueue(sock: UdpSocket) =
+  # One multiplexed socket may receive full windows from several peers
+  # before the next drain. Keep larger OS defaults and let the kernel clamp
+  # or refuse the request. Per-stream flow control remains independent.
+  when declared(setBufferSizes):
+    const target = 2 * DefaultWindowSize
+    try:
+      if sock.fd.getSockOptInt(SOL_SOCKET, SO_RCVBUF) < target:
+        sock.setBufferSizes(receiveBytes = target)
+    except OSError:
+      discard
+
+proc newUtpManager*(listenPort: int = 0, domain: Domain = AF_INET,
+                    receiveLimit = DefaultWindowSize, route = NetworkRoute()): UtpManager =
+  ## Create a uTP manager. Each accepted or dialed stream gets its own
+  ## receiveLimit for unread ordered and reordered payload combined.
+  ## Clamped to 1500 bytes through 1 MiB (default), allocated on demand.
+  let selected = route.prepareRoute()
+  if selected.isProxied: raise newException(RouteError, "uTP is disabled by the proxy")
+  let family = if not selected.isBound: domain
+               elif ':' in selected.bindAddress: AF_INET6
+               else: AF_INET
   result = UtpManager(
-    udpSock: newUdpSocket(domain),
-    domain: domain,
+    route: selected,
+    udpSock: newUdpSocket(family),
+    domain: family,
+    receiveLimit: receiveLimit,
     closed: false,
     acceptBacklog: initDeque[UtpStream](),
     reactorLoop: nil
   )
   result.nextConnId.store(1000, moRelaxed)
   result.connections = initConcurrentTable[string, UtpStream]()
-  # Dual-stack: allow IPv6 socket to handle IPv4 (as ::ffff:x.x.x.x) too
-  if domain == AF_INET6:
-    var no: cint = 0
-    discard setsockopt(result.udpSock.fd, IPPROTO_IPV6_C, IPV6_V6ONLY_C,
-                       addr no, sizeof(no).SockLen)
-    result.udpSock.bindAddr("::", listenPort)
-  else:
-    result.udpSock.bindAddr("0.0.0.0", listenPort)
-  result.port = result.udpSock.localPort()
+  # If dual stack is unavailable, let the caller retry on IPv4. Release
+  # the unbound socket on any setup failure, including a busy listen port.
+  try:
+    result.udpSock.prepareReceiveQueue()
+    if selected.isBound:
+      selected.bindDatagram(result.udpSock, family, listenPort)
+    elif domain == AF_INET6:
+      result.udpSock.fd.setSockOptInt(toInt(IPPROTO_IPV6), IPV6_V6ONLY, 0)
+      result.udpSock.bindAddr("::", listenPort)
+    else:
+      result.udpSock.bindAddr("0.0.0.0", listenPort)
+    result.port = result.udpSock.localPort()
+  except CatchableError:
+    result.udpSock.close()
+    raise
 
 proc start*(mgr: UtpManager) =
   ## Start the uTP manager: receive packets and check timeouts.
@@ -410,14 +624,24 @@ proc start*(mgr: UtpManager) =
   let loop = getEventLoop()
   mgr.reactorLoop = loop
   utpLog("START manager port=" & $mgr.port & " fd=" & $mgr.udpSock.fd.int)
-  mgr.udpSock.onRecv(1500, proc(data: string, srcAddr: Sockaddr_storage, addrLen: SockLen) =
+  var pending: BurstAck
+  proc receivePacket(data: string, srcAddr: Sockaddr_storage, addrLen: SockLen) =
     try:
       let (ip, port) = extractAddr(srcAddr, addrLen)
       if ip.len > 0:
-        mgr.dispatchPacket(data, ip, port)
+        mgr.dispatchPacket(data, ip, port, pending)
+        return
     except CatchableError:
       discard
-  )
+    pending.flush()
+  when HasBurstEnd:
+    mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket,
+      proc() = pending.flush())
+  elif declared(onRecvBurst):
+    mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket)
+  else:
+    # Older CPS releases only support draining until the socket is empty.
+    mgr.udpSock.onRecv(UtpMaxDatagramSize, receivePacket)
 
   # Periodic timeout checker (every 500ms)
   proc checkTimeouts() {.closure.} =
@@ -434,6 +658,7 @@ proc start*(mgr: UtpManager) =
       var stream: UtpStream
       if not mgr.connections.tryGet(cKey, stream):
         continue  # Removed concurrently
+      stream.probeClosedWindow()
       let retransmits = stream.sock.checkTimeouts()
       if retransmits.len > 0:
         utpLog("TIMEOUT retransmit " & $retransmits.len & " pkts to " &
@@ -451,6 +676,7 @@ proc start*(mgr: UtpManager) =
         toRemove.add(cKey)
     for cKey in toRemove:
       mgr.connections.del(cKey)
+    mgr.checkClosing()
     if not mgr.closed:
       loop.registerTimer(500, checkTimeouts)
   loop.registerTimer(500, checkTimeouts)
@@ -464,6 +690,9 @@ proc close*(mgr: UtpManager) =
     mgr.acceptWaiter.fail(newException(AsyncIoError, "uTP manager closed"))
     mgr.acceptWaiter = nil
   mgr.acceptBacklog.clear()
+  # close() can run on a worker. Dispose of the reactor's terminal routes
+  # there too. The closed flag already prevents any further retries.
+  mgr.ensureOnReactor(proc() = mgr.clearClosing())
   let closeKeys = mgr.connections.snapshotKeys()
   for cKey in closeKeys:
     var stream: UtpStream
@@ -484,55 +713,88 @@ proc connectionCount*(mgr: UtpManager): int =
 # CPS procs: connect and accept
 # ============================================================
 
-proc utpConnect*(mgr: UtpManager, ip: string, port: int,
-                 timeoutMs: int = UtpConnectTimeoutMs): CpsFuture[UtpStream] {.cps.} =
-  ## Connect to a remote peer via uTP. Raises AsyncIoError on timeout/failure.
-  let connId: uint16 = mgr.allocConnId()
-  let sock: UtpSocket = newUtpSocket(connId)
+proc abandonDial(stream: UtpStream, key: string) =
+  # A simultaneous-open winner or a later dial can own the endpoint
+  # by now. Only this precise stream belongs to the failed operation.
+  if stream.manager.connections.getOrDefault(key) == stream:
+    stream.connectWaiter = nil
+    stream.abort()
+
+proc sendOpeningSyn(stream, incoming: UtpStream, remainingMs: int) =
+  # A shared listener cannot route an accepted stream to a torrent until
+  # its handshake arrives. Give that exact endpoint a brief head start.
+  # The matching client's handoff cancels this dial. A close, a reply on
+  # another torrent, or a partial header releases the wait promptly.
+  if stream.connectWaiter == nil or stream.connectWaiter.finished or stream.manager.closed: return
+  if remainingMs >= RouteCheckMs and incoming != nil and incoming.routeUntil > epochTime():
+    let left = if incoming.sock.bytesReceived > 0: 0 else: remainingMs - RouteCheckMs
+    discard getEventLoop().registerTimer(RouteCheckMs, proc() =
+      stream.sendOpeningSyn(incoming, left))
+    return
+  # Some peers (including libtorrent) allocate a new incoming stream for
+  # every SYN. Send one and let checkTimeouts retry while STATE is missing.
+  let synPkt = stream.sock.makeSynPacket()
+  stream.sock.outBuffer.addLast(OutstandingPacket(
+    seqNr: stream.sock.seqNr - 1, data: synPkt, sentAt: epochTime()))
+  stream.manager.sendPacket(synPkt, stream.remoteIp, stream.remotePort)
+
+proc startDial(mgr: UtpManager, ip: string, port, timeoutMs: int,
+               dial: CpsFuture[UtpStream], preferIncoming: bool) =
+  # Register and remove dials on the same reactor as SYN/STATE handling.
+  # Retiring a peer may have cancelled its dial before this callback ran.
+  if dial.finished: return
+  if mgr.closed:
+    dial.fail(newException(AsyncIoError, "uTP manager closed"))
+    return
+  var connId = mgr.allocConnId()
+  let first = connId
+  while mgr.connections.contains(utpConnKey(connId, ip, port)) or
+      (mgr.closing.len != 0 and utpConnKey(connId, ip, port) in mgr.closing):
+    connId = mgr.allocConnId()
+    if connId == first:
+      dial.fail(newException(AsyncIoError, "uTP connection IDs exhausted"))
+      return
+  let sock: UtpSocket = newUtpSocket(connId, mgr.receiveLimit)
   let stream: UtpStream = newUtpStream(mgr, sock, ip, port)
   let cKey: string = utpConnKey(connId, ip, port)
-  mgr.connections[cKey] = stream
-
-  # Send SYN (also add to outBuffer for automatic retransmission via checkTimeouts)
-  let synPkt: string = sock.makeSynPacket()
-  mgr.sendPacket(synPkt, ip, port)
-  # BEP 55 holepunch: send a burst of SYN packets to widen the NAT timing
-  # window.  Back-to-back sends maximise the chance that one SYN is in
-  # transit when the remote's NAT mapping (created by their outgoing SYN)
-  # opens.  The checkTimeouts retransmit loop (500ms) covers the rest of
-  # the timeout window.
+  # Publish a fully initialized dial before sending. A simultaneous remote
+  # SYN or immediate STATE can arrive on the reactor before send returns.
   if timeoutMs >= 5000:
-    mgr.sendPacket(synPkt, ip, port)
-    mgr.sendPacket(synPkt, ip, port)
-    sock.rto = 500  # Faster retransmit for holepunch (500ms vs default 1000ms)
-    sock.maxRetransmit = 14  # 500ms * 14 = 7s of retransmits, fills the 8s window
-  sock.outBuffer.addLast(OutstandingPacket(
-    seqNr: sock.seqNr - 1,
-    data: synPkt,
-    sentAt: epochTime()
-  ))
+    sock.rto = 500
+  stream.connectWaiter = dial
+  mgr.connections[cKey] = stream
+  let timer = getEventLoop().registerTimer(timeoutMs, proc() =
+    if not dial.finished:
+      stream.abandonDial(cKey)
+      dial.fail(newException(AsyncIoError, "uTP connect timed out to " & ip & ":" & $port))
+  )
+  dial.addCallback(proc() =
+    timer.cancel()
+    if dial.isCancelled:
+      mgr.ensureOnReactor(proc() = stream.abandonDial(cKey))
+  )
+  let incoming = if preferIncoming: mgr.routing.getOrDefault((ip, port)) else: nil
+  stream.sendOpeningSyn(incoming, min(RouteGraceMs, timeoutMs div 4))
 
-  # Wait for STATE response
-  let connectFut: CpsVoidFuture = newCpsVoidFuture()
-  connectFut.pinFutureRuntime()
-  stream.connectWaiter = connectFut
-
-  try:
-    await withTimeout(connectFut, timeoutMs)
-  except TimeoutError:
-    stream.connectWaiter = nil
-    removeConnection(mgr, connId, ip, port)
-    raise newException(AsyncIoError, "uTP connect timed out to " & ip & ":" & $port)
-  except CatchableError as e:
-    stream.connectWaiter = nil
-    removeConnection(mgr, connId, ip, port)
-    raise e
-
-  if sock.state != usConnected:
-    removeConnection(mgr, connId, ip, port)
-    raise newException(AsyncIoError, "uTP connect failed: " & $sock.state)
-
-  return stream
+proc utpConnect*(mgr: UtpManager, ip: string, port: int,
+                 timeoutMs: int = UtpConnectTimeoutMs, preferIncoming = false): CpsFuture[UtpStream] =
+  ## Connect to a remote peer via uTP. Cancelling this future stops just
+  ## this dial, including its SYN retries, on the shared manager.
+  let dial = newCpsFuture[UtpStream]()
+  dial.pinFutureRuntime()
+  dial.ensureShared()
+  # Match the numeric address returned by the socket. Registering an
+  # expanded literal verbatim loses the returning STATE and crossed SYN.
+  # Normalize once per dial, leaving scoped addresses to the socket layer.
+  var host = ip
+  if ':' in ip and '%' notin ip:
+    try:
+      host = unmapIpv4(canonicalizeIpv6(ip))
+    except ValueError:
+      dial.fail(newException(AsyncIoError, "Invalid IPv6 uTP address"))
+      return dial
+  mgr.ensureOnReactor(proc() = mgr.startDial(host, port, timeoutMs, dial, preferIncoming))
+  dial
 
 proc utpAccept*(mgr: UtpManager): CpsFuture[UtpStream] {.cps.} =
   ## Wait for an incoming uTP connection.
@@ -554,6 +816,7 @@ proc utpStreamRead(s: AsyncStream, size: int): CpsFuture[string] =
   let stream = UtpStream(s)
   let fut = newCpsFuture[string]()
   fut.pinFutureRuntime()
+  fut.ensureShared()
 
   if size <= 0:
     fut.complete("")
@@ -562,8 +825,14 @@ proc utpStreamRead(s: AsyncStream, size: int): CpsFuture[string] =
   # All receiveBuffer / readWaiter access must happen on the reactor thread
   # to avoid data races with dispatchPacket (UDP read handler).
   ensureOnReactor(stream.manager, proc() =
-    if stream.sock.receiveBuffer.len > 0:
-      fut.complete(stream.drainReceiveBuffer(size))
+    if fut.finished: return
+    if stream.readWaiter != nil and stream.readWaiter.finished:
+      stream.readWaiter = nil
+      stream.readWaiterSize = 0
+    if stream.readWaiter != nil:
+      fut.fail(newException(AsyncIoError, "uTP concurrent read not supported"))
+    elif stream.sock.readableBytes > 0:
+      stream.deliverRead(fut, size, deferWake = false)
     elif stream.closed or stream.sock.state in {usDestroyed, usReset}:
       fut.complete("")  # EOF
     else:
@@ -584,8 +853,9 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
 
   # All socket state / writeWaiter access must happen on the reactor thread
   # to avoid data races with dispatchPacket → resumePendingWrite.
-  let dataCopy = data
+  var dataCopy = data
   ensureOnReactor(stream.manager, proc() =
+    stream.finishRouting()
     if stream.closed or stream.sock.state != usConnected:
       utpLog("WRITE FAIL: not connected state=" & $stream.sock.state &
         " to " & stream.remoteIp & ":" & $stream.remotePort)
@@ -602,41 +872,52 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
       " curWnd=" & $stream.sock.curWindow & " maxWnd=" & $stream.sock.maxWindow &
       " peerWnd=" & $stream.sock.wndSize)
 
-    # Send data in MTU-sized chunks, respecting congestion window
-    var offset = 0
-    while offset < dataCopy.len:
-      let avail = stream.sock.sendWindowAvailable()
-      if avail <= 0:
-        break  # Window full — wait for ACKs to free space
-      let chunkLen = min(min(UtpMaxPayload, avail), dataCopy.len - offset)
-      let chunk = dataCopy[offset ..< offset + chunkLen]
-      let pkt = stream.sock.makeDataPacket(chunk)
-      stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
-      offset += chunkLen
+    let offset = stream.sendBurst(dataCopy, 0)
 
     if offset >= dataCopy.len:
       # All data sent
       utpLog("WRITE complete " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort)
       fut.complete()
     else:
-      # Window full — buffer remaining data and wait for ACKs
+      # Continue after this burst, or wait for ACKs if the window filled.
       utpLog("WRITE partial " & $offset & "/" & $dataCopy.len & "B, buffering rest to " &
         stream.remoteIp & ":" & $stream.remotePort)
       stream.writeWaiter = fut
-      stream.writePending = dataCopy
+      stream.writePending = move(dataCopy)
       stream.writeOffset = offset
+      stream.schedulePendingWrite()
   )
 
   return fut
 
-proc utpStreamClose(s: AsyncStream) =
-  let stream = UtpStream(s)
+proc finishClose(stream: UtpStream, abortive: bool) =
   # Close logic mutates socket state and mgr.connections — must run on reactor.
   ensureOnReactor(stream.manager, proc() =
-    if stream.sock.state == usConnected:
-      let fin = stream.sock.makeFinPacket()
-      stream.manager.sendPacket(fin, stream.remoteIp, stream.remotePort)
+    let mgr = stream.manager
+    let sock = stream.sock
+    if mgr != nil and not mgr.closed:
+      let key = utpConnKey(sock.connectionId, stream.remoteIp, stream.remotePort)
+      # Remote close or a crossed SYN may already have retired this route.
+      if mgr.connections.getOrDefault(key) == stream:
+        mgr.connections.del(key)
+        if sock.state == usConnected:
+          let draining = not abortive and stream.writeWaiter == nil and
+            mgr.retainClosing(key, stream)
+          # Never promise a clean EOF if we must discard outstanding DATA.
+          let last = if not draining and (sock.outBuffer.len > 0 or stream.writeWaiter != nil):
+                       sock.makeResetPacket()
+                     else: sock.makeFinPacket(releaseInput = draining)
+          mgr.sendPacket(last, stream.remoteIp, stream.remotePort)
     stream.teardownStream("uTP stream closed")
-    if stream.manager != nil and not stream.manager.closed:
-      removeConnection(stream.manager, stream.sock.connectionId, stream.remoteIp, stream.remotePort)
   )
+
+proc utpStreamClose(s: AsyncStream) =
+  UtpStream(s).finishClose(false)
+
+proc abort*(stream: UtpStream) =
+  ## Release immediately without retaining DATA or scheduling FIN retries.
+  ## Normal AsyncStream.close can repair completed writes for up to 10 seconds
+  ## within a shared budget of 64 closing routes and 4 MiB of queued DATA.
+  if stream == nil or stream.closed: return
+  stream.closed = true
+  stream.finishClose(true)

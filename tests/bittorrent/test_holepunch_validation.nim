@@ -61,4 +61,36 @@ block test_encode_invalid_addr_type:
   assert caught, "encode should reject addr_type=3"
   echo "PASS: encode rejects invalid addr_type"
 
+block test_wire_addresses:
+  let v6 = encodeHolepunchMsg(connectMsg("::ffff:192.0.2.1", 6881))
+  assert v6.len == 24
+  assert v6 == encodeHolepunchMsg(connectMsg("::ffff:c000:201", 6881))
+  assert encodeHolepunchMsg(decodeHolepunchMsg(v6)) == v6
+  for ip in ["4.3.2.256", "4..2.1", "2001::0::1", "2001:10000::", "2001:db8:1"]:
+    var rejected = false
+    try:
+      discard encodeHolepunchMsg(connectMsg(ip, 6881))
+    except ValueError:
+      rejected = true
+    doAssert rejected, ip
+  echo "PASS: embedded IPv4 round-trip and invalid endpoint handling"
+
+block test_compact_messages:
+  # libtorrent omits the zero error code on success. A partial code is
+  # invalid and ERROR must still carry all four bytes.
+  doAssert decodeHolepunchMsg("\x01\x00\xc0\x00\x02\x01\x1a\xe1") ==
+    connectMsg("192.0.2.1", 6881)
+  for ip in ["192.0.2.1", "2001:db8::1"]:
+    for msg in [connectMsg(ip, 6881), rendezvousMsg(ip, 6881)]:
+      let payload = encodeHolepunchMsg(msg)
+      doAssert decodeHolepunchMsg(payload[0 .. ^5]) == decodeHolepunchMsg(payload)
+    let full = encodeHolepunchMsg(errorMsg(ip, 6881, HpErrNotConnected))
+    for invalid in [full[0 .. ^5], full[0 .. ^2], full & "\0",
+                    "\x03" & full[1 .. ^1], "\x00" & full[1 .. ^1]]:
+      var rejected = false
+      try: discard decodeHolepunchMsg(invalid)
+      except ValueError: rejected = true
+      doAssert rejected
+  echo "PASS: compact and full IPv4 and IPv6 rendezvous messages"
+
 echo "ALL HOLEPUNCH VALIDATION TESTS PASSED"
