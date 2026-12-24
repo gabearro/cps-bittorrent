@@ -8,11 +8,18 @@ proc interrupt(route: TrackerRoute) =
   if not route.interrupted.finished: route.interrupted.complete()
   route.wakeRoute()
 
-proc wakeAnnouncements(group: TrackerGroup, force: bool) =
+proc wakeAnnouncements(group: TrackerGroup, force: bool,
+                       suggestions: seq[string] = @[]): bool {.discardable.} =
   for swarm in SwarmRoute:
     for route in group.routes[swarm].values:
-      if route.closing != nil or route.delay == nil: continue
-      if force and (route.forced or (not route.exchanged and route.url notin group.urls)): continue
+      if route.closing != nil or route.interrupted.finished or
+          route.announce == nil or route.announce.finished: continue
+      if force and (if route.exchanged: route.url notin suggestions else: route.url notin group.urls):
+        continue
+      # Coalesce clicks during a request or its forced minimum interval,
+      # but never report a wakeup for an expired or withdrawn route.
+      result = true
+      if route.delay == nil or (force and route.forced): continue
       if force: route.forced = true
       route.wakeRoute()
 
@@ -24,8 +31,7 @@ proc forceReannounce*(client: TorrentClient): bool =
   let group = client.trackers
   if group == nil or not group.announcing or
       (group.urls.len == 0 and client.texCandidates.len == 0): return false
-  group.wakeAnnouncements(force = true)
-  true
+  group.wakeAnnouncements(force = true, suggestions = client.texCandidates)
 
 proc stopParams(client: TorrentClient): AnnounceParams =
   result = client.trackerParams()
@@ -62,7 +68,8 @@ proc removeTrackerRoute(client: TorrentClient, route: TrackerRoute): CpsVoidFutu
     finalParams.trackerId = old.trackerId
     finalParams.publicEndpointsOnly = old.exchanged
     let completed = client.trackerCompleted != nil and client.trackerCompleted.finished
-    await closeTracker(url, finalParams, completed and not old.completionSent)
+    await closeTracker(url, finalParams, completed and not old.completionSent,
+      client.shutdownSignal)
 
 proc retireTrackers(client: TorrentClient, group: TrackerGroup,
                     wanted: HashSet[string]): bool =

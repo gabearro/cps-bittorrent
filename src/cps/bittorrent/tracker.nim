@@ -2,7 +2,7 @@
 ##
 ## Announces to trackers and returns peer lists.
 
-import std/[strutils, sets, uri, net, nativesockets]
+import std/[strutils, sets, uri, net, nativesockets, monotimes, times]
 import cps/runtime
 import cps/transform
 import cps/eventloop
@@ -75,6 +75,7 @@ type
     downloaded*: int     ## Completed downloads, -1 if omitted
 
   TrackerError* = object of CatchableError
+  UdpTrackerRejection = object of TrackerError
   TrackerRedirect* = object of CatchableError  ## HTTP→HTTPS redirect; msg = new URL
 
   HttpGetResult = object
@@ -408,17 +409,14 @@ proc checkRequest(cancelled: CpsVoidFuture) =
     raise newException(TrackerError, "tracker request cancelled")
 
 proc waitForReply[T](read: CpsFuture[T], timeoutMs: int,
-                     cancelled: CpsVoidFuture, stream: AsyncStream = nil,
-                     sock: UdpSocket = nil): CpsFuture[T] {.cps.} =
+                     cancelled: CpsVoidFuture, stream: AsyncStream): CpsFuture[T] {.cps.} =
   ## Cancelling the dispatch future alone does not interrupt an inner socket
   ## read. Wake it explicitly so the transport can release its socket.
   await waitAllOrSignal([read], timeoutMs, cancelled)
   if not read.finished:
     read.cancel()
-    if stream != nil: stream.close()
-    if cancelled != nil and cancelled.finished:
-      if sock != nil: sock.close()
-      raise newException(TrackerError, "tracker request cancelled")
+    stream.close()
+    checkRequest(cancelled)
     raise newException(TrackerError, "tracker response timed out")
   if read.hasError: raise newException(TrackerError, read.getError().msg)
   return read.read()
@@ -457,10 +455,67 @@ proc sendTrackerPacket(sock: UdpSocket, data, ip: string, port: int,
     delay *= 2
   raise newException(TrackerError, "tracker UDP send timed out")
 
-proc connectUdpAddress(ip: string, port, timeoutMs: int,
+proc sameTrackerIp(expected, received: string): bool =
+  # Compare against the selected numeric address, never the tracker hostname.
+  # An IPv6 literal may have different spelling from the socket's inet_ntop.
+  if expected == received: return true
+  if ':' notin expected and ':' notin received: return false
+  try:
+    result = parseIpAddress(unmapIpv4(expected)) == parseIpAddress(unmapIpv4(received))
+  except ValueError:
+    discard
+
+proc requestTrackerPacket(sock: UdpSocket, request, ip: string, port: int,
+                          cancelled: CpsVoidFuture, timeoutMs = 5000): CpsFuture[string] {.cps, nosinks.} =
+  # All BEP 15 request headers contain the action and transaction at 8 and
+  # 12. Connect retries run in connectFamily to give other addresses a turn.
+  let action = readUint32BE(request, 8)
+  let transaction = readUint32BE(request, 12)
+  let minimum = if action == UdpConnectAction: 16 else: 20
+  let attempts = if action == UdpConnectAction: 1 else: 3
+  var attempt = 0
+  while attempt < attempts:
+    checkRequest(cancelled)
+    await sock.sendTrackerPacket(request, ip, port, cancelled)
+    let started = getMonoTime()
+    let budget = timeoutMs shl attempt
+    var skipped = 0
+    while true:
+      # Late packets from the connect phase and unrelated traffic must
+      # neither consume a retry nor extend this attempt's deadline.
+      checkRequest(cancelled)
+      let left = budget - (getMonoTime() - started).inMilliseconds.int
+      if left <= 0: break
+      let reading = sock.recvFrom(65535)
+      await waitAllOrSignal([reading], left, cancelled)
+      if not reading.finished:
+        reading.cancel()
+        checkRequest(cancelled)
+        break
+      checkRequest(cancelled)
+      let packet = reading.read()
+      if packet.port == port and packet.data.len >= 8 and
+          readUint32BE(packet.data, 4) == transaction and sameTrackerIp(ip, packet.address):
+        let received = readUint32BE(packet.data, 0)
+        if received == UdpErrorAction:
+          # Errors have only the eight-byte header and an optional message.
+          let reason = if packet.data.len > 8: packet.data[8..^1] else: "unknown error"
+          raise newException(UdpTrackerRejection, "UDP tracker error: " & reason)
+        if received == action and packet.data.len >= minimum:
+          return packet.data
+      inc skipped
+      if skipped mod 32 == 0: await cpsSleep(1)
+    inc attempt
+  let label = if action == UdpConnectAction: "connect"
+              elif action == UdpAnnounceAction: "announce" else: "scrape"
+  raise newException(TrackerError, "UDP " & label & " timed out" &
+    (if attempts > 1: " after retries" else: ""))
+
+proc connectUdpAddress(address: string, port, timeoutMs: int,
                        stop: CpsVoidFuture, route: NetworkRoute = NetworkRoute()): CpsFuture[TrackerEndpoint] {.cps, nosinks.} =
   # Race only the BEP 15 connect handshake. The winning address and its
   # socket must be reused for the actual announce or scrape.
+  let ip = unmapIpv4(address)
   let ipv6 = ':' in ip
   var sock: UdpSocket = nil
   let transaction = btRandU32()
@@ -473,13 +528,11 @@ proc connectUdpAddress(ip: string, port, timeoutMs: int,
   try:
     sock = newUdpSocket(if ipv6: AF_INET6 else: AF_INET)
     route.bindDatagram(sock, if ipv6: AF_INET6 else: AF_INET)
-    await sock.sendTrackerPacket(request, ip, port, stop)
-    let reply = await waitForReply(sock.recvFrom(65535), timeoutMs, stop, nil, sock)
-    if reply.data.len < 16 or readUint32BE(reply.data, 0) != UdpConnectAction or
-       readUint32BE(reply.data, 4) != transaction or reply.port != port:
-      raise newException(TrackerError, "UDP connect response mismatch")
-    id = readUint64BE(reply.data, 8)
+    let reply = await sock.requestTrackerPacket(request, ip, port, stop, timeoutMs)
+    id = readUint64BE(reply, 8)
     connected = true
+  except UdpTrackerRejection as e:
+    raise e
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
@@ -505,10 +558,12 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
   if addresses.len == 0:
     raise newException(TrackerError, "no addresses for tracker")
   var lastError = "tracker connection failed"
+  var rejected: HashSet[string]
   var round = 0
   while round < (if udp: 3 else: 1):
     for ip in addresses:
       if stop.finished: raise newException(TrackerError, "tracker request cancelled")
+      if ip in rejected: continue
       if publicEndpointsOnly and not publicTrackerAddress(ip):
         lastError = "tracker exchange requires a public address"
         continue
@@ -518,6 +573,10 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
         try:
           let endpoint = await connectUdpAddress(ip, port, timeoutMs, stop, route)
           return endpoint
+        except UdpTrackerRejection as e:
+          # Give alternative addresses a chance without retrying a refusal.
+          rejected.incl(ip)
+          lastError = e.msg
         except CatchableError as e:
           lastError = e.msg
       else:
@@ -770,18 +829,15 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
   let sock: UdpSocket = resolved.sock
   let ip: string = resolved.ip
 
-  var udpError: string = ""
   var annRespData: string = ""
-  var transId = resolved.transaction
   try:
     let connectionId = resolved.connectionId
 
     # Announce request
-    transId = transId + 1
     var announceReq = newStringOfCap(98 + options.len)
     announceReq.writeUint64BE(connectionId)
     announceReq.writeUint32BE(UdpAnnounceAction)
-    announceReq.writeUint32BE(transId)
+    announceReq.writeUint32BE(resolved.transaction + 1)
     # info_hash (20 bytes)
     for b in params.infoHash:
       announceReq.add(char(b))
@@ -813,42 +869,11 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
     announceReq.add(char((advertised and 0xFF).byte))
     announceReq.add(options)
 
-    # BEP 15: retransmit announce with exponential backoff (5s, 10s, 20s)
-    var annAttempt: int = 0
-    while annAttempt < 3:
-      checkRequest(cancelled)
-      await sock.sendTrackerPacket(announceReq, ip, port, cancelled)
-      let annTimeoutMs: int = 5000 * (1 shl annAttempt)
-      var annRecvError: string = ""
-      try:
-        let annResp: Datagram = await waitForReply(sock.recvFrom(65535), annTimeoutMs, cancelled, nil, sock)
-        annRespData = annResp.data
-      except CatchableError as e:
-        annRecvError = e.msg
-      if annRecvError.len > 0:
-        annAttempt += 1
-        continue
-      break
-    if annRespData.len == 0:
-      raise newException(TrackerError, "UDP announce timed out after retries")
+    annRespData = await sock.requestTrackerPacket(announceReq, ip, port, cancelled)
   except CatchableError as e:
-    udpError = e.msg
-  sock.close()
-  if udpError.len > 0:
-    raise newException(TrackerError, udpError)
-
-  if annRespData.len < 20:
-    raise newException(TrackerError, "UDP announce response too short")
-
-  let annAction = readUint32BE(annRespData, 0)
-  let annTransId = readUint32BE(annRespData, 4)
-
-  if annAction == UdpErrorAction:
-    let errMsg: string = if annRespData.len > 8: annRespData[8..^1] else: "unknown error"
-    raise newException(TrackerError, "UDP tracker error: " & errMsg)
-
-  if annAction != UdpAnnounceAction or annTransId != transId:
-    raise newException(TrackerError, "UDP announce response mismatch")
+    raise newException(TrackerError, e.msg)
+  finally:
+    sock.close()
 
   var resp: TrackerResponse
   resp.interval = readInt32BE(annRespData, 8).int
@@ -897,55 +922,25 @@ proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
   let sock: UdpSocket = resolved.sock
   let ip: string = resolved.ip
 
-  var transId = resolved.transaction
-  var udpError: string = ""
   var scrapeRespData: string = ""
 
   try:
     let connectionId = resolved.connectionId
 
     # Scrape request: connection_id(8) + action(4) + transaction_id(4) + info_hash(20)
-    transId = transId + 1
     var scrapeReq = newStringOfCap(36)
     scrapeReq.writeUint64BE(connectionId)
     scrapeReq.writeUint32BE(UdpScrapeAction)
-    scrapeReq.writeUint32BE(transId)
+    scrapeReq.writeUint32BE(resolved.transaction + 1)
     var ihStr = newString(20)
     copyMem(addr ihStr[0], unsafeAddr infoHash[0], 20)
     scrapeReq.add(ihStr)
-    # BEP 15: retransmit scrape with exponential backoff (5s, 10s, 20s)
-    var scrapeAttempt: int = 0
-    while scrapeAttempt < 3:
-      checkRequest(cancelled)
-      await sock.sendTrackerPacket(scrapeReq, ip, port, cancelled)
-      let scrapeTimeoutMs: int = 5000 * (1 shl scrapeAttempt)
-      var scrapeRecvError: string = ""
-      try:
-        let scrapeResp: Datagram = await waitForReply(sock.recvFrom(65535), scrapeTimeoutMs, cancelled, nil, sock)
-        scrapeRespData = scrapeResp.data
-      except CatchableError as e:
-        scrapeRecvError = e.msg
-      if scrapeRecvError.len > 0:
-        scrapeAttempt += 1
-        continue
-      break
-    if scrapeRespData.len == 0:
-      raise newException(TrackerError, "UDP scrape timed out after retries")
+    scrapeRespData = await sock.requestTrackerPacket(scrapeReq, ip, port, cancelled)
   except CatchableError as e:
-    udpError = e.msg
-  sock.close()
-  if udpError.len > 0:
-    raise newException(TrackerError, udpError)
+    raise newException(TrackerError, e.msg)
+  finally:
+    sock.close()
 
-  if scrapeRespData.len < 20:
-    raise newException(TrackerError, "UDP scrape response too short")
-  let sAction: uint32 = readUint32BE(scrapeRespData, 0)
-  let sTrans: uint32 = readUint32BE(scrapeRespData, 4)
-  if sAction == UdpErrorAction:
-    let errMsg: string = if scrapeRespData.len > 8: scrapeRespData[8..^1] else: "unknown"
-    raise newException(TrackerError, "UDP scrape error: " & errMsg)
-  if sAction != UdpScrapeAction or sTrans != transId:
-    raise newException(TrackerError, "UDP scrape response mismatch")
   # Response: action(4) + transaction_id(4) + seeders(4) + completed(4) + leechers(4)
   return ScrapeInfo(
     complete: readUint32BE(scrapeRespData, 8).int,

@@ -1,5 +1,11 @@
 import std/os
 
+# begin Nimble config (version 2)
+--noNimblePath
+when withDir(thisDir(), system.fileExists("nimble.paths")):
+  include "nimble.paths"
+# end Nimble config
+
 # Prefer matching source checkouts when working on these packages together.
 for (project, module) in [("cps-runtime", "mt/mtruntime.nim"),
                           ("cps-tls", "tls/client.nim")]:

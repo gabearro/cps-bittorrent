@@ -35,6 +35,7 @@ proc messages(peer: PeerConn): seq[MessageId] =
 
 proc intervalRates() =
   let (tc, peers) = fixture(7)
+  tc.config.uploadSlots = MaxUnchokedPeers  # Classic raw interval ranking.
   peers[6].peerInterested = false
   for turn in 0 ..< 40:
     var before: array[7, bool]
@@ -64,6 +65,7 @@ proc intervalRates() =
 proc rotation(): CpsVoidFuture {.cps.} =
   let group = fixture(5)
   let tc = group.tc
+  tc.config.uploadSlots = MaxUnchokedPeers
   let peers = group.peers
   tc.refreshUnchokes(100)
   let first = tc.optimisticPeerKey
@@ -159,6 +161,104 @@ proc unavailableWriters() =
   doAssert tc.unchokedPeerCount == MaxUnchokedPeers
   echo "PASS: closed and temporarily full command queues keep advertised slot state consistent"
 
+proc automaticGrants() =
+  let (tc, peers) = fixture(80, csSeeding)
+  doAssert tc.config.uploadSlots == 0 and tc.uploadSlotLimit == 4
+  tc.refillUploads()
+  var now = 100.0
+  proc step(link: int) =
+    let active = tc.unchokedPeerCount
+    doAssert active > 0
+    for p in peers:
+      if not p.amChoking:
+        p.bytesUploaded += min(link div active, 96 * 1024) * 10
+      discard p.messages()
+    tc.refreshUnchokes(now)
+    now += 10
+    doAssert 1 <= tc.uploadSlotLimit and tc.uploadSlotLimit <= MaxUploadSlots
+    doAssert tc.unchokedPeerCount == tc.uploadSlotLimit
+  for i in 0 .. 13: step(16 * 1024 * 1024)
+  doAssert tc.uploadSlotLimit == MaxUploadSlots
+  # A single physical bandwidth drop, with no change to the limiter.
+  for i in 0 .. 25: step(96 * 1024)
+  doAssert tc.uploadSlotLimit <= 6
+  for i in 0 .. 14: step(16 * 1024 * 1024)
+  doAssert tc.uploadSlotLimit == MaxUploadSlots
+  let shared = newBandwidthLimiter(uploadBps = 3 * BlockSize, percent = 100)
+  tc.bandwidthLimiter = newTransferLimiter(shared)
+  step(3 * BlockSize)
+  doAssert tc.uploadSlotLimit == 3
+  tc.bandwidthLimiter.updateLimits(uploadBps = BlockSize, percent = 100)
+  step(BlockSize)
+  doAssert tc.uploadSlotLimit == 2
+  tc.config.uploadSlots = 7
+  step(BlockSize)
+  doAssert tc.uploadSlotLimit == 7
+  tc.config.uploadSlots = 1
+  for i in 0 .. 9: step(BlockSize)
+  doAssert tc.unchokedPeerCount == 1
+  echo "PASS: automatic slots follow receiver demand, hidden contention, recovery and shared limits"
+
+proc automaticRanking() =
+  let (tc, peers) = fixture(15)
+  # Wire totals include responses discarded as replays or unsolicited.
+  for i, p in peers:
+    p.bytesDownloaded = (100 - i) * 1000000
+    if i >= 12: p.recordDelivery(10, i * BlockSize)
+  tc.refreshUnchokes(10)
+  for i, p in peers:
+    doAssert (p.lastUploadGrant == tc.uploadRound) == (i >= 12)
+  # With capacity exhausted, every interested waiter still gets an offer
+  # and a new connection cannot continually skip to the front of the line.
+  tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 4 * BlockSize, percent = 100)
+  var seen: array[15, bool]
+  for turn in 1 .. 45:
+    let now = 10.0 + 10 * turn.float
+    for i, p in peers:
+      if i >= 12: p.recordDelivery(now, i * BlockSize)
+      if not p.amChoking:
+        seen[i] = true
+        p.bytesUploaded += BlockSize * 10
+      discard p.messages()
+    tc.refreshUnchokes(now)
+    doAssert tc.unchokedPeerCount == 4
+    for i in 12 .. 14: doAssert not peers[i].amChoking
+  for offered in seen: doAssert offered
+  echo "PASS: regular grants reward matched blocks, optimistic turns reach every waiting peer"
+
+proc automaticRecovery() =
+  let (tc, peers) = fixture(8, csSeeding)
+  tc.refillUploads()
+  for turn in 1 .. 5:
+    for i, p in peers:
+      if not p.amChoking and i >= 4: p.bytesUploaded += 10 * BlockSize
+    tc.refreshUnchokes(10 * turn.float)
+  for i in 4 .. 7: doAssert peers[i].bytesUploaded > 0
+  let before = tc.uploadSlotLimit
+  tc.refreshUnchokes(1) # Clock went backwards.
+  doAssert tc.uploadSlotLimit == before
+  tc.refreshUnchokes(1000) # The process was suspended.
+  doAssert tc.uploadSlotLimit == before
+  # More open writers than the lowered target. The queued writer can't
+  # accept CHOKE. Do not assign a replacement until it accepts the change.
+  tc.config.uploadSlots = 2
+  var blocked: PeerConn
+  for p in peers:
+    if not p.amChoking:
+      blocked = p
+      break
+  blocked.commands = newAsyncChannel[PeerMessage](1)
+  doAssert blocked.commands.trySend(haveMsg(1))
+  blocked.peerInterested = false
+  tc.refreshUnchokes(1010)
+  doAssert not blocked.amChoking
+  # At most the two selected grants plus this unavoidable blocked writer.
+  doAssert tc.unchokedPeerCount in 2 .. 3
+  discard blocked.messages()
+  tc.refreshUnchokes(1020)
+  doAssert blocked.amChoking and tc.unchokedPeerCount == 2
+  echo "PASS: idle grants yield, clock jumps skip measurement and queued chokes retain ownership"
+
 proc actualLoop(): CpsVoidFuture {.cps.} =
   let group = fixture(6, csSeeding)
   let tc = group.tc
@@ -186,6 +286,9 @@ proc exercise(): CpsVoidFuture {.cps.} =
   await eagerSlots()
   await transition()
   unavailableWriters()
+  automaticGrants()
+  automaticRanking()
+  automaticRecovery()
   await actualLoop()
 
 when defined(testUnchokeMt):

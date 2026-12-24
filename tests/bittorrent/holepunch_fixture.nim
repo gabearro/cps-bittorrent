@@ -1,5 +1,7 @@
 ## Shared loopback peers for the BEP 55 tests. Include after the client module.
 from cps/bittorrent/utp import DefaultWindowSize
+from std/importutils import privateAccess
+from std/atomics import store, moRelaxed
 
 proc nextPexRound(tc: TorrentClient) =
   # Synchronous tests drive one logical minute at a time without sleeps.
@@ -25,7 +27,10 @@ proc loopbackSocket(): UdpSocket =
   result.bindAddr("127.0.0.1", 0)
 
 proc loopbackManager(receiveLimit = DefaultWindowSize): UtpManager =
+  privateAccess(UtpManager)
   result = newUtpManager(0, receiveLimit = receiveLimit)
+  # These fixtures explicitly elect either side of a crossed SYN.
+  result.nextConnId.store(1000, moRelaxed)
   # Limit even the private side of the fixture to the loopback interface.
   result.udpSock.close()
   result.udpSock = loopbackSocket()

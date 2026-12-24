@@ -10,6 +10,7 @@ const
   MaxDiskReads = 128
   MaxPlaybackReads = 32
   ReadAheadBytes = 128 * 1024
+  SharedWindowBytes = 2 * ReadAheadBytes
   MaxRecentPieces = 128
 
 include "./disk_resources.nim.inc"
@@ -83,7 +84,8 @@ type
     cache: array[8, ReadWindow]
     resources: DiskResources
     owner: WindowOwner
-    readAhead, lastIndex, lastEnd, coldReads: int
+    readAhead, coldReads: int
+    lastRead: array[16, tuple[index, past: int]]
     hashGrant, writeGrant: CpsVoidFuture
     # One peer inbox and one web worker can finish pieces concurrently.
     # Tickets never retain the payload or client. Only the locked producer
@@ -101,7 +103,7 @@ type
 proc newDiskQueue(limit, hashes: int, resources: DiskResources = nil): DiskQueue =
   result = DiskQueue(maxHashes: (if hashes > 0: min(hashes, 8) else: 2),
     wake: newAsyncEvent(), space: newAsyncEvent(), started: getMonoTime(),
-    resources: resources, readAhead: ReadAheadBytes, lastIndex: -1)
+    resources: resources, readAhead: ReadAheadBytes)
   if resources != nil: result.owner = resources.newWindowOwner()
   result.stats.queueLimit = if limit > 0: limit else: DefaultDiskQueueBytes
   result.space.set()
@@ -258,14 +260,17 @@ proc submitRead(storage: StorageManager, index, offset, length, span: int,
 
 proc cached(q: DiskQueue, request: DiskUpload): string =
   if q.resources == nil:
-    return q.cache[request.index mod q.cache.len].windowBytes(request.index,
+    result = q.cache[request.index mod q.cache.len].windowBytes(request.index,
       request.offset, request.length)
-  result = q.resources.cachedBytes(q.owner, request.index, request.offset, request.length)
-  # Ramp up on sequential demand. Repeated scattered misses reduce
-  # speculation until the reader demonstrates locality again.
-  if q.lastIndex == request.index and request.offset == q.lastEnd:
+  else:
+    result = q.resources.cachedBytes(q.owner, request.index, request.offset, request.length)
+  # Interleaved uploaders often walk different pieces sequentially. A
+  # collision loses a prediction only. The cache always checks exact ranges.
+  let lane = (request.index xor (request.offset div SharedWindowBytes)) mod q.lastRead.len
+  let prev = addr q.lastRead[lane]
+  if prev.past > 0 and prev.index == request.index and request.offset == prev.past:
     q.coldReads = 0
-    q.readAhead = min(2 * ReadAheadBytes, q.readAhead * 2)
+    q.readAhead = min(SharedWindowBytes, q.readAhead * 2)
   elif result.len > 0:
     q.coldReads = 0
   else:
@@ -273,38 +278,56 @@ proc cached(q: DiskQueue, request: DiskUpload): string =
     if q.coldReads >= 3:
       q.readAhead = max(BlockSize, q.readAhead div 2)
       q.coldReads = 0
-  q.lastIndex = request.index
-  q.lastEnd = request.offset + request.length
+  prev[] = (request.index, request.offset + request.length)
 
-proc speculativeBytes(q: DiskQueue): int =
-  if q.resources == nil: ReadAheadBytes
-  else: min(q.readAhead, q.resources.stats.cacheLimit)
+proc speculativeBytes(q: DiskQueue, requested = BlockSize, offset = 0): int =
+  # Do not turn a one-byte request into 256 KiB of speculative disk I/O.
+  # The private eight-slot cache retains its original 1 MiB upper bound.
+  # The speculative tail stays inside its segment. submitRead always
+  # fetches the complete requested range, even across a segment boundary.
+  let limit = if q.resources == nil: ReadAheadBytes
+              else: min(q.resources.stats.cacheLimit, SharedWindowBytes - offset mod SharedWindowBytes)
+  min(min(q.readAhead, limit), requested * 16)
 
-proc cacheWindow(q: DiskQueue, window: sink ReadWindow) =
+proc cacheWindow(q: DiskQueue, window: sink ReadWindow, served = BlockSize) =
   if q.resources == nil:
     let slot = window.index mod q.cache.len
     q.cache[slot] = move(window)
   else:
-    q.resources.storeWindow(q.owner, move(window))
+    q.resources.storeWindow(q.owner, move(window), served)
 
 proc invalidateWindow(q: DiskQueue, index: int) =
   if q.resources == nil:
     q.cache[index mod q.cache.len] = default(ReadWindow)
   else:
     withSpinLock(q.resources.lock):
-      q.resources.removeWindow((q.owner.id, index))
+      let r = q.resources
+      var first: int
+      if q.owner.heads.pop(index, first):
+        r.removeSegments(q.owner, index, first)
+        if q.owner.heads.len == 0: reset(q.owner.heads)
+      if r.revisions.len > 0:
+        inc r.revisions[r.revisionSlot(q.owner.windowKey(index, 0))]
+  for prev in q.lastRead.mitems:
+    if prev.index == index: reset(prev)
 
 proc clearReadCache(q: DiskQueue) =
   if q.resources == nil:
     q.cache = default(typeof(q.cache))
   else:
     withSpinLock(q.resources.lock):
-      for index in q.owner.indices:
-        q.resources.removeWindow((q.owner.id, index), clearing = true)
-      reset(q.owner.indices)
-    q.lastIndex = -1
-    q.coldReads = 0
-    q.readAhead = ReadAheadBytes
+      for index, first in q.owner.heads:
+        q.resources.removeSegments(q.owner, index, first)
+      reset(q.owner.heads)
+      # Evicted ranges retain integer identities only. Rotate this owner's
+      # identity so a recheck never needs to scan the entire shared history.
+      inc q.resources.nextOwner
+      q.owner.id = q.resources.nextOwner
+      q.owner.initialBytes = 0
+      if q.resources.entries.len == 0: q.resources.resetWorkingSet()
+  reset(q.lastRead)
+  q.coldReads = 0
+  q.readAhead = ReadAheadBytes
 
 proc playbackData(storage: StorageManager, start: int64, length: int): CpsFuture[string] =
   proc read(): string {.gcsafe.} =

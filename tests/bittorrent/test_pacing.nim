@@ -85,6 +85,62 @@ proc testPeer(lim: BandwidthLimiter): PeerConn =
   result.stream = newBufferStream()
   result.reader = newBufferedReader(result.stream, ReadQuantum)
 
+proc testStoppedHandshake(incoming: bool): CpsVoidFuture {.cps.} =
+  let root = newBandwidthLimiter(uploadBps = 1, downloadBps = 1, percent = 100)
+  let lane = newTransferLimiter(root, uploadBps = 1)
+  await root.consume(MinBurstBytes - 32, Upload)
+  let p = testPeer(lane)
+  p.state = psHandshaking
+  var dial: CpsFuture[string]
+  var reply: CpsVoidFuture
+  if incoming:
+    var remote: array[20, byte]
+    remote[0] = 1
+    await p.stream.write(encodeHandshake(p.infoHash, remote))
+    reply = p.runIncoming(p.stream, MseCryptoPlaintext)
+  else:
+    dial = p.performHandshake()
+  while root.tokens(Upload) > -30: await cpsYield()
+  let other = root.consume(16, Upload)
+  doAssert not other.finished
+  p.commands.close()
+  p.closeStream()
+  p.closeStream()
+  await withTimeout(other, 500)
+  if incoming:
+    await reply
+    # The remote greeting already arrived. Only the reply was unsent.
+    doAssert root.tokens(Download) == (MinBurstBytes - HandshakeLength).float
+  else:
+    let failure = await dial
+    doAssert failure.len > 0 and root.tokens(Download) == MinBurstBytes.float
+  doAssert root.tokens(Upload) >= 16 and root.tokens(Upload) < 20
+  doAssert lane.tokens(Upload) == MinBurstBytes.float and not p.hasPendingUpload
+  echo "PASS: stopping a blocked handshake refunds the unsent greeting exactly once, incoming=", incoming
+
+proc testSentHandshake(): CpsVoidFuture {.cps.} =
+  let lim = newBandwidthLimiter(uploadBps = 1, downloadBps = 1, percent = 100)
+  # An immediate grant can still meet an already closed carrier. No
+  # closeStream callback has withdrawn this reservation on our behalf.
+  let closed = testPeer(lim)
+  closed.state = psHandshaking
+  closed.stream.close()
+  let unsent = await closed.performHandshake()
+  doAssert unsent.len > 0 and not closed.hasPendingUpload
+  doAssert lim.tokens(Upload) == MinBurstBytes.float
+  closed.closeStream()
+  let p = testPeer(lim)
+  p.state = psHandshaking
+  var otherSwarm: array[20, byte]
+  otherSwarm[0] = 1
+  await p.stream.write(encodeHandshake(otherSwarm, p.peerId))
+  let failure = await p.performHandshake()
+  doAssert failure == "info hash mismatch"
+  p.closeStream()
+  for direction in [Upload, Download]:
+    doAssert lim.tokens(direction) == (MinBurstBytes - HandshakeLength).float
+  echo "PASS: rejecting a mismatched swarm preserves both handshake charges"
+
 proc testIdlePeers(): CpsVoidFuture {.cps.} =
   let lim = newBandwidthLimiter(downloadBps = 1024, percent = 100)
   var readers: seq[CpsVoidFuture] = @[]
@@ -128,6 +184,28 @@ proc testFrameEof(): CpsVoidFuture {.cps.} =
     peer.closeStream()
     inc index
   echo "PASS: ordinary peer close is distinct from truncated header and payload"
+
+proc testStreamProgress(): CpsVoidFuture {.cps.} =
+  let p = testPeer(nil)
+  let now = epochTime()
+  p.trackRequest(2, 0, now, BlockSize)
+  p.trackRequest(3, 0, now, 493)
+  p.trackStreamProgress(true)
+  let data = encodeMessage(pieceMsg(2, 0, repeat('x', BlockSize)))
+  await p.stream.write(data[0 ..< 13 + 1000])
+  let reading = p.readMessage()
+  while p.outstandingBytes == BlockSize + 493: await cpsYield()
+  doAssert p.outstandingBytes == BlockSize - 1000 + 493
+  # A cancel while the read loop is parked must not credit the next block.
+  p.dropRequestAt(0)
+  doAssert p.outstandingBytes == 493
+  await p.stream.write(data[13 + 1000 .. ^1])
+  let frame = await reading
+  doAssert frame.msg.blockData.len == BlockSize and p.outstandingBytes == 493
+  p.dropRequestAt(0)
+  doAssert p.outstandingBytes == 0
+  p.closeStream()
+  echo "PASS: streaming subtracts partial wire payload only for a matching live request"
 
 proc testInterruptedFrame(): CpsVoidFuture {.cps.} =
   let lim = newBandwidthLimiter(downloadBps = 1024, percent = 100)
@@ -173,6 +251,25 @@ proc testReadDeadline(): CpsVoidFuture {.cps.} =
   p.closeStream()
   echo "PASS: both header and payload budget waits suspend deadlines, socket reads resume them"
 
+proc testFrameBudget(): CpsVoidFuture {.cps.} =
+  let lim = newBandwidthLimiter(downloadBps = 1, percent = 100)
+  await lim.consume(MinBurstBytes, Download)
+  let p = testPeer(lim)
+  let data = encodeMessage(pieceMsg(0, 0, repeat('x', BlockSize)))
+  await p.stream.write(data & data)
+  BufferStream(p.stream).signalEof()
+  let reader = p.readLoop()
+  while p.readWaitAt == 0: await cpsYield()
+  await cpsSleep(2)
+  lim.updateLimits(downloadBps = -1)
+  let first = await p.events.recv()
+  let next = await p.events.recv()
+  await reader
+  doAssert first.kind == pekBlock and first.blockBudgetWait > 0
+  doAssert next.kind == pekBlock and next.blockBudgetWait == 0
+  p.closeStream()
+  echo "PASS: download waits follow only the frame billed by the limiter"
+
 proc testLargeFrame(): CpsVoidFuture {.cps.} =
   let p = testPeer(newBandwidthLimiter(downloadBps = 512 * 1024, percent = 100))
   var data = newSeq[byte](ReadQuantum * 3 + 17)
@@ -202,6 +299,7 @@ proc testPeerEventPressure(): CpsVoidFuture {.cps.} =
   for i in 0 ..< 3:
     let evt = await p.events.recv()
     doAssert evt.kind == pekBlock and evt.blockIndex == i.uint32
+    doAssert evt.blockBudgetWait == 0
     doAssert evt.blockData == repeat(char(ord('a') + i), BlockSize)
   let control = await p.events.recv()
   doAssert control.kind == pekChoke and p.events.isEmpty
@@ -281,8 +379,91 @@ proc testKeepAlive(): CpsVoidFuture {.cps.} =
   doAssert not writer.hasError and not heartbeat.hasError
   echo "PASS: keep-alives wait behind partial writes and use exactly four zero bytes"
 
-proc testControlBatch(limited: bool): CpsVoidFuture {.cps.} =
-  let lim = newBandwidthLimiter(uploadBps = (if limited: 128 * 1024 else: 0))
+proc testIdleDisconnect(): CpsVoidFuture {.cps.} =
+  # EOF can win the race with a receiver parked on an empty command
+  # channel and the heartbeat still 90 seconds away. Neither wait may
+  # retain its own session after the outer CPS futures are cancelled.
+  let p = testPeer(nil)
+  let loops = raceCancel(p.readLoop(), p.writeLoop(), p.keepAliveLoop())
+  while p.stopHeartbeat == nil: await cpsYield()
+  let stop = p.stopHeartbeat
+  doAssert not stop.finished and p.commands.isEmpty
+  BufferStream(p.stream).signalEof()
+  await waitAll(loops)
+  p.closeStream()
+  p.closeStream()
+  doAssert stop.finished and p.stopHeartbeat == nil
+  doAssert p.commands.isClosed and p.commands.isEmpty
+  doAssert not p.events.isClosed
+  let queued = testPeer(nil)
+  doAssert queued.commands.trySend(haveMsg(1))
+  queued.closeStream()
+  doAssert queued.commands.isClosed and queued.commands.isEmpty
+  await queued.keepAliveLoop()
+  doAssert queued.stopHeartbeat == nil
+  echo "PASS: idle disconnect releases writer and heartbeat without closing the shared inbox"
+
+proc testIdleWriter(rate: int): CpsVoidFuture {.cps.} =
+  let lane = newTransferLimiter(newBandwidthLimiter(uploadBps = rate, percent = 100))
+  let p = testPeer(lane)
+  let stream = SlowStream(writeProc: stall, parked: completedVoidFuture())
+  p.stream = stream
+  p.torrentWireUploaded = addr stream.uploaded
+  let writer = p.writeLoop()
+  await cpsYield()
+  var expected = ""
+  for burst in 0 ..< 8:
+    for i in 0 ..< 8:
+      let index = uint32(burst * 8 + i)
+      expected.add(encodeMessage(haveMsg(index)))
+      var msg = haveMsg(index)
+      msg.startsHaveBatch = i == 0
+      doAssert p.commands.trySend(msg)
+    while stream.uploaded < expected.len: await cpsYield()
+    doAssert stream.wire == expected and stream.sizes.len == burst + 1
+  p.closeStream()
+  discard p.commands.trySend(chokeMsg())
+  await waitAll([writer])
+  doAssert not writer.hasError
+  echo "PASS: idle writer preserves eight HAVE frames per write at ", rate, " B/s"
+
+proc testControlWindow(shared, local, percent, perWrite: int): CpsVoidFuture {.cps.} =
+  let root = newBandwidthLimiter(uploadBps = shared, percent = percent)
+  let lane = newTransferLimiter(root, uploadBps = local)
+  let p = testPeer(lane)
+  let stream = SlowStream(writeProc: stall)
+  p.stream = stream
+  p.torrentWireUploaded = addr stream.uploaded
+  const count = 128
+  var expected = ""
+  for i in 0 ..< count:
+    let m = requestMsg(i.uint32, 0, BlockSize)
+    expected.add(encodeMessage(m))
+    doAssert p.commands.trySend(m)
+  let writer = p.writeLoop()
+  while stream.parked == nil: await cpsYield()
+  # At the first write no later reservation can have refilled either bucket.
+  for budget in [root, lane]:
+    let bucket = budget.buckets[Upload]
+    if bucket.rate > 0:
+      doAssert bucket.capacity - bucket.tokens == stream.sizes[0].float
+  stream.wire.add(stream.tail)
+  stream.parked.complete()
+  while stream.uploaded < expected.len: await cpsYield()
+  doAssert stream.wire == expected and not stream.mixed and stream.uploaded == expected.len
+  echo "Control writes: ", count, " requests at ", lane.effectiveRate(Upload).int,
+    " B/s in ", stream.sizes.len, " writes"
+  doAssert stream.sizes.len == (count + perWrite - 1) div perWrite
+  for i, size in stream.sizes:
+    doAssert size == min(perWrite, count - i * perWrite) * 17
+  p.closeStream()
+  discard p.commands.trySend(chokeMsg())
+  await waitAll([writer])
+  doAssert not writer.hasError
+
+proc testControlBatch(rate: int): CpsVoidFuture {.cps.} =
+  let limited = rate > 0
+  let lim = newBandwidthLimiter(uploadBps = rate, percent = 100)
   let p = testPeer(newTransferLimiter(lim))
   let stream = SlowStream(writeProc: stall)
   p.stream = stream
@@ -300,9 +481,14 @@ proc testControlBatch(limited: bool): CpsVoidFuture {.cps.} =
     doAssert p.commands.trySend(m)
   await p.sendPieceBlock(0, 0, "data")
   let piece = pieceMsg(0, 0, "data")
-  expected.add(encodeMessage(piece))
-  lengths.add(piece.wireSize)
-  for m in [cancelMsg(2, 0, 4096), bitfieldMsg(@[0x80'u8]), chokeMsg(), haveMsg(99)]:
+  let cancel = cancelMsg(2, 0, 4096)
+  doAssert p.commands.trySend(cancel)
+  # The earlier request for piece 2 must still precede its cancel.
+  # Only the unrelated upload of piece 0 may yield under a cap.
+  for m in (if limited: [cancel, piece] else: [piece, cancel]):
+    expected.add(encodeMessage(m))
+    lengths.add(m.wireSize)
+  for m in [bitfieldMsg(@[0x80'u8]), chokeMsg(), haveMsg(99)]:
     expected.add(encodeMessage(m))
     lengths.add(m.wireSize)
     doAssert p.commands.trySend(m)
@@ -314,7 +500,7 @@ proc testControlBatch(limited: bool): CpsVoidFuture {.cps.} =
   while stream.uploaded < expected.len: await cpsYield()
   doAssert not stream.mixed and stream.wire == expected
   doAssert stream.uploaded == expected.len and p.bytesUploaded == 4 and not p.hasPendingUpload
-  if limited:
+  if rate == 1:
     doAssert stream.sizes == lengths
   else:
     doAssert stream.sizes == @[17 * MaxControlFrames, 17 + 4, 9, 9 + 5, 17, 17, 6, 5 + 9]
@@ -322,7 +508,7 @@ proc testControlBatch(limited: bool): CpsVoidFuture {.cps.} =
   discard p.commands.trySend(chokeMsg())
   await waitAll([writer])
   doAssert not writer.hasError
-  echo "PASS: ordered control bursts with payload and extension boundaries, paced=", limited
+  echo "PASS: ordered control bursts with payload and extension boundaries, B/s=", rate
 
 proc testControlWriteFailure(count: int): CpsVoidFuture {.cps.} =
   let p = testPeer(newTransferLimiter(newBandwidthLimiter()))
@@ -342,8 +528,8 @@ proc testControlWriteFailure(count: int): CpsVoidFuture {.cps.} =
   p.closeStream()
   echo "PASS: failed control write stops the writer without claiming bytes, frames=", count
 
-proc testCancelBehindBatch(): CpsVoidFuture {.cps.} =
-  let p = testPeer(nil)
+proc testCancelBehindBatch(lim: BandwidthLimiter): CpsVoidFuture {.cps.} =
+  let p = testPeer(lim)
   let stream = SlowStream(writeProc: stall)
   p.stream = stream
   p.torrentWireUploaded = addr stream.uploaded
@@ -370,25 +556,146 @@ proc testCancelBehindBatch(): CpsVoidFuture {.cps.} =
   doAssert not writer.hasError
   echo "PASS: cancellation during a blocked control batch preserves the fast reject"
 
+proc testDuplexPacing(shared: bool): CpsVoidFuture {.cps.} =
+  # A one-byte clock lets the test return exactly one frame's allowance
+  # without relying on the machine's network speed or sleep granularity.
+  let root = newBandwidthLimiter(uploadBps = (if shared: 1 else: 0), percent = 100)
+  let lane = newTransferLimiter(root, uploadBps = (if shared: 0 else: 1))
+  let budget = if shared: root else: lane
+  await lane.consume(MinBurstBytes, Upload)
+  let p = testPeer(lane)
+  p.uploadBudget = UploadBudget()
+  let stream = SlowStream(writeProc: stall, parked: completedVoidFuture())
+  p.stream = stream
+  p.torrentWireUploaded = addr stream.uploaded
+  let data = repeat('u', BlockSize)
+  let first = encodeMessage(pieceMsg(0, 0, data))
+  await p.sendPieceBlock(0, 0, data)
+  let writer = p.writeLoop()
+  while budget.tokens(Upload) > -BlockSize.float: await cpsYield()
+  for index in 1 ..< MaxQueuedUploads:
+    await p.sendPieceBlock(index.uint32, 0, data)
+  let request = requestMsg(1234, 0, BlockSize)
+  let cancel = cancelMsg(1234, 0, BlockSize)
+  let have = haveMsg(987)
+  let controls = encodeMessage(have) & encodeMessage(request) & encodeMessage(cancel)
+  doAssert p.commands.trySend(have)
+  doAssert p.commands.trySend(request)
+  doAssert p.commands.trySend(cancel)
+  budget.refund(first.len, Upload)
+  while stream.uploaded == 0 or budget.tokens(Upload) >= 0: await cpsYield()
+  doAssert stream.wire == first
+  let nextDebit = -budget.tokens(Upload)
+  doAssert nextDebit > controls.len.float - 1 and nextDebit <= controls.len.float,
+    "Expected a queued request and cancel, next debit was " & $nextDebit
+  budget.refund(controls.len, Upload)
+  while budget.tokens(Upload) > -BlockSize.float: await cpsYield()
+  doAssert stream.wire == first & controls
+  doAssert stream.uploaded == first.len + controls.len
+  doAssert p.bytesUploaded == BlockSize
+  doAssert p.uploadBudget.queued.load(moRelaxed) == (MaxQueuedUploads - 1) * BlockSize
+  var other: CpsVoidFuture
+  if shared:
+    other = newTransferLimiter(root).consume(1024, Upload)
+    doAssert not other.finished
+  p.closeStream()
+  await waitAll([writer])
+  doAssert not writer.hasError and not p.hasPendingUpload
+  doAssert p.uploadBudget.queued.load(moRelaxed) == 0
+  if shared:
+    # Closing the writer frees its own reservations, not another torrent's.
+    doAssert not other.finished and budget.tokens(Upload) < -1023
+    budget.refund(1024, Upload)
+    await other
+  doAssert budget.tokens(Upload) >= 0 and budget.tokens(Upload) < 1
+  echo "PASS: paid request and cancel pass a full upload backlog after one frame, shared=", shared
+
+proc testDuplexOrdering(): CpsVoidFuture {.cps.} =
+  let lim = newBandwidthLimiter(uploadBps = 1, percent = 100)
+  let p = testPeer(lim)
+  p.peerSupportsFastExt = true
+  p.uploadBudget = UploadBudget()
+  let stream = SlowStream(writeProc: stall)
+  p.stream = stream
+  p.torrentWireUploaded = addr stream.uploaded
+  await p.sendPieceBlock(0, 0, "a")
+  await p.sendPieceBlock(1, 0, "bb")
+  var expected = ""
+  for i in 0 ..< MaxControlFrames:
+    let request = requestMsg(i.uint32, 0, BlockSize)
+    doAssert p.commands.trySend(request)
+    expected.add(encodeMessage(request))
+  await p.sendPieceBlock(2, 0, "ccc")
+  let cancel = cancelMsg(1, 0, BlockSize)
+  let afterChoke = requestMsg(100, 0, BlockSize)
+  let bits = bitfieldMsg(@[0x80'u8])
+  let afterBits = requestMsg(101, 0, BlockSize)
+  for item in [cancel, chokeMsg(), afterChoke]:
+    doAssert p.commands.trySend(item)
+  await p.sendPieceBlock(3, 0, "dddd")
+  doAssert p.commands.trySend(bits)
+  doAssert p.commands.trySend(afterBits)
+  let writer = p.writeLoop()
+  while stream.parked == nil: await cpsYield()
+  doAssert stream.sizes == @[17 * MaxControlFrames]
+  doAssert p.commands.len == 7 and p.uploadBudget.queued.load(moRelaxed) == 10
+  # A CANCEL received while the control burst is in flight still owns
+  # the deferred slot. It must turn into exactly one BEP 6 reject.
+  p.cancelUpload(1, 0, 2)
+  stream.wire.add(stream.tail)
+  stream.parked.complete()
+  for item in [pieceMsg(0, 0, "a"), cancel, rejectRequestMsg(1, 0, 2),
+               pieceMsg(2, 0, "ccc"), chokeMsg(), afterChoke,
+               pieceMsg(3, 0, "dddd"), bits, afterBits]:
+    expected.add(encodeMessage(item))
+  while stream.uploaded < expected.len: await cpsYield()
+  doAssert stream.wire == expected and not stream.mixed
+  doAssert stream.uploaded == expected.len and p.bytesUploaded == 8
+  doAssert p.uploadBudget.queued.load(moRelaxed) == 0 and not p.hasPendingUpload
+  let charged = MinBurstBytes.float - lim.tokens(Upload)
+  doAssert charged > expected.len.float - 1 and charged <= expected.len.float
+  p.closeStream()
+  discard p.commands.trySend(chokeMsg())
+  await waitAll([writer])
+  doAssert not writer.hasError
+  echo "PASS: capped bursts yield to uploads, honor barriers and preserve canceled upload slots"
+
 proc runPacing(): CpsVoidFuture {.cps.} =
   await cpsYield()
   await testFifo()
   await testRateChanges()
   await testRepeatingPeers()
+  await testStoppedHandshake(false)
+  await testStoppedHandshake(true)
+  await testSentHandshake()
   await testIdlePeers()
   if testRecordBoundary:
     await testFrameEof()
+  await testStreamProgress()
   await testInterruptedFrame()
   await testReadDeadline()
+  await testFrameBudget()
   await testLargeFrame()
   await testPeerEventPressure()
   await testWritingPayload()
   await testKeepAlive()
-  await testControlBatch(false)
-  await testControlBatch(true)
+  await testIdleDisconnect()
+  await testIdleWriter(0)
+  await testIdleWriter(16 * 1024 * 1024)
+  await testControlWindow(16 * 1024 * 1024, 0, 100, 32)
+  await testControlWindow(13600, 64000, 50, 4)
+  await testControlWindow(64000, 6700, 100, 3)
+  await testControlWindow(0, 1024, 100, 1)
+  await testControlBatch(0)
+  await testControlBatch(1)
+  await testControlBatch(128 * 1024)
   await testControlWriteFailure(1)
   await testControlWriteFailure(MaxControlFrames)
-  await testCancelBehindBatch()
+  await testCancelBehindBatch(nil)
+  await testCancelBehindBatch(newTransferLimiter(newBandwidthLimiter(uploadBps = 8192)))
+  await testDuplexPacing(true)
+  await testDuplexPacing(false)
+  await testDuplexOrdering()
 
 when defined(testPacingMt):
   let loop = initMtRuntime(numWorkers = 1, numBlockingThreads = 1)

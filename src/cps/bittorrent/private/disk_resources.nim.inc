@@ -8,13 +8,22 @@ type
 
   WindowOwner = ref object
     id: uint64
-    indices: HashSet[int]
+    initialBytes: int       # A new torrent can learn independently of a previous scan.
+    heads: Table[int, int]  # Piece -> first resident segment. Zero terminates each list.
 
-  WindowKey = tuple[owner: uint64, index: int]
+  WindowKey = tuple[owner: uint64, index, segment: int]
+  EvictedRange = object
+    key: WindowKey
+    first, past: int
+    revision: uint64
   WindowEntry = ref object
     owner: WindowOwner
     older, newer: WindowKey
+    before, after: int       # Other segments of this piece, independent of LRU order.
     window: ReadWindow
+    served: int              # Contiguous prefix requested, excluding speculative data.
+    reused: bool
+    touched: uint64
 
   PendingTicket = ref object
     id, older, newer: uint64
@@ -25,6 +34,8 @@ type
   DiskResourceStats* = object
     cacheLimit*, cacheBytes*, cacheEntries*: int
     cacheHits*, cacheMisses*, cacheEvictions*: int64
+    cacheTargetBytes*, cacheProtectedBytes*: int
+    cachePromotions*: int64
     pendingLimit*, pendingBytes*, pendingWaiters*: int
     pendingWaits*: int64
     verifyLimit*, writeLimit*, scanLimit*: int
@@ -37,13 +48,25 @@ type
     ## piece hashes, startup/recheck verification, and commit batches.
     lock: SpinLock
     stats: DiskResourceStats
-    maxEntries: int
+    maxEntries, coldLimit, coldFloor, protectedEntries: int
     nextOwner: uint64
     entries: Table[WindowKey, WindowEntry]
-    oldest, newest: WindowKey
+    oldest, newest: array[bool, WindowKey]
+    history: seq[EvictedRange]   # Bounded eviction hints. Never retains data or owners.
+    revisions: seq[uint64]       # One write invalidates all ranges of a piece in O(1).
+    insertedBytes: uint64
     waiters: Table[uint64, PendingTicket]
     nextTicket, firstTicket, lastTicket: uint64
     hashes, writes, scans: AsyncSemaphore
+
+proc initialLimit(r: DiskResources): int {.inline.} =
+  max(r.coldFloor, min(r.stats.cacheLimit, 16 * 1024 * 1024))
+
+proc resetWorkingSet(r: DiskResources) =
+  # Give new readers one turnover to demonstrate reuse. Reserve no payload
+  # up front. Afterward a one-pass scan yields space one admission at a time.
+  r.insertedBytes = 0
+  r.coldLimit = r.initialLimit()
 
 proc newDiskResources*(cacheBytes = 32 * 1024 * 1024, verifyWorkers = 2,
                        writeWorkers = 1, pendingBytes = 64 * 1024 * 1024): DiskResources =
@@ -59,6 +82,14 @@ proc newDiskResources*(cacheBytes = 32 * 1024 * 1024, verifyWorkers = 2,
   result.stats.cacheLimit = max(0, cacheBytes)
   result.stats.pendingLimit = max(0, pendingBytes)
   result.maxEntries = clamp(cacheBytes div BlockSize, 1, 65536)
+  # Admit a one-pass scan into a small recent queue. Repeated demand can
+  # grow the working set up to the configured ceiling. Small caches retain
+  # their full capacity, with the same preference for reused windows.
+  result.coldFloor = min(result.stats.cacheLimit, max(4 * 1024 * 1024, cacheBytes div 4))
+  result.resetWorkingSet()
+  if cacheBytes > 0:
+    result.history.setLen(min(result.maxEntries, 4096))
+    result.revisions.setLen(result.history.len)
   result.stats.verifyLimit = max(1, verifyWorkers)
   result.stats.writeLimit = max(1, writeWorkers)
   result.stats.scanLimit = max(1, result.stats.verifyLimit - 1)
@@ -74,6 +105,7 @@ proc diskResourceStats*(resources: DiskResources): DiskResourceStats =
   withSpinLock(resources.lock):
     result = resources.stats
     result.cacheEntries = resources.entries.len
+    result.cacheTargetBytes = min(result.cacheLimit, resources.coldLimit + result.cacheProtectedBytes)
   result.verifying = result.verifyLimit - resources.hashes.availablePermits()
   result.writing = result.writeLimit - resources.writes.availablePermits()
   result.scanning = result.scanLimit - resources.scans.availablePermits()
@@ -153,48 +185,140 @@ proc newWindowOwner(r: DiskResources): WindowOwner =
     inc r.nextOwner
     result = WindowOwner(id: r.nextOwner)
 
-# Integer links keep LRU ownership acyclic on both ARC and atomicARC.
+# Integer links keep both LRU lists acyclic on ARC and atomicARC.
 # All operations on shared windows run under the resource lock, never
 # across a suspension, file operation or worker submission.
 proc unlinkWindow(r: DiskResources, entry: WindowEntry) =
-  if entry.older.owner == 0: r.oldest = entry.newer
+  if entry.older.owner == 0: r.oldest[entry.reused] = entry.newer
   else: r.entries[entry.older].newer = entry.newer
-  if entry.newer.owner == 0: r.newest = entry.older
+  if entry.newer.owner == 0: r.newest[entry.reused] = entry.older
   else: r.entries[entry.newer].older = entry.older
+  if entry.reused:
+    dec r.protectedEntries
+    r.stats.cacheProtectedBytes -= entry.window.data.len
 
 proc touchWindow(r: DiskResources, key: WindowKey, entry: WindowEntry) =
-  entry.older = r.newest
+  entry.older = r.newest[entry.reused]
   entry.newer = default(WindowKey)
-  if r.newest.owner == 0: r.oldest = key
-  else: r.entries[r.newest].newer = key
-  r.newest = key
+  if entry.older.owner == 0: r.oldest[entry.reused] = key
+  else: r.entries[entry.older].newer = key
+  r.newest[entry.reused] = key
+  if entry.reused:
+    inc r.protectedEntries
+    r.stats.cacheProtectedBytes += entry.window.data.len
 
-proc removeWindow(r: DiskResources, key: WindowKey, clearing = false) =
+proc pieceBucket(key: WindowKey): uint64 {.inline.} =
+  key.owner * 0x9E3779B1'u64 + uint64(key.index)
+
+proc revisionSlot(r: DiskResources, key: WindowKey): int {.inline.} =
+  int(key.pieceBucket mod uint64(r.revisions.len))
+
+proc historySlot(r: DiskResources, key: WindowKey): int {.inline.} =
+  # Hash segments independently. A large piece can exceed the recent
+  # budget on its own. Collisions in either table can only lose a hint.
+  int((key.pieceBucket + uint64(key.segment - 1) * 0x85EBCA77'u64) mod uint64(r.history.len))
+
+proc demoteOldest(r: DiskResources) =
+  let key = r.oldest[true]
+  let entry = r.entries[key]
+  r.unlinkWindow(entry)
+  entry.reused = false
+  r.touchWindow(key, entry)
+
+proc protectWindow(r: DiskResources, key: WindowKey, entry: WindowEntry) =
+  # Leave room to learn a new working set, even with one-byte requests.
+  let limit = r.stats.cacheLimit - max(BlockSize, r.stats.cacheLimit div 4)
+  if entry.window.data.len > limit or r.maxEntries < 2: return
+  r.unlinkWindow(entry)
+  entry.reused = true
+  entry.touched = r.insertedBytes
+  r.touchWindow(key, entry)
+  inc r.stats.cachePromotions
+  while r.stats.cacheProtectedBytes > limit or
+        r.protectedEntries > r.maxEntries - max(1, r.maxEntries div 4):
+    r.demoteOldest()
+
+proc windowKey(owner: WindowOwner, index, offset: int): WindowKey {.inline.} =
+  (owner.id, index, 1 + offset div SharedWindowBytes)
+
+proc removeWindow(r: DiskResources, key: WindowKey, clearing = false, replacing = false): int {.discardable.} =
   var entry: WindowEntry
   if not r.entries.pop(key, entry): return
   r.unlinkWindow(entry)
   if not clearing:
-    entry.owner.indices.excl(key.index)
-    if entry.owner.indices.len == 0: reset(entry.owner.indices)
+    if entry.before != 0:
+      r.entries[(key.owner, key.index, entry.before)].after = entry.after
+    elif entry.after != 0:
+      entry.owner.heads[key.index] = entry.after
+    else:
+      entry.owner.heads.del(key.index)
+      if not replacing and entry.owner.heads.len == 0: reset(entry.owner.heads)
+    if entry.after != 0:
+      r.entries[(key.owner, key.index, entry.after)].before = entry.before
   r.stats.cacheBytes -= entry.window.data.len
+  result = entry.after
 
-proc storeWindow(r: DiskResources, owner: WindowOwner, window: sink ReadWindow) =
-  let key: WindowKey = (owner.id, window.index)
+proc removeSegments(r: DiskResources, owner: WindowOwner, index, first: int) =
+  # Walk only this piece's resident ranges, even for a very large piece.
+  # The caller removes the owner index separately so a bulk clear can
+  # iterate the table without mutating it.
+  var current = first
+  while current != 0:
+    current = r.removeWindow((owner.id, index, current), clearing = true)
+
+proc trimWindows(r: DiskResources) =
+  # Age inactive readers on new admissions, without a timer or table scan.
+  # After four cache turnovers, gradually give their space back to scans.
+  if r.oldest[true].owner != 0 and
+      (r.insertedBytes - r.entries[r.oldest[true]].touched) div 4 >= uint64(r.stats.cacheLimit):
+    r.demoteOldest()
+  while r.entries.len > r.maxEntries or r.stats.cacheBytes > r.stats.cacheLimit or
+      r.stats.cacheBytes - r.stats.cacheProtectedBytes > r.coldLimit:
+    # A single large read may need the entire (small) cache. Keep its tail
+    # available instead of immediately evicting the only recent window.
+    let keepRecent = r.oldest[false] == r.newest[false] and r.oldest[true].owner != 0
+    let key = r.oldest[keepRecent]
+    let entry = r.entries[key]
+    if entry.served > 0:
+      r.history[r.historySlot(key)] = EvictedRange(key: key, first: entry.window.offset,
+        past: entry.window.offset + entry.served, revision: r.revisions[r.revisionSlot(key)])
+    r.removeWindow(key)
+    inc r.stats.cacheEvictions
+
+proc storeWindow(r: DiskResources, owner: WindowOwner, window: sink ReadWindow, served: int) =
+  let key = owner.windowKey(window.index, window.offset)
   let size = window.data.len
   withSpinLock(r.lock):
     if size == 0 or size > r.stats.cacheLimit:
       r.removeWindow(key)
       return
     # Keep the owner index allocated when sliding along one large piece.
-    r.removeWindow(key, clearing = true)
-    while r.entries.len >= r.maxEntries or r.stats.cacheBytes > r.stats.cacheLimit - size:
-      r.removeWindow(r.oldest)
-      inc r.stats.cacheEvictions
-    let entry = WindowEntry(owner: owner, window: move(window))
+    r.removeWindow(key, replacing = true)
+    let slot = r.historySlot(key)
+    let old = r.history[slot]
+    let repeated = old.key == key and old.revision == r.revisions[r.revisionSlot(key)] and
+                   window.offset >= old.first and window.offset < old.past
+    if old.key == key: r.history[slot] = default(EvictedRange)
+    let entry = WindowEntry(owner: owner, window: move(window), served: min(served, size))
+    entry.after = owner.heads.getOrDefault(key.index)
+    if entry.after != 0:
+      r.entries[(key.owner, key.index, entry.after)].before = key.segment
+    owner.heads[key.index] = key.segment
     r.entries[key] = entry
-    owner.indices.incl(key.index)
     r.touchWindow(key, entry)
     r.stats.cacheBytes += size
+    r.insertedBytes += uint64(size)
+    if r.insertedBytes > uint64(r.stats.cacheLimit):
+      r.coldLimit = max(r.coldFloor, r.coldLimit - size)
+    # A previous torrent can have shrunk the recent queue to its floor.
+    # Let the first windows of this torrent demonstrate reuse, up to the
+    # same initial limit. Never sum allowances across simultaneous owners.
+    let initial = r.initialLimit()
+    if owner.initialBytes < initial:
+      owner.initialBytes = min(initial, owner.initialBytes + size)
+      r.coldLimit = max(r.coldLimit, owner.initialBytes)
+    if repeated: r.protectWindow(key, entry)
+    r.trimWindows()
 
 proc windowBytes(window: ReadWindow, index, offset, length: int): string {.inline.} =
   let start = offset - window.offset
@@ -202,15 +326,23 @@ proc windowBytes(window: ReadWindow, index, offset, length: int): string {.inlin
     result = window.data.substr(start, start + length - 1)
 
 proc cachedBytes(r: DiskResources, owner: WindowOwner, index, offset, length: int): string =
-  let key: WindowKey = (owner.id, index)
+  let key = owner.windowKey(index, offset)
   var entry: WindowEntry
   withSpinLock(r.lock):
     entry = r.entries.getOrDefault(key)
     if entry != nil and offset >= entry.window.offset and
        offset - entry.window.offset <= entry.window.data.len - length:
-      if key != r.newest:
+      # Reading the prefetched tail for the first time is a hit but not
+      # evidence of reuse. Only overlapping demand protects a window.
+      let start = offset - entry.window.offset
+      if not entry.reused and start < entry.served:
+        r.protectWindow(key, entry)
+        r.trimWindows()
+      elif key != r.newest[entry.reused]:
         r.unlinkWindow(entry)
         r.touchWindow(key, entry)
+      if start <= entry.served: entry.served = max(entry.served, start + length)
+      if entry.reused: entry.touched = r.insertedBytes
       inc r.stats.cacheHits
     else:
       inc r.stats.cacheMisses

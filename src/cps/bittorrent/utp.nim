@@ -30,6 +30,7 @@ const
   MinPacketSize* = 150            ## Minimum packet size
   MaxPacketSize* = 1400           ## Max UDP payload (MTU-safe)
   MinCwndBytes* = MaxPacketSize   ## Minimum congestion window = 1 MSS
+  MaxCwndBytes* = MaxFlightPackets * (MaxPacketSize - UtpHeaderSize) ## Largest sendable flight
   MaxCwndIncrease* = 3000         ## Max cwnd increase per RTT in bytes (BEP 29)
   SynTimeout* = 3000              ## SYN timeout in ms
   ConnTimeout* = 5000             ## Connection timeout in ms
@@ -82,6 +83,7 @@ type
     ackNr*: uint16                 ## Last ack'd packet from peer
     # Congestion control (LEDBAT)
     maxWindow*: int                ## Max send window (bytes)
+    windowFraction: float          # Signed LEDBAT adjustment below one byte
     curWindow*: int                ## Current bytes in flight
     wndSize*: uint32               ## Peer's advertised window
     slowStart*: bool               ## True until first congestion signal
@@ -515,6 +517,22 @@ proc applySack(sock: UtpSocket, mask: string, ackNr: uint16, now: float): int =
       pkt.data = "" # Retain an indexable sequence slot, not the payload.
       sock.sackEnd = max(sock.sackEnd, idx + 1)
 
+proc adjustWindow(sock: UtpSocket, gain: float) {.inline.} =
+  # Carry sub-byte changes across ACKs. At either bound discard only
+  # excess gain in that direction so the window can immediately reverse.
+  # Bound the change before converting to an integer or adding bytes.
+  let delta = gain + sock.windowFraction
+  if delta <= float(MinCwndBytes - sock.maxWindow):
+    sock.maxWindow = MinCwndBytes
+    sock.windowFraction = 0
+  elif delta >= float(MaxCwndBytes - sock.maxWindow):
+    sock.maxWindow = MaxCwndBytes
+    sock.windowFraction = 0
+  else:
+    let bytes = int(delta)
+    sock.maxWindow += bytes
+    sock.windowFraction = delta - bytes.float
+
 proc processAck(sock: UtpSocket, pkt: UtpPacket, now: float, duplicate = false) =
   if sock.outBuffer.len == 0: return
   let ackNr = pkt.header.ackNr
@@ -595,7 +613,7 @@ proc processAck(sock: UtpSocket, pkt: UtpPacket, now: float, duplicate = false) 
           # Reached threshold — exit slow start
           sock.slowStart = false
         else:
-          sock.maxWindow += totalBytesAcked  # ~doubles per RTT
+          sock.adjustWindow(totalBytesAcked.float)  # ~doubles per RTT
 
       if not sock.slowStart:
         # LEDBAT: cwnd += MAX_CWND_INCREASE * (TARGET - qdelay) / TARGET * bytes_acked / cwnd
@@ -604,7 +622,7 @@ proc processAck(sock: UtpSocket, pkt: UtpPacket, now: float, duplicate = false) 
           -1.0, 1.0)
         let scaledGain = MaxCwndIncrease.float * offTarget *
                          totalBytesAcked.float / max(1, sock.maxWindow).float
-        sock.maxWindow = max(MinCwndBytes, sock.maxWindow + int(scaledGain))
+        sock.adjustWindow(scaledGain)
 
 proc rememberPacket(sock: UtpSocket, seqNr: uint16, data: sink string) =
   # Never let a gap consume the space needed for its own retransmission.
@@ -649,6 +667,7 @@ proc noteLoss(sock: UtpSocket, now: float) =
   sock.lastLossSeqNr = sock.outBuffer.peekLast().seqNr
   sock.lastLossTime = now
   sock.maxWindow = max(MinCwndBytes, sock.maxWindow div 2)
+  sock.windowFraction = 0
   if sock.slowStart:
     sock.ssthresh = sock.maxWindow
     sock.slowStart = false
@@ -681,7 +700,8 @@ proc takeFastRetransmits*(sock: UtpSocket): seq[string] =
     if packet.len == 0: break
     result.add(packet)
 
-proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false): tuple[
+proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false,
+                      receivedAt = 0.0): tuple[
     response: string, payload: string, stateChanged: bool] =
   ## Process an incoming uTP packet.
   ## Returns: response packet to send (if any), extracted payload, whether state changed.
@@ -693,8 +713,14 @@ proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false): tup
   var pkt = decodePacket(data)
   let hdr = pkt.header
 
+  # A delayed STATE or RESET must not decide a different dial or poison its
+  # window, timing samples or receive sequence before the valid reply.
+  if sock.state == usSynSent and hdr.packetType in {StState, StReset} and
+      (hdr.connectionId != sock.connectionId or hdr.ackNr != sock.seqNr - 1'u16):
+    return
+
   sock.lastRecvTime = now
-  sock.observeTimestamp(hdr.timestamp, now)
+  sock.observeTimestamp(hdr.timestamp, if receivedAt > 0: receivedAt else: now)
   # If a blocked packet fits again, resend it before allowing new DATA
   # through. A probe that was refused must not create a gap for one RTO.
   let reopened = hdr.packetType == StState and sock.state in {usConnected, usFinSent} and
@@ -716,7 +742,12 @@ proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false): tup
       result.stateChanged = true
 
   of usSynSent:
-    if hdr.packetType == StState:
+    if hdr.packetType == StReset:
+      # Only a RESET answering this SYN can end the wait early. The
+      # peer may still retry TCP or accept a crossed inbound stream.
+      sock.state = usReset
+      result.stateChanged = true
+    elif hdr.packetType == StState:
       # SYN-ACK received — STATE doesn't consume a sequence number
       sock.ackNr = hdr.seqNr - 1
       sock.state = usConnected

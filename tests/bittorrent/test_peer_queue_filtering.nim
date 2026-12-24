@@ -146,6 +146,8 @@ block splitPorts:
   doAssert not tc.queuePeerIfNeeded("::ffff:" & ip, 26881, srcPex, uint8(pexUtp))
   doAssert not tc.queuePeerIfNeeded(ip, 26881, srcPex, uint8(pexHolepunch))
   doAssert not tc.queuePeerIfNeeded(ip, 26881, srcHolepunch)
+  doAssert not tc.queuePeerIfNeeded(ip, 16881, srcTracker)
+  doAssert tc.queuePeerIfNeeded(ip, 16881, srcHolepunch)
   # A different peer may have TCP on this number behind the same gateway.
   doAssert tc.queuePeerIfNeeded(ip, 26881, srcTracker)
   doAssert tc.queuePeerIfNeeded(ip, 26882, srcPex, uint8(pexUtp))
@@ -160,6 +162,29 @@ block splitPorts:
   outer.createdAt -= 8000
   doAssert not tc.isOwnAddress(ip, 37881)
   echo "PASS: split TCP and uTP bindings, remapped UDP and expired outer leases"
+
+block udpOnlyAdvertisement:
+  let tc = fixture()
+  let ip = tc.natMgr.externalIp
+  tc.utpMgr = UtpManager(port: 6882)
+  tc.config.sharedUtpMgr = tc.utpMgr
+  let udp = lease(6882, 26881, mpUdp)
+  tc.natMgr.mappings.add(udp)
+  tc.updateSharedPeerListener(nil)
+  # During TCP cleanup the old lease may still be visible. It cannot
+  # determine the advertised port or mask a different TCP endpoint.
+  doAssert tc.listener == nil and tc.config.disableIncomingPeers
+  doAssert tc.config.listenPort == 6882 and tc.publicListenPort() == 26881
+  doAssert tc.ownTransports(ip, 16881) == {}
+  doAssert tc.ownTransports(ip, 26881) == {ptUtp}
+  doAssert tc.ownTransports("::1", 6882) == {ptUtp}
+  let params = tc.trackerParams()
+  doAssert params.resolvePort("203.0.113.2") == 26881
+  doAssert params.resolvePort("2001:db8::1") == 6882
+  doAssert params.resolvePort(tc.natMgr.localIp) == 6882
+  udp.createdAt -= 8000
+  doAssert params.resolvePort("203.0.113.2") == 6882
+  echo "PASS: UDP-only clients advertise the live UDP lease and ignore residual TCP grants"
 
 block pendingRemap:
   let tc = fixture()

@@ -2,6 +2,7 @@
 ## All transport tests use literal loopback addresses with no discovery.
 proc getLocalIpv6(): string = ""  # Skip even the public IPv6 route-selection probe.
 include cps/bittorrent/client
+import cps/bittorrent/sha1 as sha1mod
 import cps/io/buffered
 import std/[importutils, tempfiles]
 include v2_fixture
@@ -388,7 +389,7 @@ proc immediateStop(): CpsVoidFuture {.cps.} =
   doAssert "&event=completed" in tr.requests[0] and "&left=0" in tr.requests[0]
   doAssert "&event=stopped" in tr.requests[1] and "&trackerid=done%2B%26" in tr.requests[1]
 
-proc stopHybridSession(): CpsVoidFuture {.cps.} =
+proc stopHybridSession(shutdown = false): CpsVoidFuture {.cps.} =
   # Exercise the actual session teardown with completion workers queued on
   # the transfer mutex. The mock never returns any peer addresses.
   let root = createTempDir("cps-hybrid-stop-", "")
@@ -409,7 +410,8 @@ proc stopHybridSession(): CpsVoidFuture {.cps.} =
       for i in 0 ..< tc.pieceMgr.pieces.len: tc.pieceMgr.restoreVerifiedPiece(i)
       await tc.onPieceVerified(0, "")
       doAssert tc.state == csSeeding
-      tc.stop()
+      if shutdown: tc.stopForShutdown()
+      else: tc.stop()
     finally:
       unlock(tc.mtx)
     await running
@@ -565,15 +567,88 @@ proc boundedScrapes(): CpsVoidFuture {.cps.} =
   tc.stop()
   await workers
 
-proc stalledTracker(stopping, scraping: bool): CpsVoidFuture {.cps.} =
+proc shutdownCheckpoint(helperFailure = false, finishing = false): CpsVoidFuture {.cps.} =
+  # Hold a stopped response on loopback. A real fast shutdown must still
+  # wait for the announce and both durable snapshots before reporting done.
+  let root = createTempDir("cps-fast-quit-", "")
+  let listener = tcpListen("127.0.0.1", 0)
+  let tr = mockTracker(600, 60, blocked = true)
+  tr.blockFrom = 2
+  var info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
+    infoHash: sha1mod.sha1("shutdown-fixture"), files: @[FileEntry(path: "data", length: 4)])
+  for b in sha1mod.sha1("good"): info.pieces.add(char(b))
+  createDir(root / "demo")
+  writeFile(root / "demo" / "data", if finishing: "wait" else: "good")
+  let config = ClientConfig(downloadDir: root, resumeDir: root / "resume",
+    peerCacheDir: root / "history", enableDiskPipeline: true,
+    sharedListener: listener, sharedNatMgr: NatManager(protocol: npNone))
+  if helperFailure: writeFile(config.peerCacheDir, "occupied")
+  let tc = newTorrentClient(TorrentMetainfo(info: info, announce: tr.url), config)
+  let serving = tr.serve(2)
+  let running = tc.start()
+  try:
+    await tc.nextResponse()
+    await lock(tc.mtx)
+    try:
+      doAssert tc.initialCheckComplete
+      if finishing:
+        # Stop after a real write but before the disk worker can publish
+        # the verified piece. The final announce must include its bytes.
+        doAssert tc.state == csDownloading and "&left=4" in tr.requests[0]
+        discard tc.pieceMgr.receiveBlock(0, 0, "good")
+        tc.peerBlockBytes = 4
+        discard tc.queueDiskPiece(0, "127.0.0.1:5001")
+        tc.disk.issueHashes()
+        await waitAll([tc.disk.jobs[0].hash])
+        await tc.diskTurn()
+        await waitAll([tc.disk.writing])
+        doAssert tc.pieceMgr.verifiedCount == 0
+      else:
+        doAssert tc.state == csSeeding
+      # An inert history record, never scheduled for a dial.
+      let hint = PeerHint(address: ("203.0.113.1", 6881'u16), seen: getTime().toUnix, confirmed: 1)
+      tc.peerHints[hint.address] = hint
+      tc.historyDirty = true
+      tc.stopForShutdown()
+      tc.stopForShutdown()
+    finally:
+      unlock(tc.mtx)
+    await tr.waiting
+    doAssert not running.finished and tc.state == csStopping
+    doAssert "&event=stopped" in tr.requests[1] and "&left=0" in tr.requests[1]
+    if finishing:
+      doAssert "&downloaded=4" in tr.requests[1] and tc.pieceMgr.verifiedCount == 1
+    if helperFailure: tr.response = "malformed"
+    tr.gate.complete()
+    await running
+    await serving
+    doAssert tc.state == csStopped and tc.storageMgr.resumeStats().checkpointSaved
+    if helperFailure:
+      doAssert readFile(config.peerCacheDir) == "occupied"
+    else:
+      let history = readPeerHistory(config.peerCacheDir, info.peerCacheKey())
+      doAssert history.found and history.peers.len == 1
+    doAssert readFile(root / "demo" / "data") == "good"
+  finally:
+    if not tr.gate.finished: tr.gate.complete()
+    tc.stopForShutdown()
+    await waitAll(running)
+    listener.close()
+    tr.listener.close()
+    removeDir(root)
+
+proc stalledTracker(stopping, scraping: bool, shutdown = false,
+                    escalate = false): CpsVoidFuture {.cps.} =
   # Hold the HTTP reply indefinitely. Cancellation must interrupt the
   # underlying read and close the socket, including during final shutdown.
   let tr = mockTracker(120, 120)
   let tc = fixture()
   var task: CpsVoidFuture
+  let started = getMonoTime()
   if stopping:
     tc.noteAnnounce(tr.url, teStarted, TrackerResponse(), 10, 60)
-    tc.stop()
+    if shutdown and not escalate: tc.stopForShutdown()
+    else: tc.stop()
     task = tc.finishAnnouncements(true)
   elif scraping:
     tc.metainfo.announce = tr.url
@@ -596,7 +671,18 @@ proc stalledTracker(stopping, scraping: bool): CpsVoidFuture {.cps.} =
       let header = await reader.readLine("\r\n")
       if header.len == 0: break
     if not stopping: tc.stop()
+    if escalate:
+      # Already past the quit budget. Escalating a pause must wake the
+      # active request immediately, not start a fresh grace period.
+      await cpsSleep(800)
+      doAssert not task.finished
+      tc.stopForShutdown()
     await withTimeout(task, 2200)
+    if stopping:
+      let elapsed = (getMonoTime() - started).inMilliseconds
+      echo "silent tracker shutdown=", shutdown, " escalate=", escalate, " ms=", elapsed
+      if shutdown: doAssert elapsed in 400'i64..<1150'i64
+      else: doAssert elapsed >= 1200
     let eof = await withTimeout(stream.read(1), 700)
     doAssert eof.len == 0
   finally:
@@ -621,12 +707,20 @@ try:
   checked(hybridLifecycle(true))
   checked(hybridLifecycle(false, stopOnCompletion = true))
   checked(stopHybridSession())
+  checked(stopHybridSession(shutdown = true))
+  checked(shutdownCheckpoint())
+  checked(shutdownCheckpoint(finishing = true))
+  checked(shutdownCheckpoint(helperFailure = true))
+  echo "PASS: quit drains committed writes, preserves resume and survives an optional history failure"
   checked(lateHybrid())
   echo "PASS: independent primary/alternate tracker clocks, IDs, peer routes, completion and stop"
   echo "PASS: bounded independent scrape timers, stale deadlines and unknown counts"
   checked(stalledTracker(false, false))
   checked(stalledTracker(false, true))
   checked(stalledTracker(true, false))
+  checked(stalledTracker(true, false, shutdown = true))
+  checked(stalledTracker(true, false, shutdown = true, escalate = true))
+  echo "PASS: bounded stopped announce and mid-pause quit wake-up close the tracker socket"
   echo "PASS: independent tracker schedules, completion, startup seeds, magnets and stop"
 finally:
   when defined(testTrackerMt): shutdownMtRuntime(loop)

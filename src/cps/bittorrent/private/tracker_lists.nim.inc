@@ -82,7 +82,7 @@ proc trackerExchangeStats*(client: TorrentClient): TrackerExchangeStats =
   if log != nil:
     result = log.totals
     for event in log.recent: result.recent.add(event)
-    result.activeUrls = log.sources.len
+    result.activeUrls = client.texCandidates.len
     for source in log.sources.values:
       if source.verified: inc result.successfulUrls
   result.enabled = client.config.enableTrackerExchange
@@ -120,11 +120,18 @@ proc trackTex(client: TorrentClient, peer: PeerConn): TrackerExchangeLog =
       log.recordTex(now, "sent", p.cachedAddr, "Sent tracker update", count)
   log
 
-proc noteTexAnnounce(client: TorrentClient, url: string, success: bool, now: float) =
+proc noteTexAnnounce(client: TorrentClient, url: string, success: bool, now: float,
+                     retire: bool) =
   let log = client.texLog
   if log == nil or not client.canExchangeTrackers or client.config.overrideTrackers: return
   log.sources.withValue(url, source):
-    if success:
+    if retire:
+      source.verified = false
+      client.texVerified.excl(url)
+      let index = client.texCandidates.find(url)
+      if index >= 0: client.texCandidates.delete(index)
+      log.recordTex(now, "failed", source.peer, "Removed after repeated announce failures", 1, url)
+    elif success:
       if source.verified: return
       source.verified = true
       log.recordTex(now, "announced", source.peer, "Tracker accepted the announce", 1, url)
@@ -270,7 +277,7 @@ proc receiveTex(client: TorrentClient, peer: PeerConn, payload: string, now: flo
   let policy =
     if not peer.extensions.supportsExtension(ExtLtTrackers): "Tracker exchange is not negotiated"
     elif client.config.overrideTrackers: "Manual tracker list"
-    elif client.texCandidates.len >= TexLimit: "Tracker limit reached"
+    elif log.sources.len >= TexLimit: "Tracker limit reached"
     elif peer.lastTexReceived > 0 and now - peer.lastTexReceived < TexInterval:
       "Updates are limited to one every two minutes"
     else: ""
@@ -297,7 +304,9 @@ proc receiveTex(client: TorrentClient, peer: PeerConn, payload: string, now: flo
   reject(report.nonPublic, "Non-public tracker address")
   var known: HashSet[string]
   if urls.len != 0:
-    for url in collectTrackerUrls(client.metainfo) & client.texCandidates:
+    for url in collectTrackerUrls(client.metainfo):
+      known.incl(normalizedTrackerUrl(url))
+    for url in log.sources.keys:
       known.incl(normalizedTrackerUrl(url))
   var full, added = 0
   for url in urls:
@@ -306,7 +315,7 @@ proc receiveTex(client: TorrentClient, peer: PeerConn, payload: string, now: flo
       continue
     if known.containsOrIncl(normalizedTrackerUrl(url)):
       inc report.duplicate
-    elif client.texCandidates.len >= TexLimit:
+    elif log.sources.len >= TexLimit:
       inc full
     else:
       client.texCandidates.add(url)

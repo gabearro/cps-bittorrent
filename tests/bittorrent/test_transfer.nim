@@ -217,25 +217,35 @@ type UploadAction = enum cancelFast, cancelLegacy, recheck, disconnect, overload
 
 proc overflowWriter(tc: TorrentClient, peer: PeerConn, stream: AsyncStream,
                     reader: BufferedReader, partial: string): CpsVoidFuture {.cps.} =
-  # Three further uploaders and one waiter. A legacy overload must give the
+  # Fill this rate-limited transfer and add one waiter. An overload must give the
   # waiter one grant without returning it to the full peer in the same round.
+  let slots = tc.uploadSlotLimit
+  doAssert slots == 2  # 1 KiB/s shared by one regular and one optimistic grant.
   await lock(tc.mtx)
   try:
-    for i in 0 ..< MaxUnchokedPeers:
+    for i in 0 ..< slots:
       let p = newPeerConn("127.0.0.1", uint16(5600+i), tc.metainfo.info.infoHash,
                           tc.peerId, tc.peerEvents)
       p.state = psActive
       p.peerInterested = true
-      p.amChoking = i == MaxUnchokedPeers - 1
+      p.amChoking = i == slots - 1
       tc.setPeer(p.cachedAddr, p)
     tc.optimisticPeerKey = peer.cachedAddr
-    doAssert tc.unchokedPeerCount == MaxUnchokedPeers
+    doAssert tc.unchokedPeerCount == slots
   finally:
     unlock(tc.mtx)
   # Two more requests than slots. Cancel the accepted requests to drain
   # the writer without waiting for a full block's worth of bandwidth.
   await stream.write(partial.repeat(MaxQueuedUploads))
-  while peer.commands.len < MaxQueuedUploads: await cpsSleep(1)
+  # Wait for the overload decision, including the two excess requests.
+  # A writer can already have moved some of the replies out of commands.
+  while true:
+    await lock(tc.mtx)
+    let choked = peer.amChoking
+    unlock(tc.mtx)
+    if choked: break
+    await cpsSleep(1)
+  doAssert peer.queuedUploadBlocks.len == MaxQueuedUploads
   await stream.write(encodeMessage(cancelMsg(0, 0, BlockSize)) &
                      encodeMessage(cancelMsg(0, 7, 32)).repeat(MaxQueuedUploads - 1))
   let choke = await reader.readFrame()
@@ -243,9 +253,9 @@ proc overflowWriter(tc: TorrentClient, peer: PeerConn, stream: AsyncStream,
   await lock(tc.mtx)
   try:
     doAssert peer.amChoking and tc.optimisticPeerKey.len == 0
-    doAssert tc.unchokedPeerCount == MaxUnchokedPeers
+    doAssert tc.unchokedPeerCount == slots
     tc.refreshUnchokes(epochTime())
-    doAssert not peer.amChoking and tc.unchokedPeerCount == MaxUnchokedPeers
+    doAssert not peer.amChoking and tc.unchokedPeerCount == slots
   finally:
     unlock(tc.mtx)
   let resumed = await reader.readFrame()
@@ -294,9 +304,11 @@ proc testPacedUpload(root: string, action: UploadAction): CpsFuture[bool] {.cps.
   let partial = encodeMessage(requestMsg(0, 7, 32))
   let peer = tc.peers[peerKey("127.0.0.1", 5501)]
   await stream.write(encodeMessage(interestedMsg()) & request & partial)
-  # The second response must still be queued behind the first one.
-  while tc.uploadTokens() > -BlockSize.float / 2 or peer.commands.len < 1:
+  # The writer can prefetch the second response before it suspends on the
+  # first debit. Both reservations survive that move out of the channel.
+  while tc.uploadTokens() > -BlockSize.float / 2 or peer.queuedUploadBlocks.len < 2:
     await cpsSleep(1)
+  doAssert peer.queuedUploadBlocks == @[(0, 0, BlockSize), (0, 7, 32)]
   doAssert tc.pieceMgr.uploaded == 0
   if action == overloadLegacy:
     await tc.overflowWriter(peer, stream, reader, partial)

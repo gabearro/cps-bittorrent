@@ -64,7 +64,8 @@ proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
     return
   q.noteRate(read = data.len)
   let response = data.substr(0, request.length - 1)
-  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: move(data)))
+  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: move(data)),
+                request.length)
   await client.deliverRead(request, response)
 
 proc retireDiskPiece(client: TorrentClient, job: DiskPiece,
@@ -232,7 +233,7 @@ proc issueBatch(client: TorrentClient) =
 
 proc issueReads(client: TorrentClient): CpsVoidFuture {.cps.} =
   # Alternate playback and upload reads. On an upload cache miss, the
-  # outstanding read can populate up to eight 16 KiB responses.
+  # outstanding read can populate up to sixteen 16 KiB responses.
   let q = client.disk
   while q.playback.len > 0 and (q.uploads.len == 0 or not q.preferUpload):
     let ticket = q.playback.peekFirst()
@@ -261,7 +262,7 @@ proc issueReads(client: TorrentClient): CpsVoidFuture {.cps.} =
       inc q.stats.cacheMisses
       let span = client.pieceMgr.info.pieceSpanSize(request.index)
       q.reading = submitRead(client.storageMgr, request.index, request.offset,
-                             request.length, span, q.speculativeBytes())
+                             request.length, span, q.speculativeBytes(request.length, request.offset))
       q.preferRead = false
       q.watchDisk(q.reading)
       return
@@ -385,10 +386,7 @@ proc pieceAdmission(client: TorrentClient, pi, incoming: int, web: bool,
   if client.state != csDownloading:
     if q.pendingPressure[web]: q.dropTicket(web)
     return
-  if q.full:
-    if q.pendingPressure[web]: q.dropTicket(web)
-    return q.space.wait()
-  if q.resources == nil: return
+  if q.resources == nil and not q.full: return
   let pm = client.pieceMgr
   if pm != nil and pi >= 0 and pi < pm.totalPieces:
     let piece = addr pm.pieces[pi]
@@ -405,6 +403,13 @@ proc pieceAdmission(client: TorrentClient, pi, incoming: int, web: bool,
             (pi, offset) notin peer.activeRequests:
           if q.pendingPressure[web]: q.dropTicket(web)
           return
+      # Only a completing response can consume a disk slot. Drain already
+      # requested partial blocks and stale replies while verification is
+      # busy, so they cannot stall unrelated messages on the shared inbox.
+      if q.full:
+        if q.pendingPressure[web]: q.dropTicket(web)
+        return q.space.wait()
+      if q.resources == nil: return
       result = q.resources.reservePending(q.tickets[web], piece.totalLength)
       q.pendingPressure[web] = result != nil
       if result == nil: q.credits[web] = piece.totalLength

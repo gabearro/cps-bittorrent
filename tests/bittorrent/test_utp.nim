@@ -106,6 +106,29 @@ block test_syn_packet:
   assert decoded.seqNr == 1
   echo "PASS: makeSynPacket"
 
+block test_syn_requires_current_ack:
+  for opening in [1'u16, high(uint16)]:
+    let client = newUtpSocket(122)
+    let remote = newUtpSocket(0)
+    client.seqNr = opening
+    let reply = remote.processIncoming(client.makeSynPacket()).response
+    let started = client.lastRecvTime
+    let window = client.wndSize
+    for mistake in 0 .. 2:
+      var wrong = decodeHeader(reply)
+      case mistake
+      of 0: inc wrong.connectionId
+      of 1: inc wrong.ackNr
+      else: dec wrong.ackNr
+      wrong.windowSize = 0
+      doAssert not client.processIncoming(encodeHeader(wrong)).stateChanged
+      wrong.packetType = StReset
+      doAssert not client.processIncoming(encodeHeader(wrong)).stateChanged
+      doAssert client.state == usSynSent and client.ackNr == 0
+      doAssert client.lastRecvTime == started and client.wndSize == window
+    doAssert client.processIncoming(reply).stateChanged and client.state == usConnected
+  echo "PASS: stale STATE and RESET cannot change a pending SYN, including at sequence wrap"
+
 block test_state_packet:
   let sock = newUtpSocket(300)
   sock.ackNr = 5

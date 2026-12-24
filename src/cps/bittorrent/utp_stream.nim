@@ -15,24 +15,35 @@ import cps/private/platform
 import cps/private/concurrent_table
 import utp
 import network_route
-from utils import unmapIpv4, canonicalizeIpv6
+from utils import unmapIpv4, canonicalizeIpv6, btRand
 
 const
   UtpMaxPayload* = MaxPacketSize - UtpHeaderSize  ## Max data bytes per uTP packet
   UtpConnectTimeoutMs* = 3000  ## Default uTP connect timeout
   UtpAcceptBacklogSize* = 16   ## Max pending connections queued before accept
   ReceiveBurstPackets = 64      # Give command pipes and timers a turn under sustained DATA
+  MaxBurstUs = 2000             # Also yield when individual socket operations are slow
   CloseGraceMs = 10_000         # Absolute limit, even with live zero-window updates
   MaxClosingRoutes = 64
   MaxClosingBytes = 4 * 1024 * 1024
   HasBurstEnd = compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil))
   RouteGraceMs = 600            # Bound a shared listener's wait for the first handshake
   RouteCheckMs = 20
+  # With unsolicited connections off, a SYN can beat its BEP 55 CONNECT.
+  # Keep only a bounded number of headers, never a socket, stream or timer.
+  MaxEarlySyns = 512
+  MaxIntroductions = 512
+  MaxSynBytes = 128
+  SynRetentionSec = 30.0
   # A ready writer may run twice per I/O poll. Keep a single sender from
   # overrunning a loopback receiver after a large window update.
   SendBurstPackets = when declared(onRecvBurst): ReceiveBurstPackets div 2 else: 64
 
 type
+  UtpEndpoint = (string, int)
+  EarlySyn = tuple[packet: string, received: float]
+  Introduction = tuple[swarm: array[20, byte], since, until: float]
+
   UtpIncomingWins* = object of AsyncIoError
     ## Crossed SYNs elected the peer's stream, which will arrive via utpAccept.
 
@@ -41,10 +52,14 @@ type
     sock: UtpSocket
     remoteIp*: string
     remotePort*: int
+    incomingSynAt*: float     ## First accepted SYN, before backlog and shared listener routing
+    introducedSwarms*: seq[array[20, byte]] ## Only these wire hashes may route a restricted SYN.
     readWaiter: CpsFuture[string]
     readWaiterSize: int
     connectWaiter: CpsFuture[UtpStream]
     routeUntil: float          # Fresh inbound SYN, before the first reply
+    crossedBy: UtpStream       # Winning inbound whose torrent is still unknown
+    routeGraceMs: int          # One bounded wait per outbound dial
     writeWaiter: CpsVoidFuture
     writeScheduled: bool
     writePending: string       ## Unsent data waiting for window space
@@ -59,6 +74,7 @@ type
 
   UtpManager* = ref object
     route*: NetworkRoute
+    sharedListener*: bool      ## Set before accepting streams for multiple torrents.
     udpSock*: UdpSocket
     port*: int                                    ## Local UDP port (for advertising in extension handshake)
     domain: Domain                                ## Socket domain (AF_INET or AF_INET6)
@@ -66,6 +82,11 @@ type
     closing: Table[string, ClosingRoute]  # Reactor-only terminal DATA and FIN retries
     closingBytes: int
     routing: Table[(string, int), UtpStream] # Latest pending inbound per endpoint, reactor only
+    introductionsOnly: bool
+    nextIntroductionSweep: float
+    earlySyns: Table[UtpEndpoint, EarlySyn]
+    synOrder: Deque[tuple[key: UtpEndpoint, received: float]]
+    introductions: OrderedTable[UtpEndpoint, seq[Introduction]]
     nextConnId: Atomic[uint16]  ## Atomic for thread-safe allocation from CPS workers
     closed*: bool
     acceptWaiter: CpsFuture[UtpStream]  ## Single accept waiter (one accept loop)
@@ -138,8 +159,24 @@ proc newUtpStream*(mgr: UtpManager, sock: UtpSocket, ip: string, port: int): Utp
   result.writeProc = utpStreamWrite
   result.closeProc = utpStreamClose
 
+var lastManagerBase: Atomic[uint16]
+
+proc newManagerBase(): uint16 =
+  # A restarted listener can get the previous socket's delayed STATE.
+  # Pick a new random ID pair even for managers created on different
+  # workers in the same clock tick. The hot dial path stays per manager.
+  var previous = lastManagerBase.load(moRelaxed)
+  while true:
+    result = uint16((1 + btRand(32767)) * 2)
+    if result != previous and lastManagerBase.compareExchange(previous, result, moRelaxed, moRelaxed):
+      return
+
 proc allocConnId(mgr: UtpManager): uint16 =
-  result = mgr.nextConnId.fetchAdd(2, moRelaxed)  # recv and send IDs differ by 1
+  # Receive and send IDs differ by one. Keep zero available for a
+  # crossed inbound SYN with ID 65535, which wins the wire tie-break.
+  while true:
+    result = mgr.nextConnId.fetchAdd(2, moRelaxed)
+    if result != 0: break
 
 proc sendPacket(mgr: UtpManager, data: string, ip: string, port: int) =
   ## Fire-and-forget UDP send.
@@ -185,12 +222,73 @@ proc removeConnection(mgr: UtpManager, connId: uint16, ip: string, port: int) {.
     let key = utpConnKey(connId, ip, port)
     mgr.connections.del(key)
 
+proc setIncomingPeersEnabled*(mgr: UtpManager, enabled: bool) =
+  ## A disabled listener still carries outbound traffic and negotiated
+  ## introductions. The owner of a shared manager sets this once per change.
+  if mgr == nil: return
+  mgr.ensureOnReactor(proc() =
+    if mgr.closed or mgr.introductionsOnly == not enabled: return
+    mgr.introductionsOnly = not enabled
+    mgr.earlySyns.clear()
+    mgr.synOrder.clear()
+    mgr.introductions.clear()
+  )
+
+proc makeRoom[T](entries: var OrderedTable[UtpEndpoint, T], limit: int) =
+  if entries.len < limit: return
+  var oldest: UtpEndpoint
+  for key in entries.keys:
+    oldest = key
+    break
+  entries.del(oldest)
+
+proc permittedSwarms(mgr: UtpManager, key: UtpEndpoint, received: float): seq[array[20, byte]] =
+  if key in mgr.introductions:
+    for grant in mgr.introductions[key]:
+      if received >= grant.since and received < grant.until:
+        result.add(grant.swarm)
+
+proc forgetOldestSyn(mgr: UtpManager) =
+  # A newer request from the same endpoint may already own the slot.
+  # Evict in constant time even under a burst of unrelated SYNs.
+  let old = mgr.synOrder.popFirst()
+  if old.key in mgr.earlySyns and mgr.earlySyns[old.key].received == old.received:
+    mgr.earlySyns.del(old.key)
+
+proc expireIntroductions(mgr: UtpManager, now: float) =
+  if now < mgr.nextIntroductionSweep: return
+  mgr.nextIntroductionSweep = now + 2.0
+  while mgr.synOrder.len != 0 and now - mgr.synOrder.peekFirst().received >= SynRetentionSec:
+    mgr.forgetOldestSyn()
+  var expired: seq[UtpEndpoint]
+  for key, grants in mgr.introductions.mpairs:
+    for i in countdown(grants.high, 0):
+      if now >= grants[i].until: grants.del(i)
+    if grants.len == 0: expired.add(key)
+  for key in expired: mgr.introductions.del(key)
+
 # ============================================================
 # Packet dispatch
 # ============================================================
 
+proc awaitingRoute(stream: UtpStream): bool {.inline.} =
+  let winner = stream.crossedBy
+  if winner == nil: return false
+  if winner.routeUntil > 0 and
+      epochTime() < winner.incomingSynAt + stream.routeGraceMs.float / 1000:
+    return true
+  # A further SYN cannot keep postponing the same dial.
+  stream.crossedBy = nil
+  stream.routeGraceMs = 0
+
 proc wakeConnectWaiter(stream: UtpStream) =
   if stream.connectWaiter != nil:
+    # A peer can answer our previous SYN while its winning inbound is
+    # still being routed. Process packets normally and delay handoff so
+    # the matching torrent can retire its dial first.
+    if stream.awaitingRoute():
+      discard getEventLoop().registerTimer(RouteCheckMs, proc() = stream.wakeConnectWaiter())
+      return
     let cw = stream.connectWaiter
     stream.connectWaiter = nil
     dispatchDeferred(stream.manager, proc() =
@@ -201,6 +299,7 @@ proc wakeConnectWaiter(stream: UtpStream) =
     )
 
 proc failConnectWaiter(stream: UtpStream, msg: string, incomingWins = false) =
+  stream.crossedBy = nil
   if stream.connectWaiter != nil:
     let cw = stream.connectWaiter
     stream.connectWaiter = nil
@@ -281,6 +380,8 @@ proc sendBurst(stream: UtpStream, data: string, offset: int): int =
   # A new receive window can admit a megabyte at once. Yield between
   # bursts so local UDP buffers can drain and other streams can run.
   var remaining = if stream.manager.reactorLoop == nil: high(int) else: SendBurstPackets
+  let limited = stream.manager.reactorLoop != nil
+  let started = if limited: getMonoTime() else: MonoTime()
   result = offset
   while result < data.len and remaining > 0:
     let avail = stream.sock.sendWindowAvailable()
@@ -291,6 +392,8 @@ proc sendBurst(stream: UtpStream, data: string, offset: int): int =
     stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
     result += chunkLen
     dec remaining
+    if limited and result < data.len and (getMonoTime() - started).inMicroseconds >= MaxBurstUs:
+      break
 
 proc schedulePendingWrite(stream: UtpStream)
 
@@ -411,7 +514,7 @@ proc flush(ack: var BurstAck) {.inline.} =
     ack = default(BurstAck)
 
 proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
-                    pending: var BurstAck) =
+                    pending: var BurstAck, originalSynAt = 0.0) =
   ## Route an incoming UDP packet to the correct UtpStream by connection ID.
   if mgr.closed or data.len < UtpHeaderSize:
     pending.flush()
@@ -484,7 +587,8 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
       if stream.sock.state == usConnected:
         stream.wakeConnectWaiter()
       elif stream.sock.state in {usDestroyed, usReset}:
-        stream.teardownStream("uTP " & $stream.sock.state,
+        stream.teardownStream(if stream.sock.state == usReset: "uTP connection reset by peer"
+                              else: "uTP connection closed",
                               remoteFin = stream.sock.state == usDestroyed)
         removeConnection(mgr, stream.sock.connectionId, stream.remoteIp, stream.remotePort)
 
@@ -503,66 +607,134 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
         mgr.sendPacket(stream.sock.makeStatePacket(), srcIp, srcPort)
       return
 
+    let now = epochTime()
+    var synAt = if originalSynAt > 0: originalSynAt else: now
+    let endpoint = (srcIp, srcPort)
+    var scopes: seq[array[20, byte]]
+    if mgr.introductionsOnly:
+      if hdr.version != UtpVersion: return
+      var first = originalSynAt == 0
+      if originalSynAt == 0 and endpoint in mgr.earlySyns:
+        let previous = mgr.earlySyns[endpoint]
+        let old = decodeHeader(previous.packet)
+        if old.connectionId == hdr.connectionId and old.seqNr == hdr.seqNr and
+            now - previous.received < SynRetentionSec:
+          # A retransmission must not acquire a newer request's permission.
+          synAt = previous.received
+          first = false
+      scopes = mgr.permittedSwarms(endpoint, synAt)
+      if scopes.len == 0:
+        # A plain inbound attempt cannot interrupt an outbound dial, receive
+        # STATE, or start a BitTorrent/MSE handshake. Retain the first copy
+        # of a retransmitted SYN so it cannot inherit a later rendezvous.
+        if first and data.len <= MaxSynBytes:
+          if mgr.synOrder.len >= MaxEarlySyns: mgr.forgetOldestSyn()
+          mgr.synOrder.addLast((endpoint, synAt))
+          mgr.earlySyns[endpoint] = (data, synAt)
+        return
+
+    # Never acknowledge a new stream or retire a crossed dial unless the
+    # listener can take it. Leave the SYN unanswered so a retransmission
+    # can succeed once the backlog drains. Existing streams still ACK above.
+    if mgr.acceptWaiter == nil and mgr.acceptBacklog.len >= UtpAcceptBacklogSize:
+      return
+
     # Crossed SYNs must elect the same initiating stream on both sides.
     # Compare wire values first: NAT can rewrite the source port. The
-    # timestamp distinguishes fresh managers that both start at ID 1000.
-    var existingOutgoing: UtpStream = nil
-    var existingKey: string = ""
-    for (k, s) in mgr.connections.snapshotPairs():
+    # timestamp disambiguates two initiators that chose the same ID.
+    # Compare every pending SYN at this endpoint. Table iteration order
+    # cannot decide which of several torrents owns the connection.
+    var crossed: seq[UtpStream]
+    for (_, s) in mgr.connections.snapshotPairs():
       if s.remoteIp == srcIp and s.remotePort == srcPort and
-         s.connectWaiter != nil and s.sock.state == usSynSent and
+         s.connectWaiter != nil and not s.connectWaiter.finished and s.sock.state == usSynSent and
          s.sock.outBuffer.len > 0:
         let local = decodeHeader(s.sock.outBuffer.peekFirst().data)
         if (local.connectionId, local.timestamp, local.seqNr, mgr.port) >
             (hdr.connectionId, hdr.timestamp, hdr.seqNr, srcPort):
           return
-        existingOutgoing = s
-        existingKey = k
-        break
+        crossed.add(s)
 
     let sock = newUtpSocket(connId, mgr.receiveLimit)
     let newStream = newUtpStream(mgr, sock, srcIp, srcPort)
+    newStream.incomingSynAt = synAt
+    newStream.introducedSwarms = move scopes
     mgr.connections[synKey] = newStream
 
     var res: tuple[response: string, payload: string, stateChanged: bool]
     try:
-      res = sock.processIncoming(data)
+      res = sock.processIncoming(data, receivedAt = synAt)
     except CatchableError:
       mgr.connections.del(synKey)
       return
     if mgr.closing.len != 0: mgr.forgetClosing(synKey)
+    if mgr.introductionsOnly:
+      mgr.introductions.del(endpoint)
+      mgr.earlySyns.del(endpoint)
 
     if res.response.len > 0:
       mgr.sendPacket(res.response, srcIp, srcPort)
 
-    if existingOutgoing != nil:
+    newStream.routeUntil = epochTime() + RouteGraceMs.float / 1000
+    mgr.routing[(srcIp, srcPort)] = newStream
+    if crossed.len == 1 and not mgr.sharedListener and not mgr.introductionsOnly:
       # BEP 55 simultaneous open: both sides sent SYN at the same time.
       # Cancel our outgoing attempt so it fails fast (instead of waiting for
       # the 8s timeout) and let the incoming stream proceed through the
       # normal utpAccept → handleIncomingPeer path. The handleIncomingPeer
       # race handler will detect the stale outgoing peer and replace it.
+      let existingOutgoing = crossed[0]
       utpLog("SIMULTANEOUS-OPEN: incoming SYN from " & srcIp & ":" & $srcPort &
         " cancelling outgoing connId=" & $existingOutgoing.sock.connectionId)
       existingOutgoing.sock.state = usReset
       existingOutgoing.failConnectWaiter("uTP simultaneous open — incoming wins", incomingWins = true)
-      mgr.connections.del(existingKey)
-    if mgr.acceptWaiter != nil or mgr.acceptBacklog.len < UtpAcceptBacklogSize:
-      newStream.routeUntil = epochTime() + RouteGraceMs.float / 1000
-      mgr.routing[(srcIp, srcPort)] = newStream
+      removeConnection(mgr, existingOutgoing.sock.connectionId, srcIp, srcPort)
+    else:
+      # SYNs contain no torrent identity. The shared listener can cancel
+      # the matching dial after reading the handshake. An unrelated one
+      # resumes on first reply, close or expiry of the brief routing grace.
+      for dial in crossed:
+        if dial.crossedBy == nil and dial.routeGraceMs > 0:
+          dial.crossedBy = newStream
     if mgr.acceptWaiter != nil:
       let aw = mgr.acceptWaiter
       mgr.acceptWaiter = nil
       dispatchDeferred(mgr, proc() =
         aw.complete(newStream)
       )
-    elif mgr.acceptBacklog.len < UtpAcceptBacklogSize:
+    else:
       # Queue for a future accept call.
       mgr.acceptBacklog.addLast(newStream)
-    else:
-      # Backlog full — reset
-      let resetPkt = sock.makeResetPacket()
-      mgr.sendPacket(resetPkt, srcIp, srcPort)
-      removeConnection(mgr, connId, srcIp, srcPort)
+
+proc allowIntroducedPeer*(mgr: UtpManager, ip: string, port: uint16,
+                          swarm: array[20, byte], since, until: float) =
+  ## Admit one SYN for a validated relay introduction. The client must
+  ## still verify the original SYN time and wire hash under its own lock.
+  if mgr == nil or port == 0 or since >= until: return
+  let host = if ':' in ip: unmapIpv4(canonicalizeIpv6(ip)) else: ip
+  mgr.ensureOnReactor(proc() =
+    if mgr.closed or not mgr.introductionsOnly: return
+    let key = (host, port.int)
+    if key notin mgr.introductions: mgr.introductions.makeRoom(MaxIntroductions)
+    var grants = mgr.introductions.getOrDefault(key)
+    for i in countdown(grants.high, 0):
+      if grants[i].swarm == swarm: grants.del(i)
+    if grants.len >= 4: grants.delete(0)
+    grants.add((swarm, since, until))
+    mgr.introductions[key] = move grants
+    # Packet dispatch happens only on the owning reactor, including when
+    # the relay belongs to a different transfer sharing this UDP socket.
+    if key in mgr.earlySyns:
+      let received = mgr.earlySyns[key].received
+      if received >= since and received < until and epochTime() - received < SynRetentionSec:
+        # Own the bytes across del(). A borrowed tuple can point into the
+        # deleted table entry under ARC when a SYN beats CONNECT.
+        let packet = move mgr.earlySyns[key].packet
+        mgr.earlySyns.del(key)
+        var ack: BurstAck
+        mgr.dispatchPacket(packet, host, port.int, ack, received)
+        ack.flush()
+  )
 
 # ============================================================
 # Manager lifecycle
@@ -599,7 +771,7 @@ proc newUtpManager*(listenPort: int = 0, domain: Domain = AF_INET,
     acceptBacklog: initDeque[UtpStream](),
     reactorLoop: nil
   )
-  result.nextConnId.store(1000, moRelaxed)
+  result.nextConnId.store(newManagerBase(), moRelaxed)
   result.connections = initConcurrentTable[string, UtpStream]()
   # If dual stack is unavailable, let the caller retry on IPv4. Release
   # the unbound socket on any setup failure, including a busy listen port.
@@ -617,8 +789,10 @@ proc newUtpManager*(listenPort: int = 0, domain: Domain = AF_INET,
     result.udpSock.close()
     raise
 
-proc start*(mgr: UtpManager) =
+proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
   ## Start the uTP manager: receive packets and check timeouts.
+  ## Limit each receive turn by both packet count and, where supported
+  ## by the reactor, elapsed microseconds including synchronous replies.
 
   # Persistent UDP read callback
   let loop = getEventLoop()
@@ -634,7 +808,10 @@ proc start*(mgr: UtpManager) =
     except CatchableError:
       discard
     pending.flush()
-  when HasBurstEnd:
+  when compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil, MaxBurstUs)):
+    mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket,
+      proc() = pending.flush(), receiveBudgetUs)
+  elif HasBurstEnd:
     mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket,
       proc() = pending.flush())
   elif declared(onRecvBurst):
@@ -647,6 +824,8 @@ proc start*(mgr: UtpManager) =
   proc checkTimeouts() {.closure.} =
     if mgr.closed:
       return
+    if mgr.synOrder.len != 0 or mgr.introductions.len != 0:
+      mgr.expireIntroductions(epochTime())
     # Snapshot keys atomically — worker threads may call utpConnect/
     # removeConnection concurrently via CPS continuations.
     let keys = mgr.connections.snapshotKeys()
@@ -658,6 +837,7 @@ proc start*(mgr: UtpManager) =
       var stream: UtpStream
       if not mgr.connections.tryGet(cKey, stream):
         continue  # Removed concurrently
+      if stream.sock.state == usSynSent and stream.awaitingRoute(): continue
       stream.probeClosedWindow()
       let retransmits = stream.sock.checkTimeouts()
       if retransmits.len > 0:
@@ -692,7 +872,12 @@ proc close*(mgr: UtpManager) =
   mgr.acceptBacklog.clear()
   # close() can run on a worker. Dispose of the reactor's terminal routes
   # there too. The closed flag already prevents any further retries.
-  mgr.ensureOnReactor(proc() = mgr.clearClosing())
+  mgr.ensureOnReactor(proc() =
+    mgr.clearClosing()
+    mgr.earlySyns.clear()
+    mgr.synOrder.clear()
+    mgr.introductions.clear()
+  )
   let closeKeys = mgr.connections.snapshotKeys()
   for cKey in closeKeys:
     var stream: UtpStream
@@ -762,6 +947,7 @@ proc startDial(mgr: UtpManager, ip: string, port, timeoutMs: int,
   if timeoutMs >= 5000:
     sock.rto = 500
   stream.connectWaiter = dial
+  stream.routeGraceMs = min(RouteGraceMs, timeoutMs div 4)
   mgr.connections[cKey] = stream
   let timer = getEventLoop().registerTimer(timeoutMs, proc() =
     if not dial.finished:
@@ -774,7 +960,7 @@ proc startDial(mgr: UtpManager, ip: string, port, timeoutMs: int,
       mgr.ensureOnReactor(proc() = stream.abandonDial(cKey))
   )
   let incoming = if preferIncoming: mgr.routing.getOrDefault((ip, port)) else: nil
-  stream.sendOpeningSyn(incoming, min(RouteGraceMs, timeoutMs div 4))
+  stream.sendOpeningSyn(incoming, stream.routeGraceMs)
 
 proc utpConnect*(mgr: UtpManager, ip: string, port: int,
                  timeoutMs: int = UtpConnectTimeoutMs, preferIncoming = false): CpsFuture[UtpStream] =

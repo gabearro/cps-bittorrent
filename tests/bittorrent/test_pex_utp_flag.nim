@@ -1,80 +1,50 @@
-## Tests for PEX uTP capability flag correctness.
-## Verifies that the pexUtp flag is only set based on proven remote capability,
-## not based on local utpManager presence.
+## Inspect actual BEP 11 messages. A local uTP manager is available even to
+## TCP connections, so its presence says nothing about the remote endpoint.
+include cps/bittorrent/client
 
-import cps/bittorrent/peer
-import cps/bittorrent/pex
+proc addMember(tc: TorrentClient, ip: string, port: uint16): PeerConn =
+  result = newPeerConn(ip, port, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
+  result.state = psActive
+  result.wasConnected = true
+  tc.setPeer(result.cachedAddr, result)
 
-block: # transport == ptTcp without pexHasUtp should NOT have uTP flag
-  var peer = PeerConn(
-    ip: "10.0.0.1",
-    port: 6881,
-    transport: ptTcp,
-    pexHasUtp: false,
-    pexFlags: 0
-  )
-  # Simulate the PEX flag building logic from client.nim
-  var f: uint8 = 0
-  if peer.transport == ptUtp or peer.pexHasUtp:
-    f = f or uint8(pexUtp)
+proc announcement(receiver: PeerConn): PexMessage =
+  doAssert receiver.commands.len == 1
+  let frame = receiver.commands.tryRecv().unsafeGet()
+  doAssert frame.id == msgExtended and frame.extId == 7
+  decodePexMessage(frame.extPayload)
 
-  assert (f and uint8(pexUtp)) == 0,
-    "TCP peer without pexHasUtp should NOT have uTP flag"
-  echo "PASS: TCP peer without uTP evidence has no uTP flag"
+let info = TorrentInfo(name: "pex", pieceLength: 4, totalLength: 4,
+  files: @[FileEntry(path: "pex", length: 4)], pieces: repeat('x', 20))
+let tc = newTorrentClient(TorrentMetainfo(info: info))
+tc.config.enablePex = true
+tc.state = csDownloading
+let receiver = tc.addMember("127.0.0.1", 6100)
+receiver.peerSupportsExtensions = true
+receiver.extensions.decodeExtHandshake("d1:md6:ut_pexi7eee")
 
-block: # transport == ptUtp should have uTP flag
-  var peer = PeerConn(
-    ip: "10.0.0.2",
-    port: 6881,
-    transport: ptUtp,
-    pexHasUtp: false,
-    pexFlags: 0
-  )
-  var f: uint8 = 0
-  if peer.transport == ptUtp or peer.pexHasUtp:
-    f = f or uint8(pexUtp)
+let tcpPeer = tc.addMember("127.0.0.1", 6101)
+tcpPeer.transport = ptTcp
+tcpPeer.peerUploadOnly = true
+tcpPeer.utpManager = UtpManager()  # Inert, no socket.
+let utpPeer = tc.addMember("::1", 6102)
+utpPeer.transport = ptUtp
+utpPeer.utpManager = tcpPeer.utpManager
 
-  assert (f and uint8(pexUtp)) != 0,
-    "uTP peer should have uTP flag"
-  echo "PASS: uTP transport peer gets uTP flag"
+let now = getMonoTime()
+tc.runPexUpdate(now)
+let initial = receiver.announcement()
+doAssert initial.added == @[(tcpPeer.ip, tcpPeer.port)]
+doAssert initial.addedFlags == @[uint8(pexOutgoing) or uint8(pexSeedOnly)]
+doAssert initial.added6 == @[(utpPeer.ip, utpPeer.port)]
+doAssert initial.added6Flags == @[uint8(pexOutgoing) or uint8(pexUtp)]
 
-block: # TCP peer with pexHasUtp (from PEX discovery) should have uTP flag
-  var peer = PeerConn(
-    ip: "10.0.0.3",
-    port: 6881,
-    transport: ptTcp,
-    pexHasUtp: true,
-    pexFlags: uint8(pexUtp)
-  )
-  var f: uint8 = 0
-  if peer.transport == ptUtp or peer.pexHasUtp:
-    f = f or uint8(pexUtp)
-
-  assert (f and uint8(pexUtp)) != 0,
-    "TCP peer with PEX uTP hint should have uTP flag"
-  echo "PASS: TCP peer with PEX uTP hint gets uTP flag"
-
-block: # BUG REGRESSION: utpManager != nil should NOT cause uTP flag
-  # The old code was: if p.transport == ptUtp or p.utpManager != nil
-  # This always set pexUtp when uTP was enabled locally, even for TCP peers.
-  # The fix: if p.transport == ptUtp or p.pexHasUtp
-  var peer = PeerConn(
-    ip: "10.0.0.4",
-    port: 6881,
-    transport: ptTcp,
-    pexHasUtp: false,
-    pexFlags: 0
-  )
-  # Even with utpManager set (local property), no uTP flag should be set
-  # because we only check peer.transport and peer.pexHasUtp now.
-  var f: uint8 = 0
-  # Old buggy logic would be: if peer.transport == ptUtp or peer.utpManager != nil
-  # New correct logic:
-  if peer.transport == ptUtp or peer.pexHasUtp:
-    f = f or uint8(pexUtp)
-
-  assert (f and uint8(pexUtp)) == 0,
-    "TCP peer without proven uTP capability should NOT get uTP flag"
-  echo "PASS: regression - local utpManager does not inflate uTP flag"
-
-echo "ALL PEX UTP FLAG TESTS PASSED"
+# A flag-only change for the same TCP endpoint must reach the next delta.
+tcpPeer.pexHasUtp = true
+tcpPeer.pexFlags = uint8(pexUtp)
+tc.runPexUpdate(now + initDuration(milliseconds = PexIntervalMs))
+let update = receiver.announcement()
+doAssert update.added == @[(tcpPeer.ip, tcpPeer.port)]
+doAssert update.addedFlags == @[uint8(pexOutgoing) or uint8(pexSeedOnly) or uint8(pexUtp)]
+doAssert update.added6.len == 0 and update.dropped.len == 0 and update.dropped6.len == 0
+echo "PASS: PEX advertises uTP only for a uTP transport or a remote capability hint"

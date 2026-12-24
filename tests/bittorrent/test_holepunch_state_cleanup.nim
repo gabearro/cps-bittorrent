@@ -1,79 +1,100 @@
-## Tests for holepunch state cleanup on peer disconnect.
-## Verifies that holepunchInFlight, holepunchBackoff, and holepunchRelayByTarget
-## are pruned when peers disconnect.
+## Drive pekDisconnected through the real client. An endpoint can be a
+## pending target and an introducer for other endpoints at the same time.
+include cps/bittorrent/client
+include holepunch_fixture
 
-import std/[tables, sets]
-import cps/bittorrent/peer
-import cps/bittorrent/pex
-import cps/bittorrent/holepunch
+proc fixture(): TorrentClient =
+  let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
+    files: @[FileEntry(path: "demo", length: 4)], pieces: repeat('x', 20))
+  localClient(TorrentMetainfo(info: info))
 
-# Simulate the cleanup logic that should happen in handlePeerEvent(pekDisconnected).
-# We test this in isolation without full client machinery.
+proc disconnect(tc: TorrentClient, peer: PeerConn, generation: uint32) =
+  runCps(lock(tc.mtx))
+  try:
+    let task = tc.handlePeerEvent(PeerEvent(kind: pekDisconnected,
+      peerAddr: peer.cachedAddr, connGeneration: generation))
+    runCps(task)
+    task.read()
+  finally:
+    unlock(tc.mtx)
 
-block test_holepunchInFlight_pruned_on_disconnect:
-  var holepunchInFlight: HashSet[string]
-  holepunchInFlight.incl("[2001:db8::1]:6881")
-  holepunchInFlight.incl("10.0.0.1:6881")
+const
+  flags = uint8(pexUtp) or uint8(pexHolepunch)
+  other = "192.0.2.3:6881"
+  shared = "192.0.2.4:6999"
+  exclusive = "[2001:db8::5]:6881"
 
-  # Simulate disconnect of the IPv6 peer
-  let key = "[2001:db8::1]:6881"
-  holepunchInFlight.excl(key)
-  assert key notin holepunchInFlight
-  assert "10.0.0.1:6881" in holepunchInFlight
-  echo "PASS: holepunchInFlight pruned on disconnect"
+discard getEventLoop()
 
-block test_holepunchRelayByTarget_pruned_when_relay_disconnects:
-  var holepunchRelayByTarget: Table[string, HashSet[string]]
-  # Target A uses relays R1, R2; Target B uses relay R1; Target C uses relay R3
-  holepunchRelayByTarget["10.0.0.2:6881"] = [
-    "10.0.0.100:6881", "10.0.0.200:6881"].toHashSet  # R1 + R2
-  holepunchRelayByTarget["10.0.0.3:6881"] = [
-    "10.0.0.100:6881"].toHashSet  # R1 only
-  holepunchRelayByTarget["10.0.0.4:6881"] = [
-    "10.0.0.300:6881"].toHashSet  # R3
+block staleDisconnectThenRealEof:
+  let tc = fixture()
+  let peer = newPeerConn("2001:db8::1", 6881, tc.metainfo.info.infoHash,
+    tc.peerId, tc.peerEvents, tc.localExtensions)
+  peer.connGeneration = 2
+  peer.wasConnected = true
+  peer.state = psActive
+  peer.bytesUploaded = 1
+  tc.setPeer(peer.cachedAddr, peer)
+  inc tc.connectedPeerCount
+  let key = peer.cachedAddr
+  let now = epochTime()
+  tc.pexPeerFlags[key] = flags
+  tc.pexPeerFlags[other] = uint8(pexEncryption)
+  tc.hp.markInFlight(key, now)
+  tc.hp.markInFlight(other, now)
+  tc.hp.recordRelay(shared, key, now)
+  tc.hp.recordRelay(shared, other, now)
+  tc.hp.recordRelay(exclusive, key, now)
+  tc.hp.recordAttempt(exclusive, key, now, peer.connGeneration)
+  # An unhinted DHT rendezvous does not appear in the inverse PEX index.
+  let probe = "192.0.2.6:7000"
+  tc.hp.recordAttempt(probe, key, now, peer.connGeneration, unconfirmed = true)
 
-  # Relay R1 disconnects — excl from all sets, delete empty sets
-  let disconnectedRelay = "10.0.0.100:6881"
-  var emptyTargets: seq[string]
-  for target, relays in holepunchRelayByTarget.mpairs:
-    relays.excl(disconnectedRelay)
-    if relays.len == 0:
-      emptyTargets.add(target)
-  for t in emptyTargets:
-    holepunchRelayByTarget.del(t)
+  tc.disconnect(peer, 1)
+  doAssert tc.peers[key] == peer and tc.connectedPeerCount == 1
+  doAssert tc.pexPeerFlags[key] == flags and tc.hp.isInFlight(key)
+  doAssert tc.hp.expectedFrom(exclusive, key, now) and tc.hp.expectedFrom(probe, key, now)
+  doAssert tc.hp.hasRoute(shared, key)
 
-  # Target A still has R2
-  assert "10.0.0.2:6881" in holepunchRelayByTarget
-  assert holepunchRelayByTarget["10.0.0.2:6881"].len == 1
-  assert "10.0.0.200:6881" in holepunchRelayByTarget["10.0.0.2:6881"]
-  # Target B had only R1 — should be removed
-  assert "10.0.0.3:6881" notin holepunchRelayByTarget
-  # Target C untouched
-  assert "10.0.0.4:6881" in holepunchRelayByTarget
-  echo "PASS: holepunchRelayByTarget pruned when relay disconnects"
+  peer.state = psDisconnected
+  tc.disconnect(peer, peer.connGeneration)
+  doAssert key notin tc.peers and tc.connectedPeerCount == 0
+  doAssert key notin tc.pexPeerFlags and tc.pexPeerFlags[other] == uint8(pexEncryption)
+  doAssert not tc.hp.isInFlight(key) and not tc.hp.isExpected(key, now)
+  doAssert not tc.hp.isBackedOff(key, now)
+  doAssert tc.hp.isInFlight(other) and tc.hp.isBackedOff(other, now)
+  doAssert not tc.hp.hasRoute(shared, key) and tc.hp.hasRoute(shared, other)
+  doAssert not tc.hp.hasRelay(exclusive)
+  for target in [exclusive, probe]:
+    doAssert not tc.hp.isExpected(target, now) and not tc.hp.isBackedOff(target, now)
+  tc.releaseTransfers()
+  echo "PASS: only the current disconnect clears that peer's PEX flags, dial and pending relay work"
 
-block test_holepunchBackoff_pruned_on_disconnect:
-  var holepunchBackoff: Table[string, float]
-  holepunchBackoff["10.0.0.5:6881"] = 99999.0
-  holepunchBackoff["10.0.0.6:6881"] = 99999.0
-
-  # Peer 10.0.0.5:6881 disconnects — should remove its backoff entry
-  let key = "10.0.0.5:6881"
-  holepunchBackoff.del(key)
-  assert key notin holepunchBackoff
-  assert "10.0.0.6:6881" in holepunchBackoff
-  echo "PASS: holepunchBackoff pruned on disconnect"
-
-block test_pexPeerFlags_pruned_on_disconnect:
-  var pexPeerFlags: Table[string, uint8]
-  pexPeerFlags["10.0.0.7:6881"] = uint8(pexUtp) or uint8(pexHolepunch)
-  pexPeerFlags["10.0.0.8:6881"] = uint8(pexEncryption)
-
-  # Peer 10.0.0.7:6881 disconnects — its cached PEX flags should be removed
-  let key = "10.0.0.7:6881"
-  pexPeerFlags.del(key)
-  assert key notin pexPeerFlags
-  assert "10.0.0.8:6881" in pexPeerFlags
-  echo "PASS: pexPeerFlags pruned on disconnect"
-
-echo "ALL HOLEPUNCH STATE CLEANUP TESTS PASSED"
+block failedDial:
+  # Unlike an established connection or a policy cancellation, a failed
+  # outgoing attempt can still receive the other half of a crossed open.
+  for policy in [false, true]:
+    let tc = fixture()
+    let peer = newPeerConn("192.0.2.7", 6881, tc.metainfo.info.infoHash,
+      tc.peerId, tc.peerEvents, tc.localExtensions)
+    peer.connGeneration = 3
+    peer.state = psDisconnected
+    peer.source = srcHolepunch
+    peer.closedByPolicy = policy
+    let key = peer.cachedAddr
+    tc.setPeer(key, peer)
+    inc tc.halfOpenCount
+    let now = epochTime()
+    tc.pexPeerFlags[key] = flags
+    tc.hp.recordRelay(key, other, now)
+    tc.hp.markInFlight(key, now, (other, 2'u32), peer.requestedSwarm)
+    tc.disconnect(peer, peer.connGeneration)
+    doAssert tc.halfOpenCount == 0 and key notin tc.peers
+    doAssert not tc.hp.isInFlight(key)
+    doAssert tc.hp.isExpected(key, now) == not policy
+    doAssert tc.hp.isBackedOff(key, now) == not policy
+    doAssert tc.hp.hasRoute(key, other) and tc.pexPeerFlags[key] == flags
+    tc.hp.cleanupExpired(now + DefaultExpectedSec)
+    doAssert not tc.hp.isExpected(key, now + DefaultExpectedSec)
+    tc.releaseTransfers()
+  echo "PASS: failed outbound dial retains the incoming window unless policy closed it"

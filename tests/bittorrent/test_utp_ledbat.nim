@@ -4,14 +4,18 @@
 import std/[deques, strutils, times]
 import cps/bittorrent/utp
 
-proc ackData(sock: UtpSocket, sample: uint32) =
+proc ackFlight(sock: UtpSocket, sample: uint32) =
   # Drive the actual ACK path, only substituting the peer's measurement.
-  let packet = decodeHeader(sock.makeDataPacket(repeat('x', 1000)))
   let ack = UtpPacketHeader(packetType: StState, version: UtpVersion,
-    connectionId: sock.connectionId, ackNr: packet.seqNr,
+    connectionId: sock.connectionId, ackNr: sock.seqNr - 1'u16,
     timestamp: 12345, timestampDiff: sample, windowSize: DefaultWindowSize)
   discard sock.processIncoming(encodeHeader(ack))
   doAssert sock.outBuffer.len == 0 and sock.curWindow == 0
+
+proc ackData(sock: UtpSocket, sample: uint32, size = 1000, count = 1) =
+  for i in 0 ..< count:
+    discard sock.makeDataPacket(repeat('x', size))
+  sock.ackFlight(sample)
 
 # === timestampDiff population ===
 
@@ -216,6 +220,87 @@ block relative_outliers_and_clock_steps:
 
 # === LEDBAT formula ===
 
+proc steadySender(window = DefaultWindowSize): UtpSocket =
+  result = newUtpSocket(804)
+  result.state = usConnected
+  result.slowStart = false
+  result.maxWindow = window
+  result.updateBaseDelay(100_000)
+
+block fractionalGain:
+  # At 1 MiB, 80/120 ms of queue delay gives +/-0.79 bytes per DATA.
+  # A single ACK cannot move the integer window, but a train must.
+  const payload = MaxPacketSize - UtpHeaderSize
+  for direction in [-1, 1]:
+    let sample = uint32(200_000 - direction * 20_000)
+    let single = steadySender()
+    let grouped = steadySender()
+    for i in 1 .. 256:
+      single.ackData(sample, payload)
+      if i == 1: doAssert single.maxWindow == DefaultWindowSize
+      if i == 2: doAssert single.maxWindow == DefaultWindowSize + direction
+      if i mod 8 == 0: grouped.ackData(sample, payload, 8)
+    doAssert single.bytesAcked == grouped.bytesAcked
+    doAssert direction * (single.maxWindow - DefaultWindowSize) in 201 .. 203
+    doAssert abs(single.maxWindow - grouped.maxWindow) <= 1
+  # Equal and opposite sub-byte signals cancel, even across a neutral ACK.
+  let alternating = steadySender()
+  for i in 1 .. 4:
+    for sample in [180_000'u32, 200_000'u32, 220_000'u32]:
+      alternating.ackData(sample)
+      doAssert alternating.maxWindow == DefaultWindowSize
+  echo "PASS: fractional LEDBAT growth and reduction survive ACK batching"
+
+block fractionalRecovery:
+  for timeout in [false, true]:
+    let sock = steadySender()
+    let direction = if timeout: 1 else: -1
+    let sample = uint32(200_000 - direction * 20_000)
+    sock.ackData(sample) # +/-0.57 bytes before the loss.
+    discard sock.makeDataPacket(repeat('x', 500))
+    if timeout:
+      sock.outBuffer[0].sentAt -= 2.0
+      doAssert sock.checkTimeouts().len == 1
+    else:
+      let duplicate = encodeHeader(UtpPacketHeader(packetType: StState, version: UtpVersion,
+        connectionId: sock.connectionId, ackNr: sock.seqNr - 2'u16, windowSize: DefaultWindowSize))
+      for i in 1 .. 3:
+        doAssert (sock.processIncoming(duplicate).response.len > 0) == (i == 3)
+    const half = DefaultWindowSize div 2
+    doAssert sock.maxWindow == half
+    # Half-size packets at half the window each contribute another 0.57.
+    # Only the second should move the window after a new loss event.
+    sock.ackFlight(sample)
+    doAssert sock.maxWindow == half
+    sock.ackData(sample, 500)
+    doAssert sock.maxWindow == half + direction
+  echo "PASS: fast recovery and timeouts discard pre-loss fractional gain"
+
+block fractionalBounds:
+  let low = steadySender(MinCwndBytes)
+  # Each 700-byte ACK contributes +/-0.6 bytes at the minimum.
+  low.ackData(200_040, 700)
+  doAssert low.maxWindow == MinCwndBytes
+  low.ackData(199_960, 700)
+  doAssert low.maxWindow == MinCwndBytes
+  low.ackData(199_960, 700)
+  doAssert low.maxWindow == MinCwndBytes + 1
+
+  # A slow-start burst may overshoot the largest representable flight.
+  let top = steadySender(MaxCwndBytes - 1)
+  top.slowStart = true
+  top.ssthresh = MaxCwndBytes
+  top.ackData(100_000)
+  doAssert top.maxWindow == MaxCwndBytes
+  const payload = MaxPacketSize - UtpHeaderSize
+  top.ackData(100_000, payload)
+  doAssert not top.slowStart and top.maxWindow == MaxCwndBytes
+  # At the ceiling it takes eleven full ACKs to subtract a byte. A
+  # leftover positive fraction would prevent that first reduction.
+  for i in 1 .. 11: top.ackData(300_000, payload)
+  doAssert top.maxWindow == MaxCwndBytes - 1
+  echo "PASS: LEDBAT saturates at both bounds without carrying excess gain"
+
 block test_ledbat_queuing_delay_computation:
   ## Verify queuing delay = our_delay - base_delay.
   let sock = newUtpSocket(900)
@@ -234,61 +319,15 @@ block test_ledbat_queuing_delay_computation:
   echo "PASS: queuing delay computation"
 
 block test_ledbat_window_grows_under_target:
-  ## When queuing delay < target, window should increase.
-  let sock = newUtpSocket(1000)
-  sock.slowStart = false
-  sock.maxWindow = 50_000
-  sock.state = usConnected
-
-  # Set up base delay
-  sock.updateBaseDelay(10_000'u32)  # 10ms base
-
-  let initialWindow = sock.maxWindow
-
-  # Simulate: ourDelay=20_000 → queuingDelay=10_000 → well below 100ms target
-  # offTarget = (100_000 - 10_000) / 100_000 = 0.9 → positive → window grows
-  let ourDelay = 20_000'u32
-  let baseDelay = sock.getBaseDelay()
-  let queuingDelay = ourDelay - baseDelay
-  let offTarget = clamp(
-    (DelayTarget.float - queuingDelay.float) / DelayTarget.float, -1.0, 1.0)
-  assert offTarget > 0, "offTarget should be positive: " & $offTarget
-  let bytesAcked = 1400
-  let scaledGain = MaxCwndIncrease.float * offTarget *
-                   bytesAcked.float / max(1, sock.maxWindow).float
-  sock.maxWindow = max(MinCwndBytes, sock.maxWindow + int(scaledGain))
-
-  assert sock.maxWindow > initialWindow,
-    "window grew: " & $initialWindow & " -> " & $sock.maxWindow
+  let sock = steadySender(50_000)
+  sock.ackData(110_000) # 10ms of queuing, +0.9 * 3000 * 1000 / 50000.
+  doAssert sock.maxWindow == 50_054
   echo "PASS: LEDBAT window grows under target"
 
 block test_ledbat_window_shrinks_over_target:
-  ## When queuing delay > target, window should decrease.
-  let sock = newUtpSocket(1100)
-  sock.slowStart = false
-  sock.maxWindow = 50_000
-  sock.state = usConnected
-
-  # Set up base delay
-  sock.updateBaseDelay(10_000'u32)
-
-  let initialWindow = sock.maxWindow
-
-  # Simulate: ourDelay=200_000 → queuingDelay=190_000 → above 100ms target
-  # offTarget = (100_000 - 190_000) / 100_000 = -0.9 → negative → window shrinks
-  let ourDelay = 200_000'u32
-  let baseDelay = sock.getBaseDelay()
-  let queuingDelay = ourDelay - baseDelay
-  let offTarget = clamp(
-    (DelayTarget.float - queuingDelay.float) / DelayTarget.float, -1.0, 1.0)
-  assert offTarget < 0, "offTarget should be negative: " & $offTarget
-  let bytesAcked = 1400
-  let scaledGain = MaxCwndIncrease.float * offTarget *
-                   bytesAcked.float / max(1, sock.maxWindow).float
-  sock.maxWindow = max(MinCwndBytes, sock.maxWindow + int(scaledGain))
-
-  assert sock.maxWindow < initialWindow,
-    "window shrank: " & $initialWindow & " -> " & $sock.maxWindow
+  let sock = steadySender(50_000)
+  sock.ackData(290_000) # 190ms of queuing, -0.9 * 3000 * 1000 / 50000.
+  doAssert sock.maxWindow == 49_946
   echo "PASS: LEDBAT window shrinks over target"
 
 block test_ledbat_offtarget_clamped:
@@ -324,22 +363,9 @@ block test_ledbat_normalized_by_cwnd:
   echo "PASS: LEDBAT normalized by cwnd"
 
 block test_ledbat_minimum_window_clamp:
-  ## Window should never go below MinCwndBytes (1 MSS).
-  let sock = newUtpSocket(1200)
-  sock.slowStart = false
-  sock.maxWindow = MinCwndBytes  # Already at minimum
-
-  sock.updateBaseDelay(10_000'u32)
-  let baseDelay = sock.getBaseDelay()
-  let ourDelay = 300_000'u32  # Very high delay
-  let queuingDelay = ourDelay - baseDelay
-  let offTarget = clamp(
-    (DelayTarget.float - queuingDelay.float) / DelayTarget.float, -1.0, 1.0)
-  let scaledGain = MaxCwndIncrease.float * offTarget *
-                   MinCwndBytes.float / max(1, sock.maxWindow).float
-  sock.maxWindow = max(MinCwndBytes, sock.maxWindow + int(scaledGain))
-  assert sock.maxWindow == MinCwndBytes,
-    "clamped at MinCwndBytes: " & $sock.maxWindow
+  let sock = steadySender(MinCwndBytes + 1)
+  sock.ackData(300_000)
+  doAssert sock.maxWindow == MinCwndBytes
   echo "PASS: minimum window clamp"
 
 # === Slow start ===

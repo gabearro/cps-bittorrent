@@ -111,7 +111,11 @@ proc exchange(order: Order): CpsFuture[bool] {.cps.} =
     doAssert accepted.source == srcIncoming and a.peers[keyB].source == srcPex
     # Wrong UDP port, expired arrival and an unrelated outbound dial.
     await b.deliver(br, connectMsg(Expanded, 7002))
-    accepted.connectedAt -= DefaultExpectedSec + 1
+    doAssert accepted.incomingSynAt == incoming.incomingSynAt and accepted.incomingSynAt > 0
+    # Routing completed recently but this SYN is already outside the
+    # introduction window. The relay predates both and is still active.
+    accepted.incomingSynAt -= DefaultExpectedSec + 1
+    br.connectedAt = accepted.incomingSynAt - 1
     await b.deliver(br, connectMsg(Expanded, ra.port))
     await a.deliver(ar, connectMsg(Expanded, rb.port))
     doAssert accepted.source == srcIncoming and a.peers[keyB].source == srcPex
@@ -123,7 +127,7 @@ proc exchange(order: Order): CpsFuture[bool] {.cps.} =
     if order == lateConnect:
       doAssert accepted.source == srcIncoming and b.hp.successes == 0
     if order == earlyInbound:
-      doAssert accepted.source == srcHolepunch and a.hp.successes == 1
+      doAssert accepted.source == srcIncoming and a.hp.successes == 0 and a.hp.needsConfirmation(keyB)
     # Delivery after the handshake (or a duplicate) needs no extra slot.
     await a.deliver(ar, toA)
     await b.deliver(br, toB)

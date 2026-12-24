@@ -1,92 +1,67 @@
-## Tests that raceCancel on peer read/write/keepalive loops
-## causes the peer to disconnect when ANY loop fails, not just readLoop.
+## Exercise the peer session with an in-memory transport. A failed writer
+## must retire the peer even when its reader has no new data.
+include cps/bittorrent/peer
 
-import cps/runtime
-import cps/transform
-import cps/eventloop
+proc member(): PeerConn =
+  newPeerConn("127.0.0.1", 6301, default(array[20, byte]),
+              default(array[20, byte]), newAsyncChannel[PeerEvent]())
 
-# Simulate the peer loop pattern: three concurrent CPS tasks, raceCancel
-# should complete (and cancel others) when any one fails.
+proc acceptOnlyHandshake(stream: AsyncStream, data: string): CpsVoidFuture =
+  if data.len == HandshakeLength: return completedVoidFuture()
+  doAssert data == encodeMessage(haveMsg(1))
+  failedVoidFuture(newException(AsyncIoError, "write socket error"))
 
-var loopACompleted = false
-var loopBCompleted = false
-var loopCCompleted = false
+proc incoming(failWrite: bool): CpsVoidFuture {.cps.} =
+  let p = member()
+  let wire = newBufferStream()
+  var remoteId = p.peerId
+  remoteId[0] = 1
+  await wire.write(encodeHandshake(p.infoHash, remoteId, supportExtensions = false))
+  # Never echo the local handshake into the reader.
+  wire.writeProc = acceptOnlyHandshake
+  let session = p.runIncoming(wire)
+  let greeting = await p.events.recv()
+  let connected = await p.events.recv()
+  doAssert greeting.kind == pekHandshake and connected.kind == pekConnected
+  while p.stopHeartbeat == nil and not session.finished: await cpsYield()
+  let heartbeat = p.stopHeartbeat
+  doAssert heartbeat != nil and not heartbeat.finished and not session.finished
+  if failWrite:
+    doAssert p.commands.trySend(haveMsg(1))
+  else:
+    wire.signalEof()
+  await session
+  if failWrite:
+    let failure = p.events.tryRecv().get()
+    doAssert failure.kind == pekError and failure.errMsg == "write socket error"
+  doAssert p.events.tryRecv().get().kind == pekDisconnected
+  doAssert p.events.isEmpty and not p.events.isClosed
+  doAssert p.state == psDisconnected and wire.closed and p.commands.isClosed
+  doAssert heartbeat.finished and p.stopHeartbeat == nil
 
-proc loopA(): CpsVoidFuture {.cps.} =
-  ## Simulates readLoop: runs forever (never completes on its own)
-  while true:
-    await cpsSleep(100000)
+proc idleExpiry(): CpsVoidFuture {.cps.} =
+  # The real heartbeat retires an idle transport without throwing a
+  # synthetic exception. Advance its activity clock instead of waiting 120 s.
+  let p = member()
+  p.stream = newBufferStream()
+  p.reader = newBufferedReader(p.stream, ReadQuantum)
+  p.state = psActive
+  p.lastActivity = epochTime() - PeerTimeoutMs.float / 1000 - 1
+  let reader = p.readLoop()
+  let writer = p.writeLoop()
+  let heartbeat = p.keepAliveLoop(1)
+  await raceCancel(reader, writer, heartbeat)
+  await cpsYield()
+  doAssert p.closeReason == "Peer timed out while idle"
+  doAssert p.state == psDisconnected and p.stream == nil and p.commands.isClosed
+  doAssert reader.finished and writer.finished and heartbeat.finished
 
-proc loopB(): CpsVoidFuture {.cps.} =
-  ## Simulates writeLoop: fails after a short time (socket error)
-  await cpsSleep(50)
-  raise newException(IOError, "write socket error")
+proc exercise(): CpsVoidFuture {.cps.} =
+  await incoming(true)
+  await incoming(false)
+  await idleExpiry()
 
-proc loopC(): CpsVoidFuture {.cps.} =
-  ## Simulates keepAliveLoop: runs forever
-  while true:
-    await cpsSleep(100000)
-
-block: # raceCancel propagates writeLoop failure
-  var raceError = ""
-  proc testRace(): CpsVoidFuture {.cps.} =
-    let futA = loopA()
-    let futB = loopB()
-    let futC = loopC()
-    try:
-      await raceCancel(futA, futB, futC)
-    except CatchableError as e:
-      raceError = e.msg
-
-  runCps(testRace())
-
-  assert raceError == "write socket error",
-    "raceCancel should propagate writeLoop error, got: '" & raceError & "'"
-  echo "PASS: raceCancel propagates writeLoop failure"
-
-block: # raceCancel completes when keepAliveLoop fails
-  var raceError2 = ""
-
-  proc loopKaFail(): CpsVoidFuture {.cps.} =
-    await cpsSleep(50)
-    raise newException(IOError, "keepalive timeout")
-
-  proc testRace2(): CpsVoidFuture {.cps.} =
-    let futA = loopA()
-    let futC = loopC()
-    let futKa = loopKaFail()
-    try:
-      await raceCancel(futA, futC, futKa)
-    except CatchableError as e:
-      raceError2 = e.msg
-
-  runCps(testRace2())
-
-  assert raceError2 == "keepalive timeout",
-    "raceCancel should propagate keepalive error, got: '" & raceError2 & "'"
-  echo "PASS: raceCancel propagates keepAliveLoop failure"
-
-block: # raceCancel completes normally when readLoop ends gracefully
-  proc loopReadDone(): CpsVoidFuture {.cps.} =
-    await cpsSleep(50)
-    # Graceful completion (peer closed connection)
-
-  var raceError3 = ""
-  var raceCompleted = false
-  proc testRace3(): CpsVoidFuture {.cps.} =
-    let futRead = loopReadDone()
-    let futWrite = loopC()
-    let futKa = loopC()
-    try:
-      await raceCancel(futRead, futWrite, futKa)
-      raceCompleted = true
-    except CatchableError as e:
-      raceError3 = e.msg
-
-  runCps(testRace3())
-
-  assert raceCompleted, "raceCancel should complete when readLoop ends"
-  assert raceError3 == "", "no error expected on graceful completion"
-  echo "PASS: raceCancel completes normally on readLoop end"
-
-echo "ALL PEER RACE LOOP TESTS PASSED"
+let check = withTimeout(exercise(), 3000)
+runCps(check)
+check.read()
+echo "PASS: failed writes, graceful EOF and heartbeat expiry each end the peer session"

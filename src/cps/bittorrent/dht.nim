@@ -20,6 +20,7 @@ const
   MaxPeersPerInfoHash = 100  ## Max stored peers per info hash
   DhtPacketLimit* = 1024  ## BEP 32 payload budget for discovery and samples.
   DhtMaxSamples* = 20     ## Leave room for contacts in both address families.
+  DhtMaxSampleInterval* = 21600  ## Maximum BEP 51 sampling cooldown, in seconds.
   DhtItemTtl* = 7200.0    ## Two hours from the latest valid publication.
   DhtMaxItems* = 256      ## Bound transient item storage per service.
   DhtMaxItemBytes* = 1000 ## Maximum bencoded value size, excluding KRPC framing.
@@ -40,6 +41,7 @@ type
     rangeEnd*: NodeId
     nodes*: seq[DhtNode]
     lastChanged*: float
+    lastLookup*: float  ## Last maintenance attempt, independent of successful refreshes.
 
   RoutingTable* = object
     ownId*: NodeId
@@ -289,6 +291,14 @@ proc findBucket(rt: RoutingTable, id: NodeId): int =
       return i
   return rt.buckets.len - 1
 
+proc refreshTarget*(bucket: Bucket): NodeId =
+  ## BEP 5 buckets are binary prefixes. Keep the shared prefix, then
+  ## choose the remaining bits uniformly over this bucket's range.
+  result = generateNodeId()
+  for i in 0 ..< NodeIdLen:
+    let variable = bucket.rangeStart[i] xor bucket.rangeEnd[i]
+    result[i] = bucket.rangeStart[i] or (result[i] and variable)
+
 proc midpoint*(a, b: NodeId): NodeId =
   ## Calculate the midpoint of two node IDs (for splitting).
   ## NodeIds are big-endian byte arrays, so addition carry propagates
@@ -383,6 +393,20 @@ proc addNodeImpl(rt: var RoutingTable, node: DhtNode, depth: int): bool =
 
     # Try adding again (with depth guard)
     return rt.addNodeImpl(node, depth + 1)
+
+  # Incoming queries alone are not proof of reachability. If inbound
+  # traffic filled this bucket before bootstrap, make room for a proven
+  # responder without evicting any of the established routes.
+  if node.lastQueried > 0:
+    var oldest = -1
+    for i, current in bucket.nodes:
+      if current.lastQueried == 0 and
+          (oldest < 0 or current.lastSeen < bucket.nodes[oldest].lastSeen):
+        oldest = i
+    if oldest >= 0:
+      bucket.nodes[oldest] = node
+      bucket.lastChanged = epochTime()
+      return true
 
   # Bucket full and can't split - try to evict bad nodes
   var evicted = false
@@ -803,7 +827,7 @@ proc decodeDhtMessage*(data: string): DhtMessage =
         let interval = rNode["interval"].intVal
         let total = rNode["num"].intVal
         if packed.len mod 20 == 0 and packed.len <= DhtPacketLimit and
-            interval in 0..21600 and total >= packed.len div 20 and total <= high(int):
+            interval in 0..DhtMaxSampleInterval and total >= packed.len div 20 and total <= high(int):
           result.samples = DhtSamples(supported: true, interval: interval.int, total: total.int)
           for offset in countup(0, packed.len - 1, 20):
             result.samples.hashes.add(strToNodeId(packed[offset ..< offset + 20]))

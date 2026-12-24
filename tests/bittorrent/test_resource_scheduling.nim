@@ -84,6 +84,155 @@ proc testCache() =
   doAssert c.resources.diskResourceStats().cacheEntries == 0
   echo "PASS: adaptive read-ahead, byte-bounded LRU, isolation and owner invalidation"
 
+proc testReadLocality() =
+  const capacity = 8 * 1024 * 1024
+  let r = newDiskResources(cacheBytes = capacity)
+  let a = newDiskQueue(0, 0, r)
+  let b = newDiskQueue(0, 0, r)
+  proc stream(q: DiskQueue, first, count: int) =
+    for i in first ..< first + count:
+      q.cacheWindow(ReadWindow(index: i, data: repeat('s', ReadAheadBytes)), BlockSize)
+      for step in 1 ..< ReadAheadBytes div BlockSize:
+        doAssert q.lookup(i, step * BlockSize)[0] == 's'
+  # A first read of the speculative tail must not protect an entire scan.
+  # The same piece number in another torrent has a distinct owner.
+  a.populate(0, 'a')
+  doAssert a.lookup(0)[0] == 'a'
+  b.stream(0, 128)
+  var stats = r.diskResourceStats()
+  doAssert stats.cacheProtectedBytes == BlockSize and stats.cachePromotions == 1
+  doAssert stats.cacheTargetBytes == capacity div 2 + BlockSize
+  doAssert stats.cacheBytes <= stats.cacheTargetBytes and a.lookup(0)[0] == 'a'
+  # A second pass beyond the recent queue can still grow the working set.
+  doAssert b.lookup(80).len == 0
+  b.populate(80, 'b')
+  doAssert r.diskResourceStats.cacheProtectedBytes == 2 * BlockSize
+  b.invalidateWindow(80)
+  doAssert b.lookup(80).len == 0 and a.lookup(0)[0] == 'a'
+  # Switch which torrent is hot. No permanent partition or idle pinning.
+  b.populate(400, 'b')
+  doAssert b.lookup(400)[0] == 'b'
+  for step in 0 ..< 6:
+    a.stream(1 + step * 64, 64)
+    doAssert b.lookup(400)[0] == 'b'
+  doAssert a.lookup(0).len == 0
+  doAssert r.diskResourceStats.cacheProtectedBytes == BlockSize
+  b.clearReadCache()
+  a.clearReadCache()
+  stats = r.diskResourceStats()
+  doAssert stats.cacheBytes == 0 and stats.cacheProtectedBytes == 0
+  doAssert stats.cacheTargetBytes == capacity and stats.cacheEntries == 0
+  # Rechecking must invalidate nonresident hints as well as payloads.
+  a.populate(350, 'n')
+  doAssert r.diskResourceStats.cacheProtectedBytes == 0
+  a.clearReadCache()
+  # Interleaved sequential uploaders recover from a scattered read phase.
+  for i in 0 ..< 16: discard a.lookup(i)
+  doAssert a.speculativeBytes == BlockSize
+  for i in 0 ..< 8: discard a.lookup(i, BlockSize)
+  doAssert a.speculativeBytes == 2 * ReadAheadBytes
+  doAssert a.speculativeBytes(1) == 16
+  # An overlapping request can be unaligned and smaller than a block.
+  a.cacheWindow(ReadWindow(index: 5, offset: 7, data: "abcdefgh"), 2)
+  doAssert a.cached(DiskUpload(index: 5, offset: 9, length: 1)) == "c"
+  doAssert r.diskResourceStats.cacheProtectedBytes == 0
+  doAssert a.cached(DiskUpload(index: 5, offset: 8, length: 4)) == "bcde"
+  doAssert r.diskResourceStats.cacheProtectedBytes == 8
+  a.cacheWindow(ReadWindow(index: 5, offset: 99, data: "xy"), 2)
+  doAssert a.cached(DiskUpload(index: 5, offset: 8, length: 4)) == ""
+  doAssert r.diskResourceStats.cacheBytes == 2 and r.diskResourceStats.cacheProtectedBytes == 0
+  a.clearReadCache()
+  for limit in [0, 1, BlockSize - 1, BlockSize, BlockSize * 2]:
+    let tiny = newDiskResources(cacheBytes = limit)
+    let q = newDiskQueue(0, 0, tiny)
+    q.populate(1, 'a')
+    doAssert (q.lookup(1).len > 0) == (limit >= BlockSize)
+    q.cacheWindow(ReadWindow(index: 2, data: repeat('b', 2 * BlockSize)), 2 * BlockSize)
+    doAssert tiny.diskResourceStats.cacheBytes <= limit
+    doAssert (q.lookup(2).len > 0) == (limit >= 2 * BlockSize)
+    q.clearReadCache()
+    doAssert tiny.diskResourceStats.cacheEntries == 0
+  echo "PASS: scan resistance, working-set growth and aging, interleaved readers and small budgets"
+
+proc testMultiWindow() =
+  let r = newDiskResources(cacheBytes = 4 * SharedWindowBytes)
+  let a = newDiskQueue(0, 0, r)
+  let b = newDiskQueue(0, 0, r)
+  proc fill(q: DiskQueue, region: int, value: char) =
+    q.cacheWindow(ReadWindow(index: 42, offset: region * SharedWindowBytes,
+      data: repeat(value, SharedWindowBytes)), BlockSize)
+  for i in 0 ..< 4: a.fill(i, char(i + 1))
+  # Protect both ends. Evict a middle and then replace a resident
+  # segment of the same piece without disturbing either sibling.
+  doAssert a.lookup(42)[0] == char(1)
+  doAssert a.lookup(42, 3 * SharedWindowBytes)[0] == char(4)
+  b.fill(1, 'b')
+  doAssert a.lookup(42, SharedWindowBytes).len == 0
+  a.fill(2, 'n')
+  doAssert a.lookup(42, 2 * SharedWindowBytes)[0] == 'n'
+  doAssert a.lookup(42, 3 * SharedWindowBytes)[0] == char(4)
+  doAssert a.lookup(42)[0] == char(1)
+  doAssert r.diskResourceStats().cacheEntries == 4
+  doAssert a.speculativeBytes(BlockSize, SharedWindowBytes - 5) == 5
+  a.invalidateWindow(42)
+  for i in 0 ..< 4: doAssert a.lookup(42, i * SharedWindowBytes).len == 0
+  doAssert b.lookup(42, SharedWindowBytes)[0] == 'b'
+  doAssert r.diskResourceStats().cacheBytes == SharedWindowBytes
+  # A real request can straddle the boundary. It remains readable in
+  # full and must never return the neighbor's unrelated prefix.
+  let start = SharedWindowBytes - 3
+  a.cacheWindow(ReadWindow(index: 42, offset: start, data: "123456"), 6)
+  doAssert a.cached(DiskUpload(index: 42, offset: start, length: 6)) == "123456"
+  doAssert a.cached(DiskUpload(index: 42, offset: start + 3, length: 3)).len == 0
+  a.fill(1, 'z')
+  a.clearReadCache()
+  doAssert r.diskResourceStats().cacheEntries == 1
+  b.clearReadCache()
+  doAssert r.diskResourceStats().cacheBytes == 0
+  # A sequence of evictions from one piece must remember more than the
+  # final segment. The first two ranges return after losing their data.
+  for i in 0 ..< 4: a.fill(i, 'a')
+  for i in 0 ..< 4: b.fill(i, 'b')
+  for i in 0 ..< 2: a.fill(i, 'a')
+  doAssert r.diskResourceStats().cacheProtectedBytes == 2 * SharedWindowBytes
+  # A write invalidates the other two nonresident hints in one operation.
+  a.invalidateWindow(42)
+  for i in 2 ..< 4: a.fill(i, 'n')
+  doAssert r.diskResourceStats().cacheProtectedBytes == 0
+  a.clearReadCache()
+  b.clearReadCache()
+  echo "PASS: independent ranges of large pieces, middle eviction, replacement and recheck"
+
+when defined(testDiskMt):
+  proc exerciseOwner(r: DiskResources, tag: char): CpsFuture[bool] =
+    let q = newDiskQueue(0, 0, r)
+    spawnBlocking(proc(): bool {.gcsafe.} =
+      for i in 0 ..< 512:
+        let piece = i mod 11
+        q.populate(piece, tag)
+        let hit = q.lookup(piece)
+        # A concurrent owner may evict the range, never supply its bytes.
+        if hit.len > 0 and (hit[0] != tag or hit[^1] != tag): return false
+        if i mod 17 == 0: q.invalidateWindow(piece)
+        if i mod 71 == 0: q.clearReadCache()
+        let s = r.diskResourceStats()
+        if s.cacheProtectedBytes notin 0 .. s.cacheBytes or s.cacheBytes > s.cacheLimit:
+          return false
+      q.clearReadCache()
+      true)
+
+  proc testConcurrentCache(): CpsFuture[bool] {.cps.} =
+    let shared = newDiskResources(cacheBytes = 8 * BlockSize)
+    let first = shared.exerciseOwner('a')
+    let second = shared.exerciseOwner('b')
+    let third = shared.exerciseOwner('c')
+    await waitAll([first, second, third])
+    let s = shared.diskResourceStats()
+    doAssert first.read() and second.read() and third.read()
+    doAssert s.cacheEntries == 0 and s.cacheBytes == 0 and s.cacheProtectedBytes == 0
+    doAssert s.cacheHits + s.cacheMisses == 1536 and s.cacheEvictions > 0
+    return true
+
 proc testFifo() =
   let r = newDiskResources(verifyWorkers = 1, writeWorkers = 1)
   let first = newDiskQueue(0, 0, r)
@@ -562,6 +711,11 @@ else:
 let directory = createTempDir("cps-resource-", "")
 try:
   testCache()
+  testReadLocality()
+  testMultiWindow()
+  when defined(testDiskMt):
+    doAssert runCps(withTimeout(testConcurrentCache(), 15000))
+    echo "PASS: concurrent owner isolation, cache eviction and invalidation on three pool threads"
   testFifo()
   testPendingFifo()
   when defined(benchmarkDiskResources):

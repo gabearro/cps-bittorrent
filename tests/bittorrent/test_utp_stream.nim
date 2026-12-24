@@ -3,7 +3,13 @@
 ## Tests UtpManager, UtpStream (AsyncStream), connect/accept, and data transfer
 ## using two managers communicating over localhost UDP.
 
-import std/[strutils, options]
+import std/[strutils, options, monotimes]
+from std/times import epochTime, initDuration
+when defined(macosx):
+  from std/posix import getsockopt, SOL_SOCKET
+  let queuedDatagrams {.importc: "SO_NUMRCVPKT", header: "<sys/socket.h>".}: cint
+from std/importutils import privateAccess
+from std/atomics import store, moRelaxed
 from std/nativesockets import Sockaddr_storage, SockLen
 import cps/runtime
 import cps/transform
@@ -21,8 +27,27 @@ import cps/bittorrent/utp_stream
 from cps/bittorrent/network_route import NetworkRoute
 import cps/bittorrent/peer
 from cps/bittorrent/peer_protocol import encodeHandshake, HandshakeLength
+when compileOption("threads"):
+  from cps/bittorrent/utils import btRandU32
+  from std/os import sleep
 
 # === Unit tests (no event loop) ===
+
+when compileOption("threads"):
+  proc firstWorkerSample(value: ptr uint32) {.thread.} =
+    value[] = btRandU32()
+
+  block test_fresh_generators:
+    # Check the seed before the process-local manager guard can hide a
+    # saturated float conversion. Each worker starts with fresh TLS.
+    var samples: array[4, uint32]
+    for i in 0 ..< samples.len:
+      var worker: Thread[ptr uint32]
+      createThread(worker, firstWorkerSample, addr samples[i])
+      joinThread(worker)
+      if i < samples.high: sleep(2)
+    doAssert samples[0] != samples[1] or samples[1] != samples[2] or samples[2] != samples[3]
+    echo "PASS: fresh workers do not repeat the same initial uTP random stream"
 
 block test_manager_creation:
   ## UtpManager allocates connection IDs.
@@ -338,6 +363,48 @@ block test_transport_kind:
   assert tk == ptTcp
   echo "PASS: TransportKind enum"
 
+proc testRestartedDial(): CpsVoidFuture {.cps.} =
+  # A listener can rebind the same port after a network change. Neither
+  # the previous STATE nor an ACK for the wrong SYN may win a new dial.
+  let endpoint = newUdpSocket()
+  endpoint.bindAddr("127.0.0.1", 0)
+  let local = NetworkRoute(bindAddress: "127.0.0.1")
+  let original = newUtpManager(route = local)
+  let port = original.port
+  original.start()
+  let pending = original.utpConnect("127.0.0.1", endpoint.localPort())
+  let first = await endpoint.recvFrom(1500)
+  let old = newUtpSocket(0)
+  old.seqNr = 27
+  let delayed = old.processIncoming(first.data).response
+  original.close()
+  while not pending.finished: await cpsSleep(1)
+  doAssert pending.hasError
+  let fresh = newUtpManager(port, route = local)
+  fresh.start()
+  let dial = fresh.utpConnect("127.0.0.1", endpoint.localPort())
+  let syn = await endpoint.recvFrom(1500)
+  doAssert syn.port == first.port and decodeHeader(syn.data).packetType == StSyn
+  let peer = newUtpSocket(0)
+  peer.seqNr = 528
+  let good = peer.processIncoming(syn.data).response
+  var unrelated = decodeHeader(good)
+  inc unrelated.ackNr
+  unrelated.seqNr = 111
+  await endpoint.sendToAddr(delayed, "127.0.0.1", port)
+  await endpoint.sendToAddr(encodeHeader(unrelated), "127.0.0.1", port)
+  await endpoint.sendToAddr(good, "127.0.0.1", port)
+  let resultStream = await dial
+  await resultStream.write("probe")
+  let probe = await endpoint.recvFrom(1500)
+  let seen = decodeHeader(probe.data).ackNr
+  doAssert seen == 527, "wrong SYN reply won after a listener restart: " & $seen
+  await endpoint.sendToAddr(peer.makeDataPacket("fresh"), "127.0.0.1", port)
+  doAssert (await resultStream.read(5)) == "fresh"
+  fresh.close()
+  endpoint.close()
+  echo "PASS: listener restart rejects the previous dial's STATE and a mismatched SYN acknowledgment"
+
 proc testSharedDialCancel(): CpsVoidFuture {.cps.} =
   # Different torrents may dial the same endpoint on one shared manager.
   # Long BEP 55 dials must send just one initial SYN each. A duplicate
@@ -371,15 +438,25 @@ proc testSharedDialCancel(): CpsVoidFuture {.cps.} =
   endpoint.close()
   echo "PASS: cancellation and late STATE leave a second dial to the same endpoint intact"
 
-proc testCrossedRetirement(): CpsVoidFuture {.cps.} =
+proc crossingManager(startId = 1000'u16): UtpManager =
+  # Pin ordering only in tests which construct higher and lower SYNs.
+  privateAccess(UtpManager)
+  result = newUtpManager(route = NetworkRoute(bindAddress: "127.0.0.1"))
+  result.nextConnId.store(startId, moRelaxed)
+
+proc testCrossedRetirement(wrap = false): CpsVoidFuture {.cps.} =
   let endpoint = newUdpSocket()
   endpoint.bindAddr("127.0.0.1", 0)
-  let mgr = newUtpManager(0)
+  # A remote SYN with ID 65535 consumes receive ID zero. At rollover
+  # the local initiator must leave zero free for that winning SYN.
+  let mgr = crossingManager(if wrap: 0'u16 else: 1000'u16)
   mgr.start()
   let accepted = mgr.utpAccept()
   let old = utpConnect(mgr, "127.0.0.1", endpoint.localPort())
   let local = await endpoint.recvFrom(1500)
-  let remote = newUtpSocket(decodeHeader(local.data).connectionId + 100)
+  let opening = decodeHeader(local.data).connectionId
+  if wrap: doAssert opening == 2
+  let remote = newUtpSocket(if wrap: high(uint16) else: opening + 100)
   await endpoint.sendToAddr(remote.makeSynPacket(), "127.0.0.1", mgr.port)
   let response = await endpoint.recvFrom(1500)
   # Retire the losing dial while the accepted stream owns this endpoint.
@@ -393,7 +470,208 @@ proc testCrossedRetirement(): CpsVoidFuture {.cps.} =
   winner.close()
   mgr.close()
   endpoint.close()
-  echo "PASS: retirement after simultaneous open preserves the inbound winner"
+  echo "PASS: retirement after simultaneous open preserves the inbound winner, ID rollover=", wrap
+
+proc testFullBacklog(): CpsVoidFuture {.cps.} =
+  # A single endpoint can own multiple streams. Fill the actual accept
+  # queue before crossing its next SYN with an outstanding local dial.
+  let endpoint = newUdpSocket()
+  endpoint.bindAddr("127.0.0.1", 0)
+  let mgr = crossingManager()
+  mgr.start()
+  var frames: seq[string]
+  for i in 0 ..< UtpAcceptBacklogSize:
+    let remote = newUtpSocket(uint16(20 + 2 * i))
+    frames.add(remote.makeSynPacket())
+    await endpoint.sendToAddr(frames[^1], "127.0.0.1", mgr.port)
+    let reply = await endpoint.recvFrom(1500)
+    let hdr = decodeHeader(reply.data)
+    doAssert hdr.packetType == StState and hdr.connectionId == remote.connectionId
+  doAssert mgr.connectionCount == UtpAcceptBacklogSize
+  let dial = mgr.utpConnect("127.0.0.1", endpoint.localPort())
+  let opening = await endpoint.recvFrom(1500)
+  let crossed = newUtpSocket(decodeHeader(opening.data).connectionId + 100)
+  let syn = crossed.makeSynPacket()
+  await endpoint.sendToAddr(syn, "127.0.0.1", mgr.port)
+  # A duplicate SYN for an admitted stream still gets STATE. Its reply
+  # orders this check after processing the crossed SYN on the same socket.
+  await endpoint.sendToAddr(frames[0], "127.0.0.1", mgr.port)
+  let repeated = await endpoint.recvFrom(1500)
+  let ack = decodeHeader(repeated.data)
+  doAssert ack.packetType == StState and ack.connectionId == decodeHeader(frames[0]).connectionId
+  doAssert not dial.finished and mgr.connectionCount == UtpAcceptBacklogSize + 1
+  let peer = newUtpSocket(0)
+  await endpoint.sendToAddr(peer.processIncoming(opening.data).response, "127.0.0.1", mgr.port)
+  let live = await dial
+  doAssert live.incomingSynAt == 0
+  let first = await mgr.utpAccept()
+  let original = first.incomingSynAt
+  doAssert original > 0
+  await cpsSleep(2)
+  await endpoint.sendToAddr(frames[0], "127.0.0.1", mgr.port)
+  let again = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(again.data).connectionId == ack.connectionId
+  doAssert first.incomingSynAt == original and mgr.connectionCount == UtpAcceptBacklogSize + 1
+  # The first new request fits again. Neither duplicate displaced it.
+  await endpoint.sendToAddr(syn, "127.0.0.1", mgr.port)
+  let retried = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(retried.data).connectionId == crossed.connectionId
+  discard crossed.processIncoming(retried.data)
+  for i in 1 ..< UtpAcceptBacklogSize:
+    discard await mgr.utpAccept()
+  let last = await mgr.utpAccept()
+  await endpoint.sendToAddr(crossed.makeDataPacket("retry"), "127.0.0.1", mgr.port)
+  doAssert (await last.read(5)) == "retry"
+  doAssert not live.closed and mgr.connectionCount == UtpAcceptBacklogSize + 2
+  mgr.close()
+  endpoint.close()
+  echo "PASS: full backlog preserves the outgoing dial and duplicate SYNs keep the original arrival"
+
+proc testAmbiguousCrossedSyn(): CpsVoidFuture {.cps.} =
+  let endpoint = newUdpSocket()
+  endpoint.bindAddr("127.0.0.1", 0)
+  let mgr = crossingManager()
+  mgr.start()
+  let accepted = mgr.utpAccept()
+  let first = mgr.utpConnect("127.0.0.1", endpoint.localPort())
+  let firstSyn = await endpoint.recvFrom(1500)
+  let second = mgr.utpConnect("127.0.0.1", endpoint.localPort())
+  let secondSyn = await endpoint.recvFrom(1500)
+  # Outrank only the first dial. The higher local SYN must still win,
+  # regardless of the connection table's iteration order.
+  var middle = decodeHeader(firstSyn.data)
+  inc middle.seqNr
+  doAssert middle.connectionId < decodeHeader(secondSyn.data).connectionId
+  await endpoint.sendToAddr(encodeHeader(middle), "127.0.0.1", mgr.port)
+  let peer = newUtpSocket(decodeHeader(secondSyn.data).connectionId + 100)
+  await endpoint.sendToAddr(peer.makeSynPacket(), "127.0.0.1", mgr.port)
+  let response = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(response.data).connectionId == peer.connectionId
+  discard peer.processIncoming(response.data)
+  let incoming = await accepted
+  doAssert not first.finished and not second.finished and mgr.connectionCount == 3
+  # Only after routing the inbound handshake can the owning client
+  # cancel its dial. The other torrent must still complete independently.
+  second.cancel()
+  await incoming.write("routed")
+  let routed = await endpoint.recvFrom(1500)
+  let confirmed = peer.processIncoming(routed.data)
+  doAssert confirmed.payload == "routed"
+  await endpoint.sendToAddr(confirmed.response, "127.0.0.1", mgr.port)
+  let other = newUtpSocket(0)
+  await endpoint.sendToAddr(other.processIncoming(firstSyn.data).response, "127.0.0.1", mgr.port)
+  let outbound = await first
+  await endpoint.sendToAddr(peer.makeDataPacket("one"), "127.0.0.1", mgr.port)
+  await endpoint.sendToAddr(other.makeDataPacket("two"), "127.0.0.1", mgr.port)
+  doAssert (await incoming.read(3)) == "one"
+  doAssert (await outbound.read(3)) == "two"
+  doAssert mgr.connectionCount == 2 and second.isCancelled
+  mgr.close()
+  endpoint.close()
+  echo "PASS: crossed SYNs preserve unrelated dials to the same endpoint"
+
+type RouteDecision = enum matching, unrelated, silent, retrySyn
+
+proc testSharedCrossing(decision: RouteDecision): CpsVoidFuture {.cps.} =
+  # With a shared listener even a single outgoing dial can belong to
+  # a different torrent. Race a higher SYN against the outgoing STATE.
+  let endpoint = newUdpSocket()
+  endpoint.bindAddr("127.0.0.1", 0)
+  let mgr = crossingManager()
+  mgr.sharedListener = true
+  mgr.start()
+  let accepted = mgr.utpAccept()
+  let timeout = if decision == retrySyn: 8000 else: 1600
+  let dial = mgr.utpConnect("127.0.0.1", endpoint.localPort(), timeout)
+  let opening = await endpoint.recvFrom(1500)
+  let remote = newUtpSocket(decodeHeader(opening.data).connectionId + 100)
+  await endpoint.sendToAddr(remote.makeSynPacket(), "127.0.0.1", mgr.port)
+  let reply = await endpoint.recvFrom(1500)
+  discard remote.processIncoming(reply.data)
+  let winner = await accepted
+  let other = newUtpSocket(0)
+  if decision == retrySyn:
+    let retry = await endpoint.recvFrom(1500)
+    doAssert retry.data == opening.data and not dial.finished
+  await endpoint.sendToAddr(other.processIncoming(opening.data).response, "127.0.0.1", mgr.port)
+  if decision in {matching, unrelated}:
+    var hash: array[20, byte]
+    if decision == unrelated: hash[0] = 1
+    let greeting = encodeHandshake(hash, default(array[20, byte]))
+    await endpoint.sendToAddr(remote.makeDataPacket(greeting), "127.0.0.1", mgr.port)
+    doAssert (await winner.read(HandshakeLength)) == greeting
+    await cpsSleep(20)
+    doAssert not dial.finished and mgr.connectionCount == 2
+    if decision == matching:
+      # The matching client's handoff retires the dial before replying.
+      dial.cancel()
+      while mgr.connectionCount > 1: await cpsSleep(1)
+      doAssert dial.isCancelled
+    await winner.write("ok")
+  if decision != matching:
+    # An unrelated reply releases the hold early. A missing handshake
+    # must also release it, including when the SYN itself needs retrying.
+    let outbound = await withTimeout(dial, if decision == silent: 1000 else: 300)
+    await endpoint.sendToAddr(other.makeDataPacket("other"), "127.0.0.1", mgr.port)
+    doAssert (await outbound.read(5)) == "other" and mgr.connectionCount == 2
+  doAssert not winner.closed
+  mgr.close()
+  endpoint.close()
+  echo "PASS: shared listener crossed SYN, ", decision
+
+proc testIntroducedSyn(): CpsVoidFuture {.cps.} =
+  const host = "127.0.0.1"
+  let endpoint = newUdpSocket()
+  endpoint.bindAddr(host, 0)
+  let port = endpoint.localPort().uint16
+  let mgr = crossingManager()
+  mgr.start()
+  mgr.setIncomingPeersEnabled(false)
+  var hash: array[20, byte]
+  hash[0] = 77
+  let obsolete = newUtpSocket(301).makeSynPacket()
+  await endpoint.sendToAddr(obsolete, host, mgr.port)
+  await cpsSleep(40)
+  doAssert mgr.connectionCount == 0
+  let after = epochTime()
+  mgr.allowIntroducedPeer(host, port, hash, after, after + 10)
+  # A retry cannot move a pre-request SYN inside the allowed time window.
+  await endpoint.sendToAddr(obsolete, host, mgr.port)
+  let fresh = newUtpSocket(303).makeSynPacket()
+  await endpoint.sendToAddr(fresh, host, mgr.port)
+  let reply = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(reply.data).connectionId == 303
+  let first = await mgr.utpAccept()
+  doAssert first.incomingSynAt >= after and first.introducedSwarms == @[hash]
+  let late = newUtpSocket(305).makeSynPacket()
+  await endpoint.sendToAddr(late, host, mgr.port)
+  # A grant is single-use, but retransmission of an already accepted SYN
+  # must still get STATE when the first reply was lost.
+  await endpoint.sendToAddr(fresh, host, mgr.port)
+  let repeated = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(repeated.data).connectionId == 303 and mgr.connectionCount == 1
+  let confirmed = epochTime()
+  mgr.allowIntroducedPeer(host, port, hash, after, confirmed + 10)
+  let replayed = await endpoint.recvFrom(1500)
+  doAssert decodeHeader(replayed.data).connectionId == 305
+  let second = await mgr.utpAccept()
+  doAssert second.incomingSynAt <= confirmed and second.introducedSwarms == @[hash]
+  doAssert mgr.connectionCount == 2
+  mgr.setIncomingPeersEnabled(true)
+  await endpoint.sendToAddr(newUtpSocket(307).makeSynPacket(), host, mgr.port)
+  let normal = await mgr.utpAccept()
+  doAssert normal.introducedSwarms.len == 0
+  mgr.close()
+  endpoint.close()
+  echo "PASS: gated uTP preserves the original SYN time and admits only one matching introduction"
+
+proc testSynAdmission(): CpsFuture[bool] {.cps.} =
+  await testIntroducedSyn()
+  await testFullBacklog()
+  await testAmbiguousCrossedSyn()
+  for decision in [matching, unrelated, silent, retrySyn]:
+    await testSharedCrossing(decision)
+  return true
 
 proc dialPeer(events: AsyncChannel[PeerEvent], port: uint16): PeerConn =
   newPeerConn("127.0.0.1", port, default(array[20, byte]), default(array[20, byte]), events)
@@ -508,8 +786,10 @@ proc testPendingRoute(): CpsVoidFuture {.cps.} =
   echo "PASS: a pending inbound route only briefly defers a relay-assisted dial"
 
 proc testDialCancellation(): CpsFuture[bool] {.cps.} =
+  await testRestartedDial()
   await testSharedDialCancel()
   await testCrossedRetirement()
+  await testCrossedRetirement(true)
   await testPeerRetirement()
   await testPendingRoute()
   return true
@@ -745,7 +1025,9 @@ proc testBurstAcks() =
   # sender wrapping through zero and a partially paired 64-packet budget.
   const Limit = 16 * 1024
   let mgr = newUtpManager(receiveLimit = Limit, route = NetworkRoute(bindAddress: "127.0.0.1"))
-  mgr.start()
+  # Measure the exact packet-count boundary independently of host load.
+  # A wall-time yield also flushes the pending cumulative ACK.
+  mgr.start(receiveBudgetUs = 1_000_000)
   let accepted = mgr.utpAccept()
   let remote = newUdpSocket()
   remote.bindAddr("127.0.0.1", 0)
@@ -753,11 +1035,23 @@ proc testBurstAcks() =
   remote.onRecv(UtpMaxDatagramSize,
     proc(data: string, srcAddr: Sockaddr_storage, addrLen: SockLen) = replies.add(data))
 
-  proc exchange(frames: openArray[string]): seq[int] =
+  proc exchange(frames: openArray[string], responses = -1): seq[int] =
     replies.setLen(0)
     for frame in frames:
       doAssert remote.trySendToAddr(frame, "127.0.0.1", mgr.port)
-    for i in 0 ..< 32: discard getEventLoop().poll()
+    let deadline = getMonoTime() + initDuration(seconds = 2)
+    when defined(macosx):
+      # sendto returns before loopback delivery on Darwin. The test
+      # requires a single pre-existing backlog, even on a busy machine.
+      var queued: cint
+      while queued < frames.len:
+        var size = SockLen(sizeof(queued))
+        doAssert getsockopt(mgr.udpSock.fd, SOL_SOCKET, queuedDatagrams, addr queued, addr size) == 0
+        doAssert getMonoTime() < deadline, "Incomplete loopback backlog"
+    let count = if responses >= 0: responses else: max(1, frames.len)
+    while replies.len < count and getMonoTime() < deadline:
+      discard getEventLoop().poll()
+    discard getEventLoop().poll()
     for reply in replies:
       let hdr = decodeHeader(reply)
       doAssert hdr.packetType == StState
@@ -779,7 +1073,7 @@ proc testBurstAcks() =
     else:
       expected.add(tx.seqNr.int) # older runtimes have no burst-end hook
     burst.add(packet())
-  doAssert exchange(burst) == expected
+  doAssert exchange(burst, expected.len) == expected
   doAssert decodeHeader(replies[^1]).windowSize.int == Limit - 65 * body.len
   doAssert input.read(65536).read() == repeat(body, 65)
   doAssert exchange([]) == @[expected[^1]] # immediate receive window update
@@ -799,7 +1093,7 @@ proc testBurstAcks() =
   var invalid = tx.makeStatePacket()
   invalid[0] = char(0) # unsupported version
   doAssert exchange([packet(), "!", packet(), tx.makeStatePacket(), packet(), invalid,
-                     packet()]) == @[c, c + 1, c + 2, c + 3]
+                     packet()], 4) == @[c, c + 1, c + 2, c + 3]
   let d = tx.seqNr.int
   let first = packet()
   var sack = decodePacket(packet())
@@ -832,7 +1126,8 @@ proc testBurstAcks() =
   # Leave less than two packets of receive capacity on the other stream.
   var fill: seq[string]
   for i in 0 ..< 10: fill.add(peer.makeDataPacket(repeat('b', UtpMaxPayload)))
-  discard exchange(fill)
+  let fillAcks = exchange(fill, 6)
+  doAssert fillAcks[^1] == (peer.seqNr - 1).int
   doAssert decodeHeader(replies[^1]).windowSize.int < 2 * MaxPacketSize
   let g = peer.seqNr.int
   doAssert exchange([peer.makeDataPacket(body), peer.makeDataPacket(body),
@@ -910,6 +1205,7 @@ testBurstAcks()
 when defined(testUtpCancellationMt):
   let mt = initMtRuntime(numWorkers = 2, numBlockingThreads = 1)
 doAssert runCps(withTimeout(testDialCancellation(), 5000))
+doAssert runCps(withTimeout(testSynAdmission(), 5000))
 doAssert runCps(withTimeout(testReceiveFlow(), 10000))
 doAssert runCps(withTimeout(testCloseRecovery(), 6000))
 when defined(testUtpCancellationMt):

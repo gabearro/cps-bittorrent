@@ -91,16 +91,23 @@ proc putDhtItem*(service: DhtService, item: DhtItem, cas = -1'i64): CpsFuture[Dh
   service.itemExchange(item.dhtItemTarget(), item.salt,
     DhtRequest(afterSeq: -1, item: item, cas: cas))
 
-const DhtSampleHistory = 128
+const
+  SamplePeriodSec = 10
+  # Size this independently of the hash deduplication window. At the
+  # service rate a six-hour interval can cover 2160 different endpoints.
+  # Keep spare space for explicit requests. Never evict a live cooldown.
+  DhtSampleCooldownLimit = DhtMaxSampleInterval div SamplePeriodSec + 128
 
 proc claimSample(service: DhtService, key: string): bool =
   let now = epochTime()
   withSpinLock(service.dhtSpinLock):
-    var expired: seq[string]
-    for address, deadline in service.sampleCooldown:
-      if deadline <= now: expired.add(address)
-    for address in expired: service.sampleCooldown.del(address)
-    if key in service.sampleCooldown or service.sampleCooldown.len >= DhtSampleHistory: return false
+    if service.sampleCooldown.getOrDefault(key) > now: return false
+    if service.sampleCooldown.len >= DhtSampleCooldownLimit:
+      var expired: seq[string]
+      for address, deadline in service.sampleCooldown:
+        if deadline <= now: expired.add(address)
+      for address in expired: service.sampleCooldown.del(address)
+      if service.sampleCooldown.len >= DhtSampleCooldownLimit: return false
     service.sampleCooldown[key] = Inf
     result = true
 
@@ -128,7 +135,11 @@ proc sampleDhtInfohashes(service: DhtService, node: DhtNode, target: NodeId,
     let replies = await service.dhtRound(@[endpoint], dqSampleInfohashes, target, stopped)
     # A stop can race the pacing delay after a valid response. Keep the
     # advertised interval even if the caller no longer wants the hashes.
-    if replies.len > 0: sample = replies[0].message.samples
+    if replies.len > 0:
+      sample = replies[0].message.samples
+      # Some nodes implement only the find_node fallback. Their
+      # referrals can still bring the next lease call to a BEP 51 node.
+      if call != nil: call.referrals = replies[0].message.nodes
   finally:
     var interval = sample.interval
     if call != nil:

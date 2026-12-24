@@ -1,4 +1,9 @@
-"""Optional BEP 55 checks against libtorrent 2.x on IPv4 and IPv6 loopback."""
+"""Optional BEP 55 checks against libtorrent 2.x on IPv4 and IPv6 loopback.
+
+The DHT cases use one local get_peers responder and two CPS endpoints.
+Libtorrent mediates real rendezvous messages with PEX disabled. The fixture
+controls packet loss and dispatch order without changing a host's network.
+"""
 
 import hashlib
 from pathlib import Path
@@ -12,6 +17,17 @@ import libtorrent as lt
 
 ROOT = Path(__file__).resolve().parents[2]
 PIECE = 16_384
+RACES = {
+    "dht-assisted": "introduced peer after lost SYN",
+    "dht-relay-eof": "inbound winner after the relay sent CONNECT and closed",
+    "dht-yielded": "CONNECT consumed while the losing dial awaited removal",
+    "dht-handoff": "inbound winner kept the last slot during delayed accept",
+    "dht-late-inbound": "incoming winner confirmed by a delayed CONNECT",
+    "dht-shared": "crossed SYN on a shared listener",
+    "dht-routed": "slow listener routing after relay EOF",
+    "dht-direct": "direct peer before CONNECT dispatch",
+    "dht-declined": "direct peer despite a relay decline",
+}
 
 
 def loopback_session(relay):
@@ -31,7 +47,8 @@ def loopback_session(relay):
 
 
 def run(executable, role, folder):
-    relay = role == "relay"
+    race = role in RACES
+    relay = role == "relay" or race
     sending = role == "sender"
     data = random.Random(55).randbytes(64 * PIECE)
     pieces = b"".join(hashlib.sha1(data[i:i + PIECE]).digest() for i in range(0, len(data), PIECE))
@@ -40,7 +57,7 @@ def run(executable, role, folder):
     torrent.write_bytes(lt.bencode({b"info": info}))
     if sending:
         (folder / "payload.bin").write_bytes(data)
-    elif not relay:
+    elif not relay or race:
         (folder / "source").mkdir()
         (folder / "source" / "payload.bin").write_bytes(data)
 
@@ -50,6 +67,8 @@ def run(executable, role, folder):
     params.save_path = str(folder)
     params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
     params.flags |= lt.torrent_flags.apply_ip_filter | lt.torrent_flags.disable_dht | lt.torrent_flags.disable_lsd
+    if race:
+        params.flags |= lt.torrent_flags.disable_pex
     handle = session.add_torrent(params)
     deadline = time.monotonic() + 5
     state = lt.torrent_status.seeding if sending else lt.torrent_status.downloading
@@ -74,6 +93,11 @@ def run(executable, role, folder):
                         for port in ports.read_text().split():
                             handle.connect_peer(("127.0.0.1", int(port)), 0, 0)
                         ports.unlink()
+                    if race and not observed:
+                        peers = handle.get_peer_info()
+                        if len(peers) == 2 and all("NimCPS" in str(p.client) for p in peers):
+                            (folder / "negotiated").touch()
+                            observed = True
                     if finished.exists():
                         finished.unlink()
                         handle.pause()
@@ -85,7 +109,11 @@ def run(executable, role, folder):
                 time.sleep(0.002)
             if peer.returncode:
                 raise subprocess.CalledProcessError(peer.returncode, command)
-            if relay:
+            if race:
+                if not observed or (folder / "received" / "payload.bin").read_bytes() != data:
+                    raise AssertionError("CPS did not receive the exact payload through the winning stream")
+                print(f"PASS: DHT without PEX, libtorrent relay, {RACES[role]}, {len(data):,} bytes verified")
+            elif relay:
                 print("PASS: libtorrent relayed PEX and BEP 55 between two CPS peers")
             elif sending:
                 if (folder / "received" / "payload.bin").read_bytes() != data:
@@ -111,6 +139,6 @@ if __name__ == "__main__":
         subprocess.run(["nim", "c", "--hints:off", "--threads:on", "--mm:atomicArc",
                         "--parallelBuild:2", f"--nimcache:{root / 'cache'}", f"--out:{executable}",
                         "tests/bittorrent/interop_holepunch.nim"], cwd=ROOT, check=True)
-        for role in ("target", "sender", "relay"):
+        for role in ("target", "sender", "relay", *RACES):
             with tempfile.TemporaryDirectory(dir=root) as folder:
                 run(executable, role, Path(folder))

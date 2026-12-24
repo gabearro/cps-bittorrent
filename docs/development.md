@@ -127,16 +127,32 @@ same-swarm PEX routes first. For DHT targets without a usable hint,
 rotate across active peers that negotiated ut_holepunch. Limit direct
 races to three requests per five-second window and unadvertised guesses
 to one every five seconds per transfer. A guess cannot establish a PEX
-route or earn credit without a matching CONNECT and handshake.
+route. For both hinted and unhinted targets, an inbound SYN can claim
+the reserved slot but needs a matching CONNECT and a successful peer
+handshake for attribution. A decline leaves an independent arrival
+connected without introduction credit.
 
 Reserve capacity for at most three live introductions for 1.5 seconds.
 An ordinary dial to the same target can use its reservation. An unsolicited
 CONNECT that arrives before the SYN when the outbound dial cannot start
-has a separate two-second grace period. Keep at most 16 such invitations
-per client. They grant no slot and never initiate another dial. Apply
-the same arrival time, ownership and swarm checks when a relay closes
-after sending its final CONNECT. Match the requested handshake hash before
-a hybrid upgrade. Retire the attribution on replacement or shutdown.
+has a separate two-second grace period. Compare the CONNECT receipt time
+with the first accepted SYN. An encrypted routing prefix or a wait for the
+client mutex can take longer. Keep at most 16 invitations for up to 30
+seconds to cover that wait. They grant no slot and never initiate another
+dial. Apply the same checks to the last frame buffered before relay EOF
+or a BEP 10 withdrawal. The reader stamps only negotiated frames with
+the local extension ID. A later handshake cannot authorize an earlier
+frame. After withdrawal, use a previously negotiated CONNECT only for
+attribution and recheck the local mapping, swarm and policy at delivery.
+
+Keep the relay generation and the requested swarm on the winning peer.
+A hybrid can hold one candidate per wire hash until its greeting arrives.
+Use the hash requested before a v1 to v2 upgrade. Record a successful
+introduction once, even if the peer closed before its events were consumed.
+Reject frames received after the peer closed. Keep recent endpoint
+ownership separate from the inspector history, with a limit of 2,048
+retirements per transfer. Only the losing dial of the current rendezvous
+can hand its pending result to an incoming winner.
 
 Use `test_holepunch_scheduler` to check rotation across targets, per-relay
 cooldowns, peer limits and per-recipient PEX updates. A relay that explicitly
@@ -144,14 +160,35 @@ rejects an endpoint should not block other relays. A late error for an old
 route must leave the current attempt alone. Each active relay's
 `PeerConn.relayedConnections` counts completed introductions on that
 connection. Match both endpoint and generation before incrementing it.
-Keep the original discovery source available to the transport and UI.
+Treat `introducedBy` on a uTP connection as confirmation for the UI.
+The source alone can describe a pending attempt. Socket direction stays
+independent of the confirmed introduction.
+
+Set `ClientConfig.disableIncomingPeers` to skip TCP listen entirely,
+including ephemeral fallback. The owner of a shared uTP manager calls
+`setIncomingPeersEnabled(false)` once per policy change. Outbound
+streams and established peers stay active. New inbound SYNs require
+a confirmed BEP 55 CONNECT. Keep a bounded, short-lived copy of an early
+SYN without allocating a stream or sending STATE. Check its first arrival
+against the introduction and verify the wire swarm again before replying
+to the BitTorrent handshake. Never grant access based on a PEX hint or
+an unanswered RENDEZVOUS.
 
 Send a single opening uTP SYN and let the retransmission timer handle loss.
-On a shared listener an accepted stream may still be waiting for enough
-handshake bytes to identify its torrent. For a hole punch only, a pending
-incoming stream from that exact endpoint gets up to 600 ms to identify
-itself. Publish the winning peer generation before retiring the losing dial.
-Canceling the dial can immediately dispatch its disconnect event.
+Start each listener at a random nonzero connection ID pair. Never accept
+a STATE or RESET for a pending dial unless its ID and acknowledgment match the
+opening SYN. Test this by rebinding the same UDP port and delivering the
+previous listener's reply before the current one. Keep deterministic
+IDs in the fixtures which explicitly force a crossed SYN election.
+An explicit uTP dial must release its slot on a matched RESET and retain
+the transport failure in History. Ordinary dials can still retry over TCP.
+Check backlog space before acknowledging a new stream or retiring a dial.
+On a shared manager the SYN cannot identify its torrent. Defer a crossed
+dial for up to 600 ms or a quarter of its timeout, whichever is shorter.
+Only the client selected by the routing handshake can retire that dial.
+Preserve the original SYN time through plain and encrypted wrappers.
+Publish the winning peer generation before canceling the losing dial,
+since cancellation can dispatch its disconnect event immediately.
 
 Keep the uTP send congestion window separate from the receiver's byte
 budget. Charge unread and reordered payload together. Leave room for a
@@ -242,6 +279,57 @@ For transport RTT, import `cps/bittorrent/peer` and call `peer.roundTripMs()`
 on the socket executor. Zero means unavailable. A proxied TCP measurement
 covers the connection to the proxy.
 
+Use the first response of a delivery train as a lower bound when estimating
+the request window. A gap between refills lowers the measured delivery rate.
+Subtracting the full queue time at that lower rate can erase the path delay
+and shrink the next window again. Require a sustained burst before probing
+a larger window. Respect BEP 10 `reqq` even during a probe. Under an upload
+cap, a batch of at most 32 HAVE, REQUEST and CANCEL frames may pass queued
+PIECE messages. Charge all bytes and serve the next upload before repeating.
+
+For consecutive small control frames the writer combines up to 32 frames
+or 544 bytes. A rate limit reduces the batch to at most 10 ms of the
+tighter global or per-transfer allowance. Below 34 bytes per interval the
+writer sends individual frames. The separate rule for passing queued
+uploads above still applies. Never move a frame across an extension or a
+change in interest when prioritizing requests.
+
+On uTP, defer a HAVE only when the remote peer already advertised that
+piece. Flush after eight such pieces, on the next 500 ms progress tick,
+before a useful HAVE or retiring interest, or when the peer reports
+losing the piece. Recheck drops announcements for invalidated pieces.
+The first frame in a known batch can let a waiting writer yield once on
+an inline channel handoff. This hint stays local. A receiver still sees
+ordered, individual BEP 3 frames. `test_peer_scheduling` covers the
+flush rules and `test_pacing` counts writes on both executors.
+
+When no more than twice the outstanding work remains unclaimed, reduce
+refill headroom on measured peers whose full queues fit at least three
+times in the current flight. Preserve the measured latency and jitter
+allowance and drain existing requests normally. Playback and share mode
+use their own limits. Once all selected blocks have owners, give backup
+slots to the sources with the earliest estimated delivery. Count duplicate
+owners across the swarm. Above four remaining blocks, the usual budget is
+one extra owner per 16 blocks, rounded up and capped at 16. A reliable
+source can use more of those 16 slots to rescue a much slower queue.
+
+Ordinary refills reuse a bounded per-peer list of equally ranked or rarer
+choices. Revalidate each entry against the live bitfield and request index.
+Rebuild after availability changes or a newly reopened piece. Partial bytes,
+file priorities, allowed-fast requests and playback deadlines remain live.
+Maintain the requestable piece count with the bitfield. Releasing the last
+owner of a missing block must reopen unique work and end racing for that
+selection. A full disk queue should wait on a matching final block, while
+earlier partial and duplicate replies can still drain from the inbox.
+
+For each valid reply, feed the frame's header and payload grant waits
+to `recordDownloadWait`. Sample eight frames or half a second of waiting,
+whichever comes first. This limits queued work when a shared cap gives a
+peer only a fraction of the configured bandwidth. Count frames so the
+estimate also works with short final blocks. Exclude event inbox and disk
+stalls. Apply the result only to `requestTarget`, preserving the underlying
+network estimate and honoring smaller peer and storage limits.
+
 Playback deadlines follow the first byte needed from each piece. Extending
 the window at a fixed offset preserves its clock. At most one early backup
 per refresh can preempt ordinary work when disk pressure is below half.
@@ -256,8 +344,29 @@ of 128 and 32. Shared resources use FIFO permits for hashes and batch writes.
 Scans also take a scan permit so incoming data retains a verification lane
 when two or more are available. Return grants even when cancellation races
 handoff. The shared cache adapts upload read-ahead from 16 to 256 KiB as
-locality changes. Invalidate cached windows when their storage owner changes,
-on recheck and before releasing files.
+locality changes. A smaller request caps speculation at 16 times its size.
+The predictor tracks interleaved pieces in 16 fixed slots per transfer.
+Each 256 KiB range of a large piece can retain its own window. A write
+invalidates every resident range of that piece using its per-piece list.
+
+The shared read cache keeps recent and reused windows on separate LRU
+lists. A new window starts as recent. Overlap with the served prefix or a
+match in a bounded history of evicted ranges promotes it. The history
+contains only numeric range keys and write revisions. It never retains
+payloads. A revision change invalidates every hint for a piece even if
+all of its windows have already been evicted. A
+sequential read of the speculative tail counts as a hit without promotion.
+The recent budget starts at up to 16 MiB or a quarter of the limit,
+whichever is larger, capped at the configured limit. After one turnover it
+shrinks toward a quarter of the limit with a 4 MiB floor for larger caches.
+If another torrent has already reduced the budget, the first reads of a
+new torrent can grow it back to the initial target. These allowances
+never add up across owners.
+Repeated demand can occupy up to three quarters of the cache. Inactive
+windows lose protection after four turnovers. Invalidate cached windows on
+writes and clear the owner's windows on recheck and before releasing files.
+Run `nim c -r -d:release --mm:atomicArc benchmarks/cache_reuse.nim` to
+compare admission and read-ahead on deterministic traces.
 
 ## Adding protocol support
 
@@ -296,9 +405,10 @@ other worker variants.
 | Admission, local lists and magnet hints | `test_peer_filter`, `test_peer_controls`, `test_magnet_peers` |
 | DHT routing, wire vectors, Ed25519, PORT and stop | `test_dht_bootstrap`, `test_dht_service`, `test_dht_items`, `test_dht_extensions` |
 | Deadlines, rotation, upload grants and distribution | `test_peer_scheduling`, `test_seeding`, `test_unchoke` |
+| Request ownership, wire limits and connection admission | `test_request_management` |
 | DHT admissions, metadata rotation and discovery | `test_dht_extensions`, `test_trackerless_pex`, `test_lsd_dispatch`, `test_lsd_interop` |
 | Peer transport fallback and ordered control writes | `test_peer_handshakes`, `test_peer_controls`, `test_pacing` |
-| Hole punching, relay ownership and crossed SYNs | `test_holepunch_client`, `test_holepunch_ipv6`, `test_holepunch_swarm`, `test_holepunch_scheduler` |
+| Hole punching, relay ownership and crossed SYNs | `test_holepunch_client`, `test_holepunch_ipv6`, `test_holepunch_swarm`, `test_holepunch_scheduler`, `test_holepunch_ordering` |
 | Selective ACKs, window recovery, delay samples and close | `test_utp_stream`, `test_utp_ledbat`, `test_utp_congestion` |
 | Tracker exchange and protocol switches | `test_tracker_exchange_interop`, `test_protocol_preferences` |
 | Disk permits, read cache, history and cancellation | `test_resource_scheduling`, `test_disk_pipeline`, `test_lifecycle` |
@@ -322,6 +432,54 @@ benchmarks/utp_burst 0 0 120000000
 
 The optional arguments set the first loss offset in KiB, the number of
 first transmissions to suppress and the receiver clock offset in µs.
+
+For sustained TCP transfers with shared disk budgets, use the same release
+binary for capped and uncapped measurements. The default sustained run
+transfers 512 MiB at 8 MiB/s. It checks every piece and compares the output
+byte for byte. Set `TMPDIR` to an empty scratch directory on the test drive
+with room for both copies.
+
+```sh
+nim c -d:release --mm:atomicArc --threads:on benchmarks/loopback_transfer.nim
+benchmarks/loopback_transfer --sustained
+benchmarks/loopback_transfer 512 --sustained --rate-mib=0
+benchmarks/loopback_transfer 512 --sustained --rate-mib=0 --cache-mib=0
+```
+
+Use the interior sample intervals to compare steady rates. The first
+interval can include a startup burst and the final one can be partial.
+The 10 ms scheduler timer reports its longest gap. Request samples of
+`-1` mean the meter skipped a busy mutex. Cache occupancy covers retained
+payload bytes. Use the process's peak RSS to measure total memory.
+
+### Measuring download scheduling
+
+The controlled swarm driver runs the engine over loopback TCP with
+independently delayed, rate-limited FIFO sources. It uses no tracker,
+public swarm or saved profile. The downloader hashes and stores every
+piece, then compares the finished file byte for byte with the generator.
+Use the same driver source, compiler flags and dependencies for both builds.
+
+```sh
+nim c --threads:on --mm:atomicArc -d:release -o:/tmp/current-swarm benchmarks/swarm_transfer.nim
+python3 benchmarks/swarm_transfer.py --repeat 4 --baseline /tmp/old-swarm /tmp/current-swarm \
+  local medium far capped mixed many steady hundred stalled multitail blocked large broadband sustained
+python3 benchmarks/swarm_transfer.py --size-mib 128 --repeat 3 --baseline /tmp/old-swarm \
+  /tmp/current-swarm steady hundred
+```
+
+Omit `--baseline` for one build. With two builds, successive runs alternate
+their order. Set `CPS_SWARM_TRACE=1` for queue depth and response samples.
+Use `--size-mib` to change the file size without changing the links or piece
+length. Each run has a 120-second timeout. Choose sizes that both builds
+can finish within that window.
+Compare verified MiB/s over the whole transfer, time to finish, CPU time
+and extra payload bytes. The middle rate uses the 25% and 75% verification
+events and can reflect batch commits. The driver omits that estimate for
+windows under 100 ms. The `blocked` case assigns the entire file before a
+faster seed unchokes. The `steady` case tests 30 equally rated sources.
+The `hundred` case admits 100 peers in waves under the handshake limit.
+Loopback cannot establish internet throughput, congestion or packet loss.
 
 ### Libtorrent interoperability
 
@@ -353,5 +511,15 @@ exactly one introduction credit when the direct peer connects.
 
 The third case uses libtorrent as the relay. Two CPS clients learn the
 route through peer exchange, use BEP 55 and check each other's IDs on their
-direct uTP connection. All cases use temporary files, disable port mapping
-and public peer discovery, and need no public tracker or swarm.
+direct uTP connection.
+
+Nine more cases disable PEX and use a loopback DHT `get_peers` reply.
+The requester races a direct dial against a real libtorrent relay. Cases
+cover a lost direct SYN, a late CONNECT after direct success, a declined
+request, a late CONNECT after inbound success and a competing dial while
+the listener is accepting the winning stream. Additional cases exercise
+relay EOF, an already yielded outgoing dial, a shared UDP listener and
+delayed handshake routing. Each case checks one DHT
+handshake, route attribution, slot ownership, payload bytes and cleanup.
+All cases use temporary files, disable port mapping and public peer
+discovery, and need no public tracker or swarm.

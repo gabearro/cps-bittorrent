@@ -42,10 +42,10 @@ proc peerDiagnostic(text: string): string =
     return "Connection failed"
 
 proc recordPeer(client: TorrentClient, key, detail: string, generation: uint32,
-                via = "", peer: PeerConn = nil) =
+                via = "", peer: PeerConn = nil, phase = "") =
   if client.peerHistory.len >= MaxPeerHistory: discard client.peerHistory.popFirst()
   var entry = PeerRecord(timestamp: epochTime(), endpoint: key,
-    detail: detail, generation: generation, via: via)
+    detail: detail, generation: generation, via: via, phase: phase)
   if peer != nil:
     entry.source = case peer.source
       of srcDht: "DHT"

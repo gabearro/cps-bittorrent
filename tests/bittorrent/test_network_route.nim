@@ -342,6 +342,43 @@ proc testStopRedirect(kind: ProxyKind): CpsVoidFuture {.cps.} =
   doAssert wrong.hasError and "Unsupported" in wrong.getError().msg and not never.finished
   server.close()
 
+proc testNoIncoming(ip: string, utp: bool): CpsVoidFuture {.cps.} =
+  let route = NetworkRoute(bindAddress: ip).prepareRoute()
+  # A separate owner keeps TCP busy at startup. The client must neither
+  # fail this bound route nor silently allocate another TCP port.
+  let occupied = route.openRouteListener(0)
+  let port = occupied.localPort()
+  let cfg = ClientConfig(route: route, listenPort: port.uint16, maxPeers: 4,
+    disableIncomingPeers: true, enableUtp: utp, enableHolepunch: utp)
+  let transfer = newMagnetClient(default(array[20, byte]), @[], config = cfg)
+  let running = transfer.start()
+  let started = await transfer.events.recv()
+  doAssert started.kind == cekStarted
+  await cpsSleep(20)
+  doAssert transfer.state == csDownloading and transfer.listener == nil and transfer.natMgr == nil
+  doAssert transfer.config.listenPort.int == (if utp: port else: 0)
+  doAssert transfer.trackerParams().port == transfer.config.listenPort
+  if utp:
+    let manager = transfer.utpMgr
+    doAssert manager != nil and manager.port == port and manager.udpSock.localAddress == ip
+    let other = newUtpManager(route = route)
+    other.start()
+    let rejected = other.utpConnect(ip, port, timeoutMs = 120)
+    await waitAll([rejected])
+    doAssert rejected.hasError and manager.connectionCount == 0
+    let dial = await manager.utpConnect(ip, other.port)
+    let accepted = await other.utpAccept()
+    doAssert accepted.remotePort == port
+    dial.close()
+    accepted.close()
+    other.close()
+  else:
+    doAssert transfer.utpMgr == nil
+  transfer.stop()
+  await running
+  doAssert transfer.state == csStopped and not occupied.closed
+  occupied.close()
+
 proc testProxiedStartup(kind: ProxyKind): CpsVoidFuture {.cps.} =
   let server = tcpListen("127.0.0.1", 0)
   var cfg = defaultConfig()
@@ -478,6 +515,9 @@ echo "PASS: missing interfaces, proxy credentials and mismatched listeners fail 
 for ip in ["127.0.0.1", "::1"]:
   runChecked(testBinding(ip))
   echo "PASS: bound TCP, uTP and DHT ", ip
+  for utp in [false, true]:
+    runChecked(testNoIncoming(ip, utp))
+  echo "PASS: standalone transfer starts with TCP occupied, inbound off, with and without uTP ", ip
 runChecked(testUdpTracker())
 echo "PASS: bound UDP tracker keeps its source address and port"
 runChecked(testNameFallback())

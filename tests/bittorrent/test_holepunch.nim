@@ -1,6 +1,7 @@
 ## Tests for BEP 55: Holepunch Extension.
 
 import cps/bittorrent/holepunch
+from std/times import epochTime
 
 block test_rendezvous_ipv4_roundtrip:
   let msg = rendezvousMsg("192.168.1.100", 6881)
@@ -143,6 +144,50 @@ block deferredConnect:
   doAssert not hp.claimDeferredConnect(key, start + 0.1)
   doAssert hp.attempts == 1 and hp.successes == 0
   echo "PASS: exact short-lived CONNECT attribution and shutdown cleanup"
+
+block delayedListener:
+  var hp = initHolepunchState()
+  let relay: RelayRef = ("[::1]:65001", 3'u32)
+  let key = "[::1]:1234"
+  let swarm = default(array[20, byte])
+  const received = 1000.0
+  for delta in [-5.0, -0.5, 0.0, 0.5, 1.99, 2.0, 4.0, 11.0]:
+    # Both the CONNECT consumer and the MSE listener may be delayed.
+    hp.rememberConnect(key, relay, swarm, received, received + 5, received - 3)
+    let claimed = hp.claimDeferredConnect(key, received + 10, received + delta)
+    doAssert claimed == (delta >= -3.0 and delta < IncomingConnectGraceSec)
+    doAssert not hp.claimDeferredConnect(key, received + 10, received + 1)
+    hp.removeTarget(key)
+  hp.rememberConnect(key, relay, swarm, received, received)
+  hp.cleanupExpired(received + DefaultExpectedSec)
+  doAssert not hp.claimDeferredConnect(key, received + DefaultExpectedSec, received + 1)
+  hp.recordAttempt(key, relay.key, received, relay.generation, swarm, unconfirmed = true)
+  doAssert not hp.expectedIncoming(key, received - 1, received + 5)
+  doAssert hp.expectedIncoming(key, received + 1, received + 5)
+  hp.markInFlight(key, received + 2, relay, swarm)
+  doAssert not hp.expectedIncoming(key, received - 1, received + 5)
+  doAssert hp.expectedIncoming(key, received + 1, received + 5)
+  echo "PASS: late handoff uses the original SYN time and rejects prior socket generations"
+
+block endpointOwnership:
+  var hp = initHolepunchState()
+  let key = "[::1]:65001"
+  let now = epochTime()
+  let swarm = default(array[20, byte])
+  hp.recordAttempt(key, "relay", now - 7, 42, swarm, true)
+  hp.retireTransport(key, 17, now - 2, closedAt = now - 4)
+  doAssert hp.reusedEndpoint(key, now - 5)
+  doAssert not hp.reusedEndpoint(key, now - 3)
+  hp.handoffDial(key, swarm, 17, true)
+  doAssert not hp.reusedEndpoint(key, now - 5)
+  hp.recordAttempt(key, "other", now - 1, 43, swarm, true)
+  doAssert hp.reusedEndpoint(key, now - 5) and not hp.claimDhtDial(key, swarm)
+  for i in 0 ..< 128: hp.retireTransport("unrelated" & $i, 1, now)
+  doAssert not hp.reusedEndpoint("fresh", now - 1)
+  doAssert hp.reusedEndpoint(key, now - 5)
+  hp.clearPending()
+  doAssert not hp.reusedEndpoint(key, now - 5)
+  echo "PASS: endpoint reuse is independent of the inspector log and scoped to the losing dial"
 
 block deferredLimit:
   var hp = initHolepunchState()

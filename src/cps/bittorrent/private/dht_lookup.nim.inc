@@ -156,6 +156,15 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
           await terminal
       if probes.len > 0 and not stopped.finished:
         service.collectAnswers(probes, kind, true, answers)
+        if kind == dqSampleInfohashes:
+          # Only count actual completed network requests. Waiting for
+          # bootstrap, cooling down and local cancellations are not failures.
+          var valid = 0
+          for answer in answers:
+            if answer.message.samples.supported: inc valid
+          withSpinLock(service.dhtSpinLock):
+            service.sampleReplies += valid
+            service.sampleFailures += probes.len - valid
         if streaming: discovery.offerContacts(target, answers)
         # Bound packet rate even if a large set of local nodes answers instantly.
         let remaining = 200 - (getMonoTime() - start).inMilliseconds.int
@@ -188,16 +197,18 @@ proc needsDhtScrape(client: TorrentClient, target: NodeId, now: float): bool =
 proc consider(lookup: DhtLookup, service: DhtService, node: DhtNode) =
   if node.port == 0 or node.failCount >= 2 or node.id == service.dhtIdentity() or
       not service.shouldAcceptDhtNode(node.id, node.ip): return
+  if service.dhtSock != nil and service.dhtSock.domain == AF_INET and isIpv6(node.ip): return
+  if node.ip == service.bindAddress and node.port == service.boundPort: return
   let key = peerKey(node.ip, node.port)
   if key notin lookup.seen:
     lookup.seen.incl(key)
     lookup.candidates.add(node)
 
-proc nextCandidates(lookup: DhtLookup, target: NodeId): seq[DhtNode] =
+proc nextCandidates(lookup: DhtLookup, target: NodeId, width = DhtIterativeWidth): seq[DhtNode] =
   # Keep a bounded, distance-ordered shortlist. Referrals only enter the
   # routing table after responding from their advertised endpoint.
   shortlist(lookup.candidates, target, 4 * K)
-  let count = min(DhtIterativeWidth, lookup.candidates.len)
+  let count = min(width, lookup.candidates.len)
   lookup.candidates.includeOtherFamily(count)
   result = lookup.candidates[0 ..< count]
   lookup.candidates = lookup.candidates[count ..< lookup.candidates.len]
@@ -275,7 +286,7 @@ proc finishLookup(client: TorrentClient, lookup: DhtLookup, target: NodeId) =
       client.dhtFilters[route] = lookup.filters
       client.dhtFilterReplies[route] = lookup.responses
       client.dhtFilterTimes[route] = epochTime()
-  if client.dht.readOnly: return
+  if client.dht.readOnly or client.config.listenPort == 0: return
   # A response from a distant router may arrive before the closest
   # storage nodes. Select the K nearest token holders across all rounds.
   shortlist(lookup.storageNodes, target, K)

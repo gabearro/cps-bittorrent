@@ -109,6 +109,12 @@ block differential:
     for i in pm.requestablePieces(): actual.add(i)
     for i in pm.requestablePieces(bf, start, past): actualRange.add(i)
     doAssert actual == expected and availableRange == actualRange
+    doAssert pm.requestablePieceCount == expected.len
+    doAssert pm.inEndgame == (expected.len == 0)
+    var pendingSelection = false
+    for i in expected:
+      if wanted[i]: pendingSelection = true
+    doAssert pm.inEndgame(wanted) == not pendingSelection
     doAssert pm.selectPiece(bf, available, wanted = wanted, highPriority = highPriority,
       sequential = sequential, skipFirst = start, skipPast = past) == choice
     let batch = pm.selectPieces(bf, available, 5, wanted, highPriority, sequential, start, past)

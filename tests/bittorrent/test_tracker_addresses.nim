@@ -96,9 +96,27 @@ proc udpServer(host: string, family: Domain): UdpSocket =
   result = newUdpSocket(family)
   result.bindAddr(host, 0)
 
-proc replyConnect(server: UdpSocket): CpsVoidFuture {.cps.} =
+proc unrelatedReplies(server: UdpSocket, req: Datagram): CpsVoidFuture {.cps.} =
+  # A correctly tagged error from a different port, a delayed transaction,
+  # a different action, and two truncated packets all precede the real reply.
+  let other = udpServer(req.address, server.domain)
+  let txn = req.data[12..15]
+  let err = "\x00\x00\x00\x03" & txn & "wrong port"
+  await other.sendToAddr(err, req.address, req.port)
+  other.close()
+  var old = "\x00\x00\x00\x03"
+  old.writeUint32BE(readUint32BE(txn, 0) - 1'u32)
+  await server.sendToAddr(old & "stale transaction", req.address, req.port)
+  let otherAction = if req.data[11] == '\0': '\x01' else: '\0'
+  let wrong = "\x00\x00\x00" & otherAction & txn & newString(12)
+  await server.sendToAddr(wrong, req.address, req.port)
+  await server.sendToAddr("short", req.address, req.port)
+  await server.sendToAddr(req.data[8..15], req.address, req.port)
+
+proc replyConnect(server: UdpSocket, noisy = false): CpsVoidFuture {.cps.} =
   let connect = await server.recvFrom()
   doAssert connect.data.len == 16 and readUint32BE(connect.data, 8) == 0
+  if noisy: await server.unrelatedReplies(connect)
   var response = newString(4) & connect.data[12..15]
   response.writeUint64BE(123'u64)
   await server.sendToAddr(response, connect.address, connect.port)
@@ -107,9 +125,10 @@ const target = "/%2Fannounce?key=%2b&key=" & repeat('x', 510)
 
 proc mockUdp(server: UdpSocket, ipv6: bool): CpsVoidFuture {.cps.} =
   for action in 1..2:
-    await server.replyConnect()
+    await server.replyConnect(noisy = true)
     let req = await server.recvFrom()
     doAssert readUint64BE(req.data, 0) == 123 and readUint32BE(req.data, 8) == action.uint32
+    await server.unrelatedReplies(req)
     var reply = req.data[8..15]
     if action == 1:
       doAssert readUint16BE(req.data, 96) == (if ipv6: 6881 else: 16881)
@@ -130,10 +149,11 @@ proc mockUdp(server: UdpSocket, ipv6: bool): CpsVoidFuture {.cps.} =
       reply.writeUint32BE(5'u32)
     await server.sendToAddr(reply, req.address, req.port)
 
-proc udpRequests(host: string, family: Domain): CpsVoidFuture {.cps.} =
+proc udpRequests(host: string, family: Domain, literal = ""): CpsVoidFuture {.cps.} =
   let server = udpServer(host, family)
   let serving = mockUdp(server, family == AF_INET6)
-  let name = if family == AF_INET: host else: "[" & host & "]"
+  let name = if literal.len > 0: "[" & literal & "]"
+             elif family == AF_INET: host else: "[" & host & "]"
   let url = "udp://" & name & ":" & $server.localPort & target & "#ignore"
   let response = await announce(url, remapped())
   doAssert response.interval == 120 and response.peers.len == 1
@@ -141,6 +161,51 @@ proc udpRequests(host: string, family: Domain): CpsVoidFuture {.cps.} =
   let stats = await scrape(url, default(array[20, byte]))
   doAssert stats.complete == 10 and stats.downloaded == 12 and stats.incomplete == 5
   await serving
+  server.close()
+
+proc rejectRequest[T](server: UdpSocket, action: uint32, task: CpsFuture[T]): CpsVoidFuture {.cps.} =
+  if action != UdpConnectAction: await server.replyConnect()
+  let req = await server.recvFrom()
+  doAssert readUint32BE(req.data, 8) == action
+  let prefix = "\x00\x00\x00\x03" & req.data[12..15]
+  let message = if action == UdpScrapeAction: "" else: "denied"
+  await server.sendToAddr(prefix & message, req.address, req.port)
+  await waitAll([task])
+  let expected = if message.len == 0: "unknown error" else: message
+  doAssert task.hasError and "UDP tracker error: " & expected in task.getError().msg
+
+proc udpErrors(): CpsVoidFuture {.cps.} =
+  let server = udpServer("127.0.0.1", AF_INET)
+  let url = "udp://127.0.0.1:" & $server.localPort
+  await server.rejectRequest(UdpConnectAction, announce(url, remapped()))
+  await server.rejectRequest(UdpAnnounceAction, announce(url, remapped()))
+  await server.rejectRequest(UdpScrapeAction, scrape(url, default(array[20, byte])))
+  server.close()
+
+proc udpDeadline(): CpsVoidFuture {.cps.} =
+  let server = udpServer("127.0.0.1", AF_INET)
+  let sock = udpServer("127.0.0.1", AF_INET)
+  let request = newString(16)
+  let pending = sock.requestTrackerPacket(request, "127.0.0.1", server.localPort, nil, 90)
+  let req = await server.recvFrom()
+  # A continuous trickle of stale traffic must not extend an attempt.
+  for i in 0..<40:
+    if pending.finished: break
+    await server.sendToAddr("stale", req.address, req.port)
+    await cpsSleep(10)
+  doAssert pending.finished and pending.hasError and "timed out" in pending.getError().msg
+  # A timed-out read must relinquish the socket for a retransmission.
+  var announce = newString(16)
+  announce[11] = '\x01'
+  let retried = sock.requestTrackerPacket(announce, "127.0.0.1", server.localPort, nil, 100)
+  let first = await server.recvFrom()
+  let next = await server.recvFrom()
+  doAssert first.data == announce and next.data == first.data
+  let reply = next.data[8..15] & newString(12)
+  await server.sendToAddr(reply, next.address, next.port)
+  let data = await retried
+  doAssert data == reply
+  sock.close()
   server.close()
 
 proc udpFallback(): CpsVoidFuture {.cps.} =
@@ -212,13 +277,21 @@ try:
   checked(tcpFallback("127.0.0.1", AF_INET))
   checked(httpRequests("127.0.0.1", AF_INET))
   checked(udpRequests("127.0.0.1", AF_INET))
+  checked(udpRequests("127.0.0.1", AF_INET, "::ffff:7f00:1"))
+  doAssert sameTrackerIp("::ffff:127.0.0.1", "127.0.0.1")
+  doAssert sameTrackerIp("2001:0DB8:0:0:0:0:0:1", "2001:db8::1")
+  doAssert not sameTrackerIp("::ffff:127.0.0.1", "127.0.0.2")
+  doAssert not sameTrackerIp("2001:db8::1", "2001:db8::2")
+  checked(udpErrors())
+  checked(udpDeadline())
+  echo "PASS: UDP replies match endpoint, action and transaction, retain deadlines and handle short errors"
   checked(cancelUdp())
   checked(cancelHandshake())
   echo "PASS: tracker DNS cancellation, TCP fallback and IPv4 HTTP/UDP exchanges"
   if ipv6Available():
     checked(tcpFallback("::1", AF_INET6))
     checked(httpRequests("::1", AF_INET6))
-    checked(udpRequests("::1", AF_INET6))
+    checked(udpRequests("::1", AF_INET6, "0:0:0:0:0:0:0:1"))
     checked(udpFallback())
     echo "PASS: IPv6 HTTP/UDP announces and scrapes, silent or missing IPv4 fallback"
   else:

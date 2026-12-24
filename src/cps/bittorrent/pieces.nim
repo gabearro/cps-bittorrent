@@ -91,6 +91,11 @@ type
   BitfieldStatus = enum
     bfCold, bfPublishing, bfReady
 
+  PieceCandidates* = object
+    ## Unreserved, rarity-ordered choices for a single peer and piece manager.
+    revision: uint64
+    indices: seq[int]
+
   PieceManager* = ref object
     info*: TorrentInfo
     pieces*: seq[PieceData]    ## Inspect directly, mutate via the manager to update indexes
@@ -109,8 +114,10 @@ type
     trackAgreement*: bool      ## Track samples from competing block requests
     spareBlocks: seq[BlockInfo] ## One all-empty sequence for repeated cancellations
     requestable: seq[byte]     ## Wire bit order, intersect directly with each peer
+    requestableCount: int      ## Number of pieces with an unclaimed block
     unassembled: seq[byte]     ## Also includes pieces with all missing blocks in flight
     partial: seq[byte]         ## Only these require looking up buffered byte counts
+    candidateRevision: uint64  ## New candidates or changed availability invalidate rankings
     sparse: Table[int, seq[string]]  ## Out-of-order blocks for large, lightly filled pieces
     active: seq[byte]          ## Pieces already reserved, plus single-block pieces
     activeCount, activeLimit: int
@@ -211,7 +218,9 @@ proc newPieceManager*(info: TorrentInfo, maxRacers: int = 3,
   for i in 0 ..< numPieces:
     let pieceLen = info.pieceSize(i)
     let count = if pieceLen <= 0: 0 else: (pieceLen - 1) div BlockSize + 1
-    if count > 0: result.requestable.setPiece(i)
+    if count > 0:
+      result.requestable.setPiece(i)
+      inc result.requestableCount
     if count == 1: result.active.setPiece(i)
     result.unassembled.setPiece(i)
     result.pieces[i] = PieceData(
@@ -318,6 +327,24 @@ proc pieceRegions*(pm: PieceManager): seq[PieceRegion] =
       r[].adjust(piece.state, piece.optimisticVerified, 1)
   result = pm.regions
 
+proc invalidateCandidates*(pm: PieceManager) {.inline.} =
+  ## Call when peer availability changes. New work can outrank an earlier
+  ## selection. Removing work only requires checking the live bitfield.
+  inc pm.candidateRevision
+
+proc setRequestable(pm: PieceManager, pi: int, available: bool) {.inline.} =
+  if hasPiece(pm.requestable, pi) == available: return
+  if available:
+    inc pm.requestableCount
+    pm.requestable.setPiece(pi)
+  else:
+    dec pm.requestableCount
+    pm.requestable.clearPiece(pi)
+
+proc requestablePieceCount*(pm: PieceManager): int {.inline.} =
+  ## Includes skipped pieces and work waiting for partial-buffer capacity.
+  pm.requestableCount
+
 proc transition(pm: PieceManager, pi: int, state: PieceState, optimistic = false) {.inline.} =
   # All piece-state writes, including bulk disk restoration, come through
   # this path. More blocks of an already partial piece need no update.
@@ -340,12 +367,13 @@ proc transition(pm: PieceManager, pi: int, state: PieceState, optimistic = false
     else:
       reset(piece.blockStorage)
   if state == psEmpty:
+    pm.invalidateCandidates()
     piece.emptyBlocks = int32(piece[].blockCount)
-    if piece.emptyBlocks > 0: pm.requestable.setPiece(pi)
+    pm.setRequestable(pi, piece.emptyBlocks > 0)
     pm.unassembled.setPiece(pi)
   elif state != psPartial:
     piece.emptyBlocks = 0
-    pm.requestable.clearPiece(pi)
+    pm.setRequestable(pi, false)
     pm.unassembled.clearPiece(pi)
   if piece.state == state and piece.optimisticVerified == optimistic: return
   if (piece.state == psVerified) != (state == psVerified):
@@ -439,7 +467,7 @@ proc isBlockEligibleForRacing*(pm: PieceManager, pieceIdx: int, offset: int,
 
 proc claimEmpty(pm: PieceManager, pi: int) {.inline.} =
   dec pm.pieces[pi].emptyBlocks
-  if pm.pieces[pi].emptyBlocks == 0: pm.requestable.clearPiece(pi)
+  if pm.pieces[pi].emptyBlocks == 0: pm.setRequestable(pi, false)
 
 proc activateSlot(pm: PieceManager, piece: ptr PieceData, index: int): ptr BlockInfo {.inline.} =
   # A peer can reject every first request or disconnect while pipelined.
@@ -698,12 +726,13 @@ proc cancelBlockRequest*(pm: PieceManager, pieceIdx: int, offset: int) =
     piece.sampleMask = piece.sampleMask and not (1'u8 shl bi)
   if remaining > 0: return
   piece.blockStorage[bi].state = bsEmpty
+  if piece.emptyBlocks == 0: pm.invalidateCandidates()
   inc piece.emptyBlocks
   pm.releaseRequest(pieceIdx)
   if piece.state == psPartial and piece.requested == 0: pm.cacheIdle(pieceIdx)
   if not piece.keepBlocks and piece.state == psEmpty and piece.emptyBlocks.int == piece[].blockCount:
     pm.spareBlocks = move(piece.blockStorage)
-  pm.requestable.setPiece(pieceIdx)
+  pm.setRequestable(pieceIdx, true)
 
 proc cancelPeerRequests*(pm: PieceManager, requests: seq[tuple[pieceIdx: int, offset: int]]) =
   ## Cancel all block requests from a disconnected/choked peer.
@@ -746,6 +775,20 @@ iterator partialPieces*(pm: PieceManager): int =
   ## Indices with incomplete payloads. Safe to reset a yielded piece.
   for pi in indexedPieces(pm.partial, @[], false):
     yield pi
+
+proc firstUnassembled*(pm: PieceManager, first, past: int): int =
+  ## First missing piece, including fully reserved work. -1 if assembled.
+  for pi in indexedPieces(pm.unassembled, @[], false, first, past): return pi
+  -1
+
+proc firstUnassembled*(pm: PieceManager, peer: seq[byte], first, past: int): int =
+  ## First missing piece the peer might still deliver, or -1.
+  for pi in indexedPieces(pm.unassembled, peer, true, first, past): return pi
+  -1
+
+proc hasRequests*(piece: PieceData): bool {.inline.} =
+  ## Includes both HTTP and peer reservations, without counting duplicate owners.
+  piece.requested > 0
 
 template selected(mask: seq[bool], index: int): bool =
   mask.len == 0 or (index < mask.len and mask[index])
@@ -803,13 +846,17 @@ proc selectPiece*(pm: PieceManager, peerBitfield: seq[byte],
                   availability: seq[int],
                   exclude: HashSet[int] = default(HashSet[int]),
                   wanted: seq[bool] = @[], highPriority: seq[bool] = @[],
-                  sequential: seq[bool] = @[], skipFirst = 0, skipPast = 0): int =
+                  sequential: seq[bool] = @[], skipFirst = 0, skipPast = 0,
+                  maxCandidates: static int = 0): int =
   ## Pick a requestable piece in one pass. Sequential files take precedence,
   ## then high priority, then normal. Within a rarity tier sample uniformly
   ## without allocating a candidate list. An empty wanted mask selects all.
+  ## A positive maxCandidates limits opportunistic work to a shortlist.
   result = -1
   var best: PieceRank
   var ties = 0
+  when maxCandidates > 0:
+    var remaining = maxCandidates
   for i, rank in pm.rankedPieces(peerBitfield, availability, exclude,
                                  wanted, highPriority, sequential, skipFirst, skipPast):
     if rank.priority == 2: return i
@@ -820,6 +867,9 @@ proc selectPiece*(pm: PieceManager, peerBitfield: seq[byte],
     elif best == rank:
       inc ties
       if btRand(ties) == 0: result = i
+    when maxCandidates > 0:
+      dec remaining
+      if remaining == 0: break
 
 proc selectPieces*(pm: PieceManager, peerBitfield: seq[byte],
                    availability: seq[int], limit: int,
@@ -866,6 +916,57 @@ proc selectPieces*(pm: PieceManager, peerBitfield: seq[byte],
     let idx = sequentialCount + best.len - 1
     result[idx] = best.pop().pi
 
+proc selectForRequests*(pm: PieceManager, peerBitfield: seq[byte],
+                        availability: seq[int], slots: int,
+                        cache: var PieceCandidates): seq[int] =
+  ## Fill an unfiltered peer queue. Keep only a bounded prefix of empty
+  ## pieces and recheck availability and free blocks on every use. File
+  ## priorities, playback and allowed-fast selection use their own paths.
+  if slots <= 0: return
+  if pm.atPartialLimit or slots > 512:
+    return pm.selectPieces(peerBitfield, availability, slots)
+
+  # Partials outrank all empty pieces. A single partial often supplies
+  # the entire refill. Never use cached ranks for changing byte counts.
+  if pm.buffered > 0:
+    var best = -1
+    var rank: tuple[received, scarcity: int]
+    var ties = 0
+    for i in indexedPieces(pm.partial, peerBitfield, true):
+      if not hasPiece(pm.requestable, i): continue
+      let candidate = (pm.pieces[i].receivedBytes,
+                       if i < availability.len: -availability[i] else: 0)
+      if best < 0 or rank < candidate:
+        rank = candidate
+        best = i
+        ties = 1
+      elif rank == candidate:
+        inc ties
+        if btRand(ties) == 0: best = i
+    if best >= 0:
+      if pm.pieces[best].unrequestedBlockCount >= slots: return @[best]
+      return pm.selectPieces(peerBitfield, availability, slots)
+
+  # While the revision is stable, any empty piece outside this prefix
+  # ranks no higher than its surviving members. Keeping the tie order
+  # also finishes a reservation across short refills, before the first
+  # reply has made it a partial. This helps even on small torrents.
+  if cache.revision == pm.candidateRevision:
+    var needed = slots
+    for i in cache.indices:
+      if hasPiece(pm.requestable, i) and hasPiece(peerBitfield, i):
+        result.add(i)
+        needed -= pm.pieces[i].unrequestedBlockCount
+        if needed <= 0: return
+    result.setLen(0)
+  cache.indices = pm.selectPieces(peerBitfield, availability, max(32, slots))
+  cache.revision = pm.candidateRevision
+  var remaining = slots
+  for i in cache.indices:
+    result.add(i)
+    remaining -= pm.pieces[i].unrequestedBlockCount
+    if remaining <= 0: break
+
 proc selectPieceSimple*(pm: PieceManager, peerBitfield: seq[byte]): int =
   ## Simple sequential piece selection (no rarity tracking).
   ## Prefers partially downloaded pieces.
@@ -896,26 +997,20 @@ proc isStuckPartial*(piece: PieceData, timeoutSec: float): bool =
   return false
 
 proc inEndgame*(pm: PieceManager, wanted: seq[bool] = @[]): bool =
-  ## Returns true when we're in endgame mode (few pieces left, all requested).
-  ## Endgame: every remaining block has been requested at least once.
-  if wanted.len == 0 and pm.totalPieces - pm.completedCount > 20:
-    return false
-  var remaining = 0
-  for i in indexedPieces(pm.unassembled, @[], false):
-    if not selected(wanted, i) or pm.pieces[i].state in CompletedStates:
-      continue
-    inc remaining
-    if remaining > 20 or hasPiece(pm.requestable, i):
-      return false
+  ## Every missing selected block has an owner. A swarm can exhaust
+  ## unique work with many small pieces still in flight.
+  if pm.requestableCount == 0: return true
+  if wanted.len == 0: return false
+  for i in indexedPieces(pm.requestable, @[], false):
+    if selected(wanted, i): return false
   true
 
-proc getEndgameBlocks*(pm: PieceManager, peerBitfield: seq[byte],
-                       maxBlocks: int = 5, wanted: seq[bool] = @[],
-                       peerKey = "", choked = false, allowedFast: seq[uint32] = @[],
-                       preferFirst = 0, preferPast = 0):
-                       seq[tuple[pieceIdx: int, offset: int, length: int]] =
-  ## Filter before applying the slot limit so duplicates never starve later blocks.
-  if maxBlocks <= 0: return
+iterator endgameBlocks*(pm: PieceManager, peerBitfield: seq[byte],
+                        wanted: seq[bool], peerKey: string, choked: bool,
+                        allowedFast: seq[uint32], preferFirst, preferPast: int):
+                        tuple[pieceIdx: int, offset: int, length: int] =
+  ## Stream eligible blocks in playback order. Callers can reject a slow
+  ## backup or an already satisfied vote without consuming a queue slot.
   # Every block already has an owner. Give the first duplicate slots to
   # the nearest playback deadlines without dropping any ordinary requests.
   for pass in countdown(ord(preferPast > preferFirst), 0):
@@ -926,9 +1021,19 @@ proc getEndgameBlocks*(pm: PieceManager, peerBitfield: seq[byte],
         continue
       for blk in pm.pieces[i].blockStorage:
         if blk.state == bsRequested and pm.isBlockEligibleForRacing(i, blk.offset, peerKey):
-          result.add((i, blk.offset, blk.length))
-          if result.len >= maxBlocks:
-            return
+          yield (i, blk.offset, blk.length)
+
+proc getEndgameBlocks*(pm: PieceManager, peerBitfield: seq[byte],
+                       maxBlocks: int = 5, wanted: seq[bool] = @[],
+                       peerKey = "", choked = false, allowedFast: seq[uint32] = @[],
+                       preferFirst = 0, preferPast = 0):
+                       seq[tuple[pieceIdx: int, offset: int, length: int]] =
+  ## Collect at most maxBlocks eligible endgame requests.
+  if maxBlocks <= 0: return
+  for item in pm.endgameBlocks(peerBitfield, wanted, peerKey, choked, allowedFast,
+                               preferFirst, preferPast):
+    result.add(item)
+    if result.len == maxBlocks: break
 
 proc getPieceData*(pm: PieceManager, pieceIdx: int): string =
   ## Get the data for a verified piece and release the buffer.

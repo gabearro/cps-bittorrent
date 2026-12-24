@@ -79,12 +79,12 @@ proc checkRequest(service: TrackerFixture, line: string, owner, other: TorrentCl
   doAssert tc != nil and fields["peer_id"] == raw(tc.peerId)
   doAssert fields["info_hash"] == raw(tc.metainfo.info.infoHash)
   doAssert fields["port"] == $tc.config.listenPort
-  let event = fields["event"]
-  doAssert event in ["started", "stopped"]
+  let event = fields.getOrDefault("event", "update")
+  doAssert event in ["started", "stopped"] or (not isOwner and event == "update")
   if event == "started": doAssert "trackerid" notin fields
   else: doAssert fields["trackerid"] == service.label
   service.calls.add((if isOwner: "own " else: "learned ") & event)
-  result = not isOwner and event == "started"
+  result = not isOwner and event != "stopped"
 
 proc serve(service: TrackerFixture, owner, other: TorrentClient, count: int):
     CpsVoidFuture {.cps.} =
@@ -237,6 +237,85 @@ proc session(root: string, private, refuse, disabled: bool): CpsVoidFuture {.cps
     doAssert tr.calls.count("own stopped") == 1
     doAssert tr.calls.count("learned stopped") == ord(not inactive and not tr.rejectSuggestion)
 
+proc suggestionOnly(url: string): tuple[tc: TorrentClient, peer: PeerConn] =
+  let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
+    pieces: repeat('x', 20), files: @[FileEntry(path: "data", length: 4)])
+  let tc = newTorrentClient(TorrentMetainfo(info: info),
+    ClientConfig(listenPort: 6881, enablePex: true, enableTrackerExchange: true))
+  tc.state = csDownloading
+  let peer = newPeerConn("127.0.0.1", 6224, info.infoHash, tc.peerId,
+    tc.peerEvents, tc.localExtensions)
+  peer.state = psActive
+  peer.extensions.decodeExtHandshake("d1:md6:lt_texi31eee")
+  tc.receiveTex(peer, encodeTrackerExchange([url]), 1000)
+  doAssert tc.texCandidates == @[url]
+  (tc, peer)
+
+proc exhaustedSuggestion(previouslyWorking: bool): CpsVoidFuture {.cps.} =
+  let tr = trackerFixture("f", 0)
+  tr.rejectSuggestion = not previouslyWorking
+  tr.gate.complete()
+  services[0] = tr
+  let pair = suggestionOnly(tr.url)
+  let tc = pair.tc
+  let peer = pair.peer
+  let server = serve(tr, nil, tc, if previouslyWorking: 4 else: 2)
+  let workers = tc.trackerLoop()
+  try:
+    if previouslyWorking:
+      while not tc.working(tr) or tc.trackers.routes[srPrimary][tr.url].delay == nil:
+        await cpsSleep(3)
+      doAssert tc.trackerExchangeVerified(tr.url) and tc.texPublic == @[tr.url]
+      tr.rejectSuggestion = true
+      doAssert tc.forceReannounce()
+    while tc.trackerRuntime.getOrDefault(tr.url).status != "error" or
+        tc.trackers.routes[srPrimary][tr.url].delay == nil:
+      await cpsSleep(3)
+    let first = tc.trackerRuntime[tr.url]
+    doAssert first.nextAnnounce > first.lastAnnounce and tc.forceReannounce()
+    await server
+    while tr.url in tc.trackers.routes[srPrimary]: await cpsSleep(3)
+    doAssert not tc.forceReannounce()
+    if previouslyWorking:
+      doAssert tr.calls == @["learned started", "learned update", "learned update", "learned stopped"]
+    else:
+      doAssert tr.calls == @["learned started", "learned started"]
+    doAssert tc.texPublic.len == 0 and not tc.trackerExchangeVerified(tr.url)
+    doAssert tc.texCandidates.len == 0 and tr.url notin tc.trackerRuntime
+    let stats = tc.trackerExchangeStats()
+    doAssert stats.activeUrls == 0 and stats.urlsAccepted == 1
+    doAssert stats.recent[0].action == "failed" and stats.recent[0].url == tr.url
+    doAssert "Removed" in stats.recent[0].reason and stats.recent[0].peer == peer.cachedAddr
+    # Sending an equivalent spelling must not buy another retry budget.
+    let alias = tr.url.replace("tex-f.invalid", "TEX-F.INVALID")
+    tc.receiveTex(peer, encodeTrackerExchange([alias]), 1000 + TexInterval)
+    doAssert tc.texCandidates.len == 0 and tc.trackerExchangeStats().urlsRejected == 1
+    doAssert not tc.forceReannounce()
+  finally:
+    tc.stop()
+    await workers
+    tr.socket.close()
+    services[0] = nil
+
+proc exhaustedHybrid() =
+  let url = "https://tex-h.invalid/announce"
+  let tc = suggestionOnly(url).tc
+  tc.metainfo.info.infoHashV2[0] = 7
+  doAssert tc.hasAlternate
+  for swarm in SwarmRoute: tc.beginTracker(url, swarm, false, exchanged = true)
+  let refused = TrackerResponse(failureReason: "refused")
+  tc.noteAnnounce(url, teStarted, TrackerResponse(), 10, 300, srAlternate)
+  doAssert tc.texPublic == @[url] and not tc.trackerlessPex
+  tc.noteAnnounce(url, teStarted, refused, 20, 600, srPrimary, exhausted = true)
+  doAssert tc.trackerSwarms[srPrimary][url].nextAnnounce == 0
+  doAssert tc.trackerRuntime[url].nextAnnounce == 310 and tc.trackerExchangeStats().activeUrls == 1
+  tc.noteAnnounce(url, teNone, refused, 310, 120, srAlternate)
+  doAssert tc.trackerRuntime[url].nextAnnounce == 430 and tc.trackerExchangeVerified(url)
+  tc.noteAnnounce(url, teNone, refused, 430, 600, srAlternate, exhausted = true)
+  doAssert tc.trackerRuntime[url].nextAnnounce == 0 and tc.texCandidates.len == 0
+  doAssert tc.texPublic.len == 0 and not tc.trackerExchangeVerified(url)
+  doAssert tc.trackerExchangeStats().successfulUrls == 0 and tc.trackerlessPex
+
 proc checkIndependent(tc: TorrentClient, learned: TrackerFixture) =
   let stats = tc.trackerExchangeStats()
   doAssert stats.messagesReceived == 1 and stats.urlsReceived == 2
@@ -297,6 +376,12 @@ proc main() =
     runCps(task)
     task.read()
     return
+  exhaustedHybrid()
+  for previouslyWorking in [false, true]:
+    let exhausted = withTimeout(exhaustedSuggestion(previouslyWorking), 6000)
+    runCps(exhausted)
+    exhausted.read()
+  echo "PASS: failed TEX routes retire after two attempts and preserve surviving hybrid deadlines"
   for mode in ["success", "refused", "private", "disabled"]:
     let task = withTimeout(session(root / mode, mode == "private", mode == "refused",
                                    mode == "disabled"), 12_000)

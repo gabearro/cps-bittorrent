@@ -149,6 +149,7 @@ proc removeDuringStart(): CpsVoidFuture {.cps.} =
   let tc = fixture(@[@[tr.url]])
   let running = tc.live()
   while tr.requests.len < 1: await cpsSleep(5)
+  doAssert tc.forceReannounce()  # Coalesced with the active start.
   doAssert tc.replaceTrackers(@[])
   await cpsSleep(10)
   tr.gate.complete()
@@ -170,6 +171,7 @@ proc readd(): CpsVoidFuture {.cps.} =
   doAssert tc.replaceTrackers(@[@[tr.url]])
   await cpsSleep(20)
   doAssert tc.trackers.routes[srPrimary][tr.url] == old and not old.closing.finished
+  doAssert not tc.forceReannounce()  # Only the closing route exists.
   tr.gate.complete()
   await tc.idle(tr, 3)
   await tc.endSession(running)
@@ -228,6 +230,8 @@ proc minimumDelay(): CpsVoidFuture {.cps.} =
   doAssert tc.forceReannounce()
   await cpsSleep(80)
   doAssert tr.requests.len == 1
+  let pending = tc.trackerRuntime[tr.url]
+  doAssert pending.nextAnnounce - pending.lastAnnounce == tr.minimum.float
   await tc.idle(tr, 2)
   await tc.endSession(running)
   await serving

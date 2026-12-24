@@ -1,6 +1,6 @@
 ## Exercise real queues using deterministic delivery traces, no sockets or files.
 include cps/bittorrent/client
-import std/importutils
+import std/[importutils, options]
 
 proc fixture(count = 64, blocks = 1): TorrentClient =
   let total = BlockSize * count * blocks
@@ -33,6 +33,19 @@ proc event(tc: TorrentClient, peer: PeerConn, evt: sink PeerEvent) =
   finally:
     unlock(tc.mtx)
 
+block closedWriter:
+  let tc = fixture()
+  let closing = tc.source(6123)
+  let healthy = tc.source(6124)
+  closing.commands.close()
+  # Peer retirement can overlap a HAVE, while a later peer is still live.
+  closing.queueInterest(false)
+  doAssert closing.amInterested
+  healthy.queueInterest(false)
+  doAssert not healthy.amInterested
+  doAssert healthy.commands.tryRecv().get.id == msgNotInterested
+  echo "PASS: closing one writer does not interrupt another peer's interest updates"
+
 proc trace(peer: PeerConn, latency: float, length = BlockSize) =
   # Same throughput, different propagation times. Sample at the head of
   # the queue, where the service delay is known exactly.
@@ -44,6 +57,55 @@ proc trace(peer: PeerConn, latency: float, length = BlockSize) =
     peer.recordDelivery(sent + latency, length)
 
 discard getEventLoop()
+
+block utpHaveBatch:
+  let tc = fixture(32)
+  let peer = tc.source(4810)
+  peer.transport = ptUtp
+  let tcp = tc.source(4811)
+  proc expectHave(p: PeerConn, index: int, startsBatch = false) =
+    let m = p.commands.tryRecv().get()
+    doAssert m.id == msgHave and m.pieceIndex == index.uint32
+    doAssert m.startsHaveBatch == startsBatch
+  # A batch cannot delay an unrelated request or an immediately useful
+  # HAVE. Buffered availability stays in order across an early flush.
+  tc.announcePiece(peer, 0, false)
+  tc.announcePiece(tcp, 0, false)
+  tcp.expectHave(0)
+  doAssert peer.commands.isEmpty and tc.havesPending
+  doAssert peer.commands.trySend(requestMsg(1, 0, BlockSize))
+  doAssert peer.commands.tryRecv().get().id == msgRequest
+  clearPiece(peer.peerBitfield, 1)
+  tc.announcePiece(peer, 1, false)
+  peer.expectHave(0)
+  peer.expectHave(1)
+  for i in 2 ..< 2 + HaveBatchLimit: tc.announcePiece(peer, i, false)
+  doAssert peer.deferredHaves.len == 0
+  for i in 2 ..< 2 + HaveBatchLimit: peer.expectHave(i, i == 2)
+  tc.announcePiece(peer, 13, false)
+  tc.flushAnnouncements()
+  peer.expectHave(13)
+  doAssert not tc.havesPending
+  tc.announcePiece(peer, 14, false)
+  tc.announcePiece(peer, 15, true)
+  peer.expectHave(14)
+  peer.expectHave(15)
+  doAssert peer.commands.isEmpty
+  echo "PASS: redundant uTP announcements batch without delaying requests or useful HAVE"
+
+block recheckedAnnouncements:
+  let tc = fixture(4)
+  let peer = tc.source(4812)
+  peer.transport = ptUtp
+  tc.restoreVerifiedPieces(@[true, true, false, false])
+  tc.announcePiece(peer, 0, false)
+  tc.announcePiece(peer, 1, false)
+  tc.applyRecheck(@[false, true, false, false])
+  tc.flushAnnouncements()
+  let notification = peer.commands.tryRecv().get()
+  doAssert notification.id == msgHave and notification.pieceIndex == 1
+  doAssert peer.commands.isEmpty and peer.deferredHaves.len == 0
+  echo "PASS: pending announcements never resurrect a piece lost during recheck"
 
 block ranking:
   # Later sequential pieces displace the weakest retained candidate while
@@ -60,6 +122,56 @@ block ranking:
       highPriority = high, sequential = sequential)
     doAssert batch == order[0 ..< slots]
   echo "PASS: sequential arrivals displace lower ranks across all batch sizes"
+
+block cachedRefills:
+  let tc = fixture(1024, 8)
+  let pm = tc.pieceMgr
+  let p = tc.source(4901, 4)
+  # Distinct ranks let us compare with the full picker exactly.
+  for i in 0 ..< pm.totalPieces: tc.availability[i] = i + 2
+  proc check(slots: int): seq[int] =
+    let order = pm.selectPieces(p.peerBitfield, tc.availability, slots)
+    var free = 0
+    for i in order:
+      result.add(i)
+      free += pm.pieces[i].unrequestedBlockCount
+      if free >= slots: break
+    let selected = pm.selectForRequests(p.peerBitfield, tc.availability, slots,
+                                        p.requestCandidates)
+    doAssert selected.len >= result.len and selected[0 ..< result.len] == result
+  for i in 0 ..< 70:
+    doAssert check(4) == @[i]
+    for j in 0 ..< 8: pm.markBlockRequested(i, j * BlockSize)
+  # Reopened pieces outside the current prefix must not be starved.
+  pm.cancelBlockRequest(0, 0)
+  doAssert check(4) == @[0, 70]
+  pm.markBlockRequested(0, 0)
+  pm.resetPiece(2)
+  doAssert check(4) == @[2]
+  # New partials move ahead of empty pieces even when they were never
+  # ranked. Re-evaluate the order as their byte counts change.
+  for i in [900, 901]:
+    doAssert not pm.receiveBlock(i, 0, newString(BlockSize))
+  doAssert check(4) == @[900]
+  doAssert not pm.receiveBlock(901, BlockSize, newString(BlockSize))
+  doAssert check(4) == @[901] and check(8) == @[901, 900]
+  pm.resetPiece(901)
+  pm.resetPiece(900)
+  p.peerBitfield.clearPiece(888)
+  tc.availability[888] = 0
+  doAssert check(4) == @[2]
+  tc.event(p, PeerEvent(kind: pekHave, haveIndex: 888))
+  doAssert p.pendingRequests == 4
+  for req in p.activeRequests: doAssert req.pieceIdx == 888
+  discard tc.releaseRequests(p, p.cachedAddr)
+  tc.event(p, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave,
+                        extPayload: encodeLtDonthave(888)))
+  doAssert check(4) == @[2]
+  tc.filePriorities[0] = "sequential"
+  tc.buildSelectedPiecesMask()
+  tc.requestBlocks(p)
+  for req in p.activeRequests: doAssert req.pieceIdx == 2
+  echo "PASS: live refills preserve rarity, partials, reopened requests and HAVE changes"
 
 block pipeline:
   let tc = fixture()
@@ -109,6 +221,88 @@ block delayedBurst:
     doAssert tc.requestTarget(p) >= 16
   doAssert tc.requestTarget(p) == 32
   echo "PASS: propagation delay does not collapse a fast delivery train"
+
+block idleHelperDelay:
+  let tc = fixture()
+  let p = tc.source(5052)
+  p.trace(0.18)
+  for i in 0 ..< 20: p.trackRequest(0, i * BlockSize, 1002)
+  for i in 0 ..< 100:
+    let sent = 1002 + i.float * 0.01
+    p.trackRequest(i, 0, sent)
+    p.dropRequestAt(20, sent + 0.19)
+    p.recordDelivery(sent + 0.19)
+  p.forgetRequests()
+  doAssert p.deliveryEstimate >= 0.17 and p.deliveryEstimate < 0.24
+  echo "PASS: an empty queue cannot erase the measured latency of a distant backup"
+
+block finishingQueues:
+  privateAccess(PeerConn)
+  let tc = fixture(512)
+  let p = tc.source(5053, 128)
+  let other = tc.source(5054, 256)
+  p.trace(0.18)
+  # Earlier work now accounts for most of the response time. Preserve
+  # the latency floor while there is plenty of independent work.
+  p.flightDelay = 0.01
+  p.variation = 0
+  doAssert tc.requestTarget(p) == 47
+  other.requestDepth = 256
+  tc.requestBlocks(other)
+  doAssert other.pendingRequests == 256
+  doAssert tc.requestTarget(p) in 32 .. 33 and p.requestDepth == 47
+  doAssert tc.requestTarget(other) == 256
+  tc.playback.window.active = true
+  doAssert tc.requestTarget(p) == 47
+  tc.playback.window.active = false
+  p.variation = 0.2
+  doAssert tc.requestTarget(p) == 47
+  p.variation = 0
+  p.extensions.reqq = 8
+  doAssert tc.requestTarget(p) == 8
+  p.extensions.reqq = 128
+  discard tc.releaseRequests(other, other.cachedAddr)
+  doAssert tc.requestTarget(p) == 47
+  echo "PASS: finishing queues keep the dominant source, jitter margin and remote ceiling"
+
+block fifoPipeline:
+  # Keep the actual request marks, including the depth at enqueue time.
+  # One-way service is serialized. Propagation overlaps earlier blocks.
+  proc transfer(delay: float, cap: int, step = false, service = 1.0 / 512):
+      tuple[steady, depth: int, first16: float] =
+    let tc = fixture()
+    let p = tc.source(5051, cap)
+    var pending: Deque[tuple[index: int, arrival: float]]
+    var now = 100.0
+    var available = now
+    var serial = 0
+    while now < 112:
+      let target = tc.requestTarget(p)
+      doAssert target in 1 .. cap
+      if p.refillDue(target):
+        let rtt = if step and now < 101: 0.02 else: delay
+        while p.pendingRequests < target:
+          if p.pendingRequests == 0: p.startDeliveryWindow(now)
+          p.trackRequest(serial, 0, now)
+          available = max(available, now + rtt) + service
+          pending.addLast((serial, available))
+          inc serial
+      doAssert pending.len == p.pendingRequests and pending.len <= cap
+      let reply = pending.popFirst()
+      now = reply.arrival
+      doAssert p.removeActiveRequest(reply.index, 0, now)
+      p.recordDelivery(now)
+      if reply.index == 1023: result.first16 = now - 100
+      if now >= 106 and now < 112: inc result.steady
+    result.depth = tc.requestTarget(p)
+  let far = transfer(0.3, 512)
+  # The old window settled near nine requests on a 154-block path.
+  doAssert far.steady in 3050..3073 and far.first16 > 2.0 and far.first16 < 3.6
+  doAssert far.depth in 154 .. 400
+  doAssert transfer(0.3, 512, step = true).steady >= 3050
+  doAssert transfer(0.1, 64).steady >= 3030
+  doAssert transfer(0.3, 512, service = 0.25).depth in 4 .. 8
+  echo "PASS: queued FIFO refills sustain delayed and changing paths within the remote cap"
 
 block timing:
   privateAccess(PeerConn)
@@ -431,6 +625,364 @@ block endgame:
   tc.releaseTransfers()
   doAssert pm.raceTracker.extraOwners == 0 and pm.raceTracker.raced.len == 0
   echo "PASS: bounded tail duplication across idle sources and clean owner promotion"
+
+block endgameRefills:
+  for opt in [false, true]:
+    let tc = fixture(1, 8)
+    let pm = tc.pieceMgr
+    pm.trackAgreement = opt
+    tc.config.enableOptimisticVerification = opt
+    let first = tc.source(5520, 8)
+    let spare = tc.source(5521, 8)
+    tc.requestBlocks(first)
+    let now = epochTime()
+    for i in 0 .. 2: tc.arrive(first, i, now + i.float * 0.01)
+    doAssert pm.inEndgame and pm.raceTracker.raced.len == 5
+    tc.requestBlocks(spare)
+    doAssert spare.activeRequests == @[(0, 3 * BlockSize)]
+    # The first seed wins, canceling the backup's last request. The
+    # remaining four are still worth racing before verification.
+    tc.arrive(first, 3, now + 0.03)
+    doAssert pm.raceTracker.raced.len == 4 and spare.pendingRequests == 4
+    for i in 4 .. 7:
+      doAssert pm.getRacingPeers(0, i * BlockSize) == @[first.cachedAddr, spare.cachedAddr]
+
+  let tc = fixture(8, 4)
+  let pm = tc.pieceMgr
+  pm.trackAgreement = true
+  tc.config.enableOptimisticVerification = true
+  let primary = tc.source(5522, 32)
+  primary.requestDepth = 32
+  primary.remotePeerId[0] = 1
+  tc.requestBlocks(primary)
+  for i in 1 .. 5:
+    let alt = tc.source(5522 + i, 32)
+    alt.requestDepth = 32
+    alt.remotePeerId[0] = byte(i + 1)
+    tc.requestBlocks(alt)
+  doAssert pm.raceTracker.raced.len == 32 and pm.raceTracker.extraOwners == 2
+  echo "PASS: agreement cannot starve the tail or bypass the endgame duplicate limit"
+
+block allReserved:
+  for filtered in [false, true]:
+    let tc = fixture(256)
+    let pm = tc.pieceMgr
+    let count = if filtered: 160 else: 256
+    if filtered:
+      tc.metainfo.info.files = @[FileEntry(path: "wanted", length: count * BlockSize),
+        FileEntry(path: "skipped", length: (256 - count) * BlockSize)]
+      tc.filePriorities[1] = "skip"
+      tc.buildSelectedPiecesMask()
+      doAssert tc.skippedPieceCount == 256 - count
+    let slow = tc.source(5556, 256)
+    let helper = tc.source(5557, 16)
+    for pi in 0 ..< count - 1:
+      doAssert tc.queueBlock(slow, slow.cachedAddr, pi, 0, BlockSize)
+    doAssert not tc.inEndgame
+    tc.requestBlocks(helper)
+    doAssert helper.activeRequests == @[(count - 1, 0)] and tc.inEndgame
+    tc.requestBlocks(helper)
+    doAssert helper.pendingRequests == min(16, 1 + endgameBudget(count))
+    for req in helper.activeRequests: doAssert req.pieceIdx < count
+    discard tc.releaseRequests(slow, slow.cachedAddr)
+    doAssert not tc.inEndgame and pm.raceTracker.extraOwners == 0
+  echo "PASS: many reserved pieces permit bounded backups, with and without file selection"
+
+block singleSlotBackup:
+  let tc = fixture(1, 8)
+  let first = tc.source(5528, 8)
+  let spare = tc.source(5529, 1)
+  let start = epochTime()
+  tc.requestBlocks(first)
+  for i in 0 .. 2: tc.arrive(first, i, start + i.float * 0.01)
+  tc.requestBlocks(spare)
+  for i in 3 .. 6:
+    doAssert spare.activeRequests == @[(0, i * BlockSize)]
+    tc.arrive(first, i, start + i.float * 0.01)
+    doAssert spare.activeRequests == @[(0, (i + 1) * BlockSize)]
+    doAssert tc.pieceMgr.raceTracker.extraOwners == 1
+  echo "PASS: a one-slot backup follows the final blocks as the tail shrinks"
+
+block fastestBackup:
+  let tc = fixture(1, 16)
+  let first = tc.source(5550, 16)
+  let second = tc.source(5551, 16)
+  tc.requestBlocks(first)
+  tc.requestBlocks(second)
+  doAssert second.activeRequests == @[(0, 0)]
+  let fast = tc.source(5552, 16)
+  fast.trace(0.02)
+  doAssert fast.deliveryEstimate < second.deliveryEstimate
+  # A freed slot is precious. Neither a slow winner nor the first
+  # eligible peer in table order should keep it ahead of a ready helper.
+  let now = epochTime()
+  tc.arrive(first, 0, now)
+  for i in 1 .. 11:
+    doAssert fast.activeRequests == @[(0, i * BlockSize)]
+    doAssert tc.pieceMgr.raceTracker.extraOwners == 1
+    doAssert second.pendingRequests == 0
+    tc.arrive(fast, i, now + i.float / 100)
+  doAssert fast.pendingRequests == 4 and second.pendingRequests == 0
+  doAssert tc.pieceMgr.raceTracker.extraOwners == 4
+  echo "PASS: the fastest eligible helper receives each released backup slot"
+
+block endgamePrefix:
+  let tc = fixture(1, 64)
+  let lead = tc.source(5530)
+  let slow = tc.source(5531)
+  let backup = tc.source(5532)
+  for i in 0 ..< 64:
+    let owner = if i < 17: lead elif i < 59: slow else: backup
+    doAssert tc.queueBlock(owner, owner.cachedAddr, 0, i * BlockSize, BlockSize)
+  for i in 1 .. 2: backup.recordRequestFailure(timeout = true, expired = 1)
+  doAssert backup.deliveryEstimate > 1.5 * lead.deliveryEstimate
+  doAssert backup.deliveryEstimate < slow.deliveryEstimate
+  tc.requestBlocks(backup)
+  doAssert backup.pendingRequests == 6 and backup.activeRequests[^1] == (0, 17 * BlockSize)
+  echo "PASS: earlier blocks with faster owners cannot hide an eligible backup"
+
+block delayedTail:
+  for mode in 0 .. 3:
+    let tc = fixture(1, 64)
+    let owner = tc.source(5553, 64)
+    let helper = tc.source(5554, 64)
+    if mode == 0: owner.trace(0.02)
+    owner.requestDepth = 64
+    if mode != 1: helper.trace(0.02)
+    if mode == 2: helper.recordRequestFailure(timeout = true, expired = 1)
+    tc.requestBlocks(owner)
+    doAssert owner.pendingRequests == 64 and tc.pieceMgr.inEndgame
+    tc.requestBlocks(helper)
+    let expected = [4, 4, 1, MaxEndgameBackups][mode]
+    doAssert helper.pendingRequests == expected
+    doAssert tc.pieceMgr.raceTracker.extraOwners == expected
+    let another = tc.source(5555, 64)
+    another.trace(0.02)
+    tc.requestBlocks(another)
+    doAssert tc.pieceMgr.raceTracker.extraOwners <= MaxEndgameBackups
+    if mode == 0: doAssert another.pendingRequests == 0
+    for key, race in tc.pieceMgr.raceTracker.raced:
+      doAssert race.requesters.len <= 2
+  echo "PASS: only reliable fast helpers can expand the bounded straggler budget"
+
+block burstHelper:
+  privateAccess(PeerConn)
+  for parked in [false, true]:
+    let tc = fixture(1, 32)
+    let owner = tc.source(5558, 32)
+    let backup = tc.source(5559, 32)
+    let fast = tc.source(5560, 32)
+    fast.trace(0.02)
+    for i in 0 ..< 30:
+      doAssert tc.queueBlock(owner, owner.cachedAddr, 0, i * BlockSize, BlockSize)
+    for i in 30 .. 31:
+      doAssert tc.queueBlock(fast, fast.cachedAddr, 0, i * BlockSize, BlockSize)
+    for i in 0 .. 1:
+      doAssert tc.queueBlock(backup, backup.cachedAddr, 0, i * BlockSize, BlockSize)
+    # The reader has posted two valid replies that still count against
+    # reqq. Only a separate wait for capacity should rule it out.
+    fast.inboxBlocks = 2
+    let now = epochTime()
+    if parked: fast.readWaitAt = now
+    tc.arrive(owner, 0, now)
+    doAssert tc.pieceMgr.raceTracker.extraOwners == 2
+    doAssert fast.pendingRequests == (if parked: 2 else: 3)
+    doAssert backup.pendingRequests == (if parked: 2 else: 1)
+  echo "PASS: queued responses keep a fast helper eligible until its reader actually blocks"
+
+block cancelledQueue:
+  let tc = fixture(100, 8)
+  let a = tc.source(5533, 1)
+  let b = tc.source(5534, 1)
+  for p in [a, b]: doAssert tc.queueBlock(p, p.cachedAddr, 0, 0, BlockSize)
+  tc.arrive(b, 0, epochTime())
+  doAssert b.activeRequests == @[(0, BlockSize)]
+  doAssert a.activeRequests == @[(0, 2 * BlockSize)]
+  doAssert tc.pieceMgr.raceTracker.extraOwners == 0
+  doAssert tc.pieceMgr.raceTracker.raced.len == 2
+  echo "PASS: canceling a peer's last request wakes it for distinct work after the winner"
+
+block blockedPartials:
+  let tc = fixture(100, 8)
+  let pm = newPieceManager(tc.metainfo.info, partialBytes = 16 * BlockSize)
+  tc.pieceMgr = pm
+  let a = tc.source(5535, 16)
+  let b = tc.source(5536, 8)
+  for pi in 0 .. 1:
+    for bi in 0 .. 7:
+      doAssert tc.queueBlock(a, a.cachedAddr, pi, bi * BlockSize, BlockSize)
+  tc.requestBlocks(b)
+  doAssert tc.partialWaiters and pm.atPartialLimit and b.pendingRequests == 0
+  # Slow but continuous service keeps resetting the peer silence timer.
+  let start = epochTime()
+  for i in 0 .. 1:
+    let at = start + (i + 1).float * 4
+    tc.arrive(a, i, at)
+    a.requestProgressAt = at
+  a.inboxBlocks = 1
+  tc.refreshRequests(start + 9)
+  a.inboxBlocks = 0
+  doAssert b.pendingRequests == 0
+  tc.config.enableRacing = false
+  tc.refreshRequests(start + 9)
+  doAssert b.pendingRequests == 0
+  tc.config.enableRacing = true
+  tc.refreshRequests(start + 9)
+  doAssert b.pendingRequests == 4 and pm.raceTracker.extraOwners == 4
+  for req in b.activeRequests: doAssert req.pieceIdx == 0
+  tc.refreshRequests(start + 10)
+  doAssert pm.raceTracker.extraOwners == 4 and not pm.atPartialLimit(urgent = true)
+  doAssert a.requestRetryAt == 0 and tc.peerScheduling(a).timedOut == 0
+  echo "PASS: a full partial-piece budget can use a faster peer without another buffer"
+
+block partialAlternatives:
+  for hasFirst in [false, true]:
+    let tc = fixture(100, 8)
+    let pm = newPieceManager(tc.metainfo.info, partialBytes = 16 * BlockSize)
+    tc.pieceMgr = pm
+    let a = tc.source(5537, 16)
+    let b = tc.source(5538, 8)
+    if not hasFirst: b.peerBitfield.clearPiece(0)
+    for pi in 0 .. 1:
+      let done = 7 - pi
+      for bi in 0 ..< done:
+        doAssert not pm.receiveBlock(pi, bi * BlockSize, newString(BlockSize))
+      for bi in done .. 7:
+        doAssert tc.queueBlock(a, a.cachedAddr, pi, bi * BlockSize, BlockSize)
+    tc.requestBlocks(b)
+    doAssert tc.partialWaiters and pm.atPartialLimit
+    a.recordRequestFailure(timeout = true, expired = 1)
+    let now = epochTime() + 7
+    a.requestProgressAt = now - 0.1
+    tc.refreshRequests(now)
+    doAssert b.pendingRequests in 1 .. 2
+    for req in b.activeRequests: doAssert req.pieceIdx == ord(not hasFirst)
+  echo "PASS: help the nearest finish that the waiting peer can serve"
+
+proc finishScheduledPiece(tc: TorrentClient, pi: int) =
+  # Retire real requests, including their ownership and refill bookkeeping.
+  # Keep disk I/O, timers and the network out of this delivery trace.
+  let pm = tc.pieceMgr
+  for bi in 0 ..< pm.pieces[pi].blockCount:
+    let offset = bi * BlockSize
+    let owners = pm.getRacingPeers(pi, offset)
+    doAssert owners.len == 1
+    let p = tc.peers[owners[0]]
+    let before = pm.raceTracker.raced.len
+    doAssert p.removeActiveRequest(pi, offset)
+    tc.unregisterRacer(pi, offset, p.cachedAddr)
+    if pm.receiveBlock(pi, offset, newString(BlockSize), sample = false):
+      pm.applyVerification(pi, true)
+      discard pm.getPieceData(pi)
+    tc.refillAfterBlock(p, @[], before, 0)
+
+block constrainedRefills:
+  const blocks = 64
+  let tc = fixture(100, blocks)
+  let pm = newPieceManager(tc.metainfo.info, partialBytes = 2 * blocks * BlockSize)
+  tc.pieceMgr = pm
+  tc.config.enableRacing = false
+  var peers: seq[PeerConn]
+  for i in 0 ..< 16:
+    let p = tc.source(5800 + i, blocks)
+    p.requestDepth = blocks
+    p.peerChoking = true
+    tc.event(p, PeerEvent(kind: pekUnchoke))
+    peers.add(p)
+  doAssert peers[0].pendingRequests == blocks and peers[1].pendingRequests == blocks
+  doAssert peers[2].pendingRequests == 0 and tc.partialWaiters
+  for cycle in 0 ..< 8:
+    tc.finishScheduledPiece(peers[cycle].activeRequests[0].pieceIdx)
+    doAssert pm.verifiedCount == cycle + 1 and pm.atPartialLimit
+    doAssert not pm.atPartialLimit(urgent = true)
+    doAssert pm.raceTracker.raced.len == 2 * blocks and pm.raceTracker.extraOwners == 0
+    for p in peers:
+      doAssert p.pendingRequests in 1 .. tc.requestTarget(p)
+      for req in p.activeRequests:
+        doAssert pm.getRacingPeers(req.pieceIdx, req.offset) == @[p.cachedAddr]
+  echo "PASS: unchoked peers keep getting distinct work through repeated piece releases"
+
+block smallPieceTurns:
+  # A release provides only four blocks for twelve identical sources.
+  # Drain slots in order so the queues that win one turn move behind the
+  # idle queues in the next sort.
+  let tc = fixture(100, 4)
+  let pm = newPieceManager(tc.metainfo.info, trackAgreement = true,
+                           partialBytes = 8 * BlockSize)
+  tc.pieceMgr = pm
+  tc.config.enableOptimisticVerification = true
+  var peers: seq[PeerConn]
+  for i in 0 ..< 12:
+    let p = tc.source(5840 + i, 4)
+    peers.add(p)
+    if i < 2:
+      for bi in 0 ..< 4:
+        doAssert tc.queueBlock(p, p.cachedAddr, i, bi * BlockSize, BlockSize)
+    else:
+      tc.requestBlocks(p)
+  var first = 0
+  var second = 1
+  var served: HashSet[string]
+  for cycle in 1 .. peers.len:
+    tc.finishScheduledPiece(first)
+    first = second
+    for req, info in pm.raceTracker.raced:
+      if req.pieceIdx != first:
+        second = req.pieceIdx
+        served.incl(info.requesters[0])
+    doAssert first != second and pm.raceTracker.raced.len == 8
+    doAssert tc.sampleCredit == cycle * 4
+  doAssert served.len == peers.len
+  echo "PASS: small pieces rotate equal sources and retain unique sampling credit"
+
+block constrainedService:
+  privateAccess(PeerConn)
+  let tc = fixture(100, 64)
+  let pm = newPieceManager(tc.metainfo.info, partialBytes = 128 * BlockSize)
+  tc.pieceMgr = pm
+  tc.config.enableRacing = false
+  let owner = tc.source(5820)
+  for i in 0 ..< 64:
+    doAssert tc.queueBlock(owner, owner.cachedAddr, 0, i * BlockSize, BlockSize)
+  let fast = tc.source(5821)
+  let medium = tc.source(5822)
+  let slow = tc.source(5823)
+  let short = tc.source(5824, 1)
+  let paced = tc.source(5825)
+  let paused = tc.source(5826)
+  let choked = tc.source(5827)
+  let retry = tc.source(5828)
+  let draining = tc.source(5829)
+  let missing = tc.source(5830)
+  let closed = tc.source(5831)
+  for p in [fast, short, paced, paused, choked, retry, draining, missing, closed]:
+    p.trace(0.02)
+  medium.trace(0.15)
+  slow.trace(0.90)
+  for p in [fast, medium, slow]: p.requestDepth = 64
+  fast.inboxBlocks = 1
+  paced.pacedDepth = 2
+  paused.readWaitAt = epochTime()
+  choked.peerChoking = true
+  retry.requestRetryAt = epochTime() + 1
+  draining.slotDraining = true
+  missing.peerBitfield = newBitfield(pm.totalPieces)
+  closed.commands.close()
+  tc.disk = newDiskQueue(4 * BlockSize, 1)
+  tc.disk.maxPiece = BlockSize
+  tc.disk.jobs.add(DiskPiece())
+  tc.disk.stats.queueBytes = 4 * BlockSize
+  tc.partialWaiters = true
+  tc.resumePartialWaiters()
+  doAssert pm.raceTracker.raced.len == 64 and tc.partialWaiters
+  tc.disk = nil
+  tc.refillPeerQueues()  # The same wake-up as a completed disk job.
+  doAssert fast.pendingRequests > medium.pendingRequests and medium.pendingRequests > 0
+  doAssert short.pendingRequests == 1 and paced.pendingRequests == 2
+  for p in [slow, paused, choked, retry, draining, missing, closed]:
+    doAssert p.pendingRequests == 0
+  doAssert pm.raceTracker.raced.len == 128 and pm.raceTracker.extraOwners == 0
+  echo "PASS: scarce slots favor fast service and respect peer, pacing and disk limits"
 
 block shrinkLiveLimit:
   let tc = fixture()

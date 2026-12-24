@@ -8,12 +8,27 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [arc, orc, atomicArc, workers]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: jiro4989/setup-nim-action@v2
         with:
           nim-version: "2.2.6"
-      - name: Install dependencies
-        run: nimble install -d -y
-      - name: Run tests
+      - name: Install locked dependencies
+        run: |
+          nimble install -d -y
+          nimble setup -y
+      - name: Check public API documentation
+        if: matrix.mode == 'arc'
+        run: nimble checkDocs -y
+      - name: Run offline and loopback tests
+        if: matrix.mode != 'workers'
+        env:
+          CPS_TEST_MM: ${{ matrix.mode }}
         run: nimble testMms -y
+      - name: Run worker pool tests
+        if: matrix.mode == 'workers'
+        run: nimble testMt -y

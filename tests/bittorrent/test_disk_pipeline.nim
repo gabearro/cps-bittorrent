@@ -203,6 +203,39 @@ when defined(posix):
     tc.closeFixture()
     return true
 
+proc testPartialAdmission(dir: string): CpsFuture[bool] {.cps.} =
+  let tc = fixture(dir, count = 2, length = 3 * BlockSize, queue = 1)
+  let peer = tc.source()
+  await lock(tc.mtx)
+  for i in 0 .. 2:
+    doAssert tc.queueBlock(peer, peer.cachedAddr, 1, i * BlockSize, BlockSize)
+  # Hold publication behind the same lock as the event consumer.
+  tc.queuePiece(0)
+  doAssert tc.storagePressure == 1 and tc.requestTarget(peer) == 0
+  var evt = PeerEvent(kind: pekBlock, peerAddr: peer.cachedAddr,
+    blockIndex: 1, blockData: payload(1, BlockSize))
+  for i in 0 .. 1:
+    evt.blockBegin = uint32(i * BlockSize)
+    doAssert tc.pieceAdmission(1, BlockSize, false, evt) == nil
+    await tc.handlePeerEvent(evt)
+  doAssert tc.pieceMgr.pieces[1].receivedBytes == 2 * BlockSize
+  doAssert tc.diskStats.queueBytes == 3 * BlockSize and peer.pendingRequests == 1
+  # A duplicate the size of the remaining hole needs no reservation.
+  doAssert tc.pieceAdmission(1, BlockSize, false, evt) == nil
+  evt.blockBegin = 2 * BlockSize
+  let ready = tc.pieceAdmission(1, BlockSize, false, evt)
+  doAssert ready != nil and not ready.finished
+  unlock(tc.mtx)
+  await ready
+  await lock(tc.mtx)
+  doAssert tc.pieceAdmission(1, BlockSize, false, evt) == nil
+  await tc.handlePeerEvent(evt)
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  doAssert tc.pieceMgr.verifiedCount == 2 and peer.pendingRequests == 0
+  tc.closeFixture()
+  return true
+
 proc testStopAfterWrite(dir: string): CpsFuture[bool] {.cps.} =
   let tc = fixture(dir, count = 1, queue = 1)
   let peer = tc.source()
@@ -440,6 +473,8 @@ try:
   when defined(posix):
     doAssert runCps(withTimeout(testReplacedPayload(directory / "replaced"), 10000))
     echo "PASS: replacing the target stops the disk worker before HAVE or completion"
+  doAssert runCps(withTimeout(testPartialAdmission(directory / "partial"), 10000))
+  echo "PASS: a full disk queue accepts pending partial blocks and waits at completion"
   doAssert runCps(withTimeout(testStopAfterWrite(directory / "written"), 10000))
   echo "PASS: stop preserves completed writes without announcing to peers"
   runListening(testWebSeed, directory / "web")

@@ -102,6 +102,55 @@ proc checkRelay() =
   doAssert target.commands.len == 1 and requester.commands.len == 1
   tc.releaseTransfers()
 
+proc competingIntroductions(swarm, first: SwarmRoute, beforeRouting: bool): CpsFuture[bool] {.cps.} =
+  # A shared UDP endpoint can announce both hashes of a hybrid. Never
+  # choose its introduction solely by which relay the inbox drains first.
+  let tc = hybrid()
+  let primary = tc.control(5070)
+  let alternate = tc.control(5071, srAlternate)
+  let firstRelay = if first == srPrimary: primary else: alternate
+  let otherRelay = if first == srPrimary: alternate else: primary
+  let right = if swarm == srPrimary: primary else: alternate
+  tc.utpMgr = loopbackManager()
+  let remote = loopbackManager()
+  let port = remote.port.uint16
+  let key = peerKey("127.0.0.1", port)
+  tc.config.maxPeers = 2
+  tc.utpMgr.start()
+  remote.start()
+  let dial = await remote.utpConnect("127.0.0.1", tc.utpMgr.port, 1000)
+  let stream = await tc.utpMgr.utpAccept()
+  if beforeRouting:
+    await tc.invitation(firstRelay, port)
+    await tc.invitation(otherRelay, port)
+    doAssert key notin tc.peers
+  tc.config.maxPeers = 3
+  tc.handleIncomingPeer(stream.AsyncStream, stream.remoteIp, port, ptUtp)
+  if not beforeRouting:
+    await tc.invitation(firstRelay, port)
+    await tc.invitation(otherRelay, port)
+  let peer = tc.peers[key]
+  doAssert peer.pendingIntroductions.len == 2 and tc.hp.successes == 0
+  # Expiring the scheduler's endpoint record must not erase the route
+  # already pinned to this socket. Nor should a duplicate count twice.
+  tc.hp.removeTarget(key)
+  await dial.write(encodeHandshake(tc.swarmHash(swarm), generatePeerId(), upgradeV2 = true))
+  for kind in [pekHandshake, pekConnected]:
+    let event = await tc.peerEvents.recv()
+    doAssert event.kind == kind
+    await tc.handlePeerEvent(event)
+  await tc.invitation(otherRelay, port)
+  await tc.invitation(firstRelay, port)
+  doAssert peer.introducedBy == right.cachedAddr and peer.source == srcHolepunch
+  doAssert peer.pendingIntroductions.len == 0 and tc.hp.successes == 1 and tc.hp.attempts == 1
+  doAssert primary.relayedConnections == int(swarm == srPrimary)
+  doAssert alternate.relayedConnections == int(swarm == srAlternate)
+  doAssert tc.halfOpenCount == 0 and tc.connectedPeerCount == 3
+  tc.releaseTransfers()
+  tc.releaseNetwork()
+  remote.close()
+  return true
+
 proc reconnect(selfReply: bool): CpsFuture[bool] {.cps.} =
   let tc = hybrid()
   let relay = tc.control(5051)
@@ -188,6 +237,11 @@ for order in Arrival:
   for swarm in [srAlternate, srPrimary]:
     doAssert runCps(withTimeout(incoming(order, swarm), 3000))
 echo "PASS: only the requested hybrid swarm earns credit before, during or after the uTP handshake"
+for beforeRouting in [false, true]:
+  for first in SwarmRoute:
+    for swarm in SwarmRoute:
+      doAssert runCps(withTimeout(competingIntroductions(swarm, first, beforeRouting), 3000))
+echo "PASS: the wire handshake picks one winning introduction independent of relay or listener order"
 for selfReply in [false, true]:
   doAssert runCps(withTimeout(reconnect(selfReply), 3000))
 echo "PASS: independent upgrades retain fresh tracker confirmation and retire stale snapshots"

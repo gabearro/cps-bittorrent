@@ -204,6 +204,7 @@ block relayCooldown:
   let socket = loopbackSocket()
   let port = socket.localPort.uint16
   let relay = tc.attach("::1", 11)
+  relay.peerSupportsExtensions = true
   relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi17eee")
   let target = tc.attach("127.0.0.1", 12)
   let key = peerKey(target.ip, port)
@@ -296,16 +297,27 @@ block relayFeedback:
   let relay = tc.attach("::1", 9)
   relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi17eee")
   let key = peerKey("127.0.0.1", 6882)
-  let reply = PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr, connGeneration: 9,
+  var reply = PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr, connGeneration: 9,
     extName: UtHolepunchName,
     extPayload: encodeHolepunchMsg(errorMsg("127.0.0.1", 6882, HpErrNotConnected)))
-  tc.hp.recordAttempt(key, relay.cachedAddr, generation = 8)
+  tc.hp.recordAttempt(key, relay.cachedAddr, generation = 9, swarm = relay.infoHash)
+  reply.hpReceivedAt = epochTime()
+  runCps(tc.handlePeerEvent(reply))
+  doAssert tc.hp.isExpected(key) and tc.hp.exchange.declines == 0
+  relay.peerSupportsExtensions = true
+  tc.hp.recordAttempt(key, relay.cachedAddr, generation = 8, swarm = relay.infoHash)
+  reply.hpReceivedAt = epochTime()
   runCps(tc.handlePeerEvent(reply))
   doAssert tc.hp.isExpected(key) and tc.recentPeerEvents().len == 0
-  tc.hp.recordAttempt(key, relay.cachedAddr, generation = 9)
+  tc.hp.recordAttempt(key, relay.cachedAddr, generation = 9, swarm = relay.infoHash)
+  reply.hpReceivedAt -= 1
+  runCps(tc.handlePeerEvent(reply))
+  doAssert tc.hp.isExpected(key) and tc.hp.exchange.declines == 0
+  reply.hpReceivedAt = epochTime()
   runCps(tc.handlePeerEvent(reply))
   runCps(tc.handlePeerEvent(reply))
   doAssert not tc.hp.isExpected(key) and tc.recentPeerEvents().len == 1
+  doAssert tc.hp.exchange.declines == 1
   doAssert tc.recentPeerEvents()[0].via == relay.cachedAddr
   tc.releaseTransfers()
   echo "PASS: only a live reply from the original relay generation records a decline"

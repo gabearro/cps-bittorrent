@@ -48,10 +48,12 @@ block dhtRelaySelection:
   tc.hp.recordRelay(target, preferred.cachedAddr, now)
   tc.raceIntroduction(tc.racingPeer(6000), now)
   preferred.expect(6000)
-  doAssert not tc.hp.needsConfirmation(target)
+  doAssert tc.recentPeerEvents(1)[0].phase == "Advertised by relay via PEX"
+  doAssert tc.hp.needsConfirmation(target) and tc.hp.exchange.probes == 0
   let direct = tc.racingPeer(6001)
   tc.raceIntroduction(direct, now)
   first.expect(6001)
+  doAssert tc.recentPeerEvents(1)[0].phase == "DHT target · No PEX hint"
   doAssert tc.hp.needsConfirmation(direct.cachedAddr)
   doAssert not tc.hp.hasRelay(direct.cachedAddr)
   tc.raceIntroduction(tc.racingPeer(6002), now + 1)
@@ -99,6 +101,150 @@ proc consume(tc: TorrentClient, event: sink PeerEvent) =
     task.read()
   finally:
     unlock(tc.mtx)
+
+block establishedSeedCooldown:
+  discard getEventLoop()
+  type Path = enum queuedPex, freshPex, dhtRace, remoteSeed, healthyClose
+  for path in Path:
+    let tc = fixture()
+    doAssert tc.pieceMgr.receiveBlock(0, 0, "data", sample = false)
+    tc.pieceMgr.applyVerification(0, true)
+    tc.state = csSeeding
+    tc.dhtEnabled = true
+    let relay = tc.control(5001)
+    relay.connGeneration = 1
+    let port = 6000'u16
+    template sendControl(msg: HolepunchMsg) =
+      tc.consume(PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr,
+        connGeneration: relay.connGeneration, extName: UtHolepunchName,
+        extPayload: encodeHolepunchMsg(msg), hpReceivedAt: epochTime()))
+    tc.introduce(relay, port, epochTime())
+    tc.scheduleHolepunches(epochTime())
+    relay.expect(port)
+    if path != healthyClose:
+      sendControl(errorMsg("127.0.0.1", port, HpErrNotConnected))
+      doAssert tc.hp.exchange.declines == 1
+    # A reciprocal invitation can match an independent inbound handshake.
+    let peer = tc.control(port, "127.0.0.1")
+    peer.connGeneration = 2
+    peer.inbound = true
+    peer.source = srcIncoming
+    peer.incomingSynAt = peer.connectedAt
+    peer.handshakeComplete = true
+    peer.connectionStep = stepSession
+    tc.accountEstablishedRoute(peer)
+    sendControl(connectMsg("127.0.0.1", port))
+    doAssert peer.source == srcHolepunch and peer.introducedBy == relay.cachedAddr
+    doAssert tc.hp.successes == 1
+    if path == healthyClose: peer.bytesUploaded = BlockSize
+    if path == remoteSeed:
+      tc.consume(PeerEvent(kind: pekHaveAll, peerAddr: target, connGeneration: 2))
+      doAssert peer.markedSeedAt > 0
+    if path == queuedPex: tc.introduce(relay, port, epochTime())
+    peer.state = psDisconnected
+    peer.transportClosedAt = epochTime()
+    tc.consume(PeerEvent(kind: pekDisconnected, peerAddr: target, connGeneration: 2))
+    doAssert target notin tc.peers and target notin tc.failedPeers
+    if path == dhtRace:
+      tc.raceIntroduction(tc.racingPeer(port), epochTime())
+    else:
+      if path != queuedPex: tc.introduce(relay, port, epochTime())
+      tc.scheduleHolepunches(epochTime())
+    doAssert tc.hp.exchange.requests == 1 and relay.commands.len == 0, $path
+    let closed = epochTime()
+    let delay = if path == healthyClose: DefaultRetrySec else: DefaultErrorBackoffSec
+    doAssert not tc.hp.mayRequest(target, relay.cachedAddr, closed + delay - 1)
+    doAssert tc.hp.mayRequest(target, relay.cachedAddr, closed + delay)
+    let other = tc.control(5002)
+    tc.introduce(other, port, closed)
+    tc.scheduleHolepunches(closed)
+    other.expect(port)
+    doAssert relay.commands.len == 0
+    tc.releaseTransfers()
+  echo "PASS: closing an established introduction while seeding suppresses immediate PEX and DHT retries"
+
+block relayPacing:
+  let tc = fixture()
+  tc.dhtEnabled = true
+  let relay = tc.control(5001)
+  let now = epochTime()
+  tc.raceIntroduction(tc.racingPeer(6000), now)
+  relay.expect(6000)
+  # With only one possible relay, advancing the swarm-wide 5 s window
+  # cannot turn it into the default destination of every DHT guess.
+  tc.raceIntroduction(tc.racingPeer(6001), now + RelayResponseSec)
+  doAssert relay.commands.len == 0
+  let other = tc.control(5002)
+  tc.raceIntroduction(tc.racingPeer(6001), now + RelayResponseSec)
+  other.expect(6001)
+  # A real PEX hint can still use the original relay for a different peer.
+  tc.hp.recordRelay("127.0.0.1:6002", relay.cachedAddr, now + 6)
+  tc.raceIntroduction(tc.racingPeer(6002), now + 6)
+  relay.expect(6002)
+  tc.hp.forgetRelay(other.cachedAddr)
+  other.state = psDisconnected
+  tc.raceIntroduction(tc.racingPeer(6003), now + DefaultRetrySec)
+  relay.expect(6003)
+  tc.releaseTransfers()
+  echo "PASS: DHT guesses rotate across relays and preserve capacity for explicit routes"
+
+block spreadAdvertisedTargets:
+  let tc = fixture()
+  tc.dhtEnabled = true
+  let a = tc.control(5001)
+  let b = tc.control(5002)
+  let c = tc.control(5003)
+  let now = epochTime()
+  for i, relay in [a, b, c]:
+    let port = (6000 + i).uint16
+    # All three PEX lists have the same ordering for all the targets.
+    for hint in [a, b, c]:
+      tc.hp.recordRelay("127.0.0.1:" & $port, hint.cachedAddr, now)
+    if i == 1: tc.scheduleHolepunches(now)
+    else: tc.raceIntroduction(tc.racingPeer(port), now)
+    relay.expect(port)
+  doAssert tc.hp.exchange.requests == 3 and tc.hp.exchange.probes == 0
+  tc.releaseTransfers()
+  echo "PASS: scheduled and racing requests share the load across equally good PEX routes"
+
+block rollingRelayBudget:
+  var hp = initHolepunchState()
+  let relay = "[::1]:5000"
+  hp.recordAttempt("a", relay, testTime, 1, unconfirmed = true)
+  hp.recordAttempt("b", relay, testTime + 4, 1)
+  hp.recordAttempt("c", relay, testTime + 4, 1)
+  hp.forgetRelay(relay)
+  doAssert not hp.mayRequest("d", relay, testTime + 4.5)
+  doAssert hp.mayRequest("d", relay, testTime + 5)
+  hp.recordAttempt("d", relay, testTime + 5, 2)
+  doAssert not hp.mayRequest("e", relay, testTime + 5.1)
+  doAssert hp.mayRequest("e", relay, testTime + 9)
+  doAssert not hp.mayRequest("e", relay, testTime + 9, blind = true)
+  doAssert hp.mayRequest("e", relay, testTime + DefaultRetrySec, blind = true)
+  hp.clearPending()
+  doAssert hp.mayRequest("a", relay, testTime + 6, blind = true)
+  echo "PASS: rolling relay limits survive reconnects and prevent split-window bursts"
+
+block pairQuiet:
+  var hp = initHolepunchState()
+  let ip6 = "[::1]:6000"
+  let relay = "[::1]:5000"
+  hp.recordAttempt(ip6, relay, testTime, 3)
+  hp.relayError(ip6, relay, HpErrNotConnected, testTime + 1)
+  hp.removeTarget(ip6)
+  hp.forgetRelay(relay)
+  hp.recordRelay(ip6, relay, testTime + 3)
+  doAssert not hp.mayRequest(ip6, relay, testTime + 4)
+  doAssert hp.mayRequest(ip6, "127.0.0.1:6001", testTime + 4)
+  doAssert hp.mayRequest("[::1]:6001", relay, testTime + 4)
+  hp.cleanupExpired(testTime + DefaultRetrySec)
+  doAssert not hp.mayRequest(ip6, relay, testTime + DefaultRetrySec)
+  doAssert hp.mayRequest(ip6, relay, testTime + 1 + DefaultErrorBackoffSec)
+  hp.recordDisconnect(ip6, introducedBy = relay, nowTs = testTime + 200)
+  doAssert not hp.mayRequest(ip6, relay, testTime + 201)
+  hp.clearPending()
+  doAssert hp.mayRequest(ip6, relay, testTime + 201)
+  echo "PASS: per-route IPv6 cooldown survives withdrawal, success and endpoint reuse but not shutdown"
 
 block finalContacts:
   discard getEventLoop()

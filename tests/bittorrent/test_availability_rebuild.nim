@@ -1,89 +1,54 @@
-## Tests for availability rebuild after file selection changes.
-## Verifies that newly-selected pieces get correct availability counts.
+## File selection masks demand. The underlying supply counts must stay live
+## even while a file is skipped, including when a peer changes its bitfield.
+include cps/bittorrent/client
 
-import cps/bittorrent/metainfo
-import cps/bittorrent/pieces
-import cps/bittorrent/peer_protocol
+proc deliver(tc: TorrentClient, event: PeerEvent): CpsVoidFuture {.cps.} =
+  await lock(tc.mtx)
+  try:
+    await tc.handlePeerEvent(event)
+  finally:
+    unlock(tc.mtx)
 
-proc makeMultiFileInfo(): TorrentInfo =
-  result.pieceLength = 16384
-  result.totalLength = 65536
-  result.name = "rebuild-test"
-  result.files = @[
-    FileEntry(path: "a.bin", length: 32768),
-    FileEntry(path: "b.bin", length: 32768)
-  ]
-  result.pieces = newString(4 * 20)
+proc exercise(): CpsVoidFuture {.cps.} =
+  let info = TorrentInfo(name: "rebuild", pieceLength: BlockSize, totalLength: 4 * BlockSize,
+    files: @[FileEntry(path: "a.bin", length: 2 * BlockSize),
+             FileEntry(path: "b.bin", length: 2 * BlockSize)],
+    pieces: repeat('x', 4 * 20))
+  let tc = newTorrentClient(TorrentMetainfo(info: info))
+  tc.state = csDownloading
+  let a = newPeerConn("127.0.0.1", 5201, info.infoHash, tc.peerId, tc.peerEvents)
+  let b = newPeerConn("127.0.0.1", 5202, info.infoHash, tc.peerId, tc.peerEvents)
+  for p in [a, b]:
+    p.state = psActive
+    tc.setPeer(p.cachedAddr, p)
 
-block testAvailabilityRebuildOnFileSelection:
-  ## When file selection changes, availability must be recalculated.
-  ## Otherwise newly-selected pieces have stale (zero) availability.
-  let info = makeMultiFileInfo()
-  let pm = newPieceManager(info)
+  await tc.setFilePriority(1, "skip")
+  await tc.deliver(PeerEvent(kind: pekBitfield, peerAddr: a.cachedAddr, bitfield: @[0xc0'u8]))
+  await tc.deliver(PeerEvent(kind: pekBitfield, peerAddr: b.cachedAddr, bitfield: @[0x30'u8]))
+  doAssert tc.selectedPiecesMask == @[true, true, false, false]
+  doAssert tc.availability == @[1, 1, 1, 1]
+  doAssert a.amInterested and not b.amInterested
 
-  # Two peers, each with full bitfield
-  var peer1bf = newBitfield(4)
-  var peer2bf = newBitfield(4)
-  for i in 0 ..< 4:
-    setPiece(peer1bf, i)
-    setPiece(peer2bf, i)
+  # While B is skipped, the only supplier of piece 2 changes from b to a.
+  await tc.deliver(PeerEvent(kind: pekHave, peerAddr: a.cachedAddr, haveIndex: 2))
+  doAssert tc.availability == @[1, 1, 2, 1]
+  await tc.deliver(PeerEvent(kind: pekBitfield, peerAddr: b.cachedAddr, bitfield: @[0x10'u8]))
+  await tc.deliver(PeerEvent(kind: pekUnchoke, peerAddr: b.cachedAddr))
+  doAssert not b.amInterested and b.activeRequests.len == 0
+  doAssert tc.availability == @[1, 1, 1, 1]
 
-  var availability = newSeq[int](4)
+  # Newly selected work must immediately use the current suppliers.
+  await tc.setFilePriorities(@["normal", "normal"])
+  doAssert tc.selectedPiecesMask == @[true, true, true, true]
+  doAssert b.amInterested and b.activeRequests == @[(3, 0)]
+  await tc.setFilePriority(1, "skip")
+  doAssert not b.amInterested and b.activeRequests.len == 0
+  doAssert tc.availability == @[1, 1, 1, 1]
+  await tc.setFilePriority(1, "high")
+  doAssert b.amInterested and b.activeRequests == @[(3, 0)]
+  doAssert tc.availability == @[1, 1, 1, 1]
 
-  # Initially only file 0 is selected (pieces 0-1)
-  var selectedPiecesMask = @[true, true, false, false]
-
-  # Update availability with mask filter (only selected pieces)
-  for i in 0 ..< 4:
-    if selectedPiecesMask[i]:
-      if hasPiece(peer1bf, i): availability[i] += 1
-      if hasPiece(peer2bf, i): availability[i] += 1
-
-  assert availability[0] == 2
-  assert availability[1] == 2
-  assert availability[2] == 0, "piece 2 not selected, should be 0"
-  assert availability[3] == 0, "piece 3 not selected, should be 0"
-
-  # Now select file 1 too (pieces 2-3 become selected)
-  selectedPiecesMask = @[true, true, true, true]
-
-  # BUG (before fix): availability[2] and [3] would still be 0
-  # FIX: rebuild from scratch
-  for i in 0 ..< 4:
-    availability[i] = 0
-  for i in 0 ..< 4:
-    if selectedPiecesMask[i]:
-      if hasPiece(peer1bf, i): availability[i] += 1
-      if hasPiece(peer2bf, i): availability[i] += 1
-
-  assert availability[0] == 2, "piece 0 should be 2, got " & $availability[0]
-  assert availability[1] == 2, "piece 1 should be 2, got " & $availability[1]
-  assert availability[2] == 2, "piece 2 should now be 2 (rebuilt), got " & $availability[2]
-  assert availability[3] == 2, "piece 3 should now be 2 (rebuilt), got " & $availability[3]
-  echo "PASS: availability rebuilt on file selection change"
-
-block testSkipFileZerosAvailability:
-  ## When a file is skipped, its pieces' availability should go to 0
-  ## (since updateAvailability skips non-selected pieces).
-  var availability = @[2, 2, 2, 2]
-  var selectedPiecesMask = @[true, true, false, false]
-
-  # Rebuild with file 1 skipped
-  var peer1bf = newBitfield(4)
-  for i in 0 ..< 4:
-    setPiece(peer1bf, i)
-
-  # Zero and rebuild
-  for i in 0 ..< 4:
-    availability[i] = 0
-  for i in 0 ..< 4:
-    if selectedPiecesMask[i]:
-      if hasPiece(peer1bf, i): availability[i] += 1
-
-  assert availability[0] == 1
-  assert availability[1] == 1
-  assert availability[2] == 0, "skipped piece should have 0 availability"
-  assert availability[3] == 0, "skipped piece should have 0 availability"
-  echo "PASS: skipped file zeros availability"
-
-echo "All availability rebuild tests passed"
+let check = exercise()
+runCps(check)
+check.read()
+echo "PASS: selection changes restore interest and requests using availability learned while skipped"

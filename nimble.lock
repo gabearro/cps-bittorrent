@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "packages": {
+    "cps_runtime": {
+      "version": "2.0.2",
+      "vcsRevision": "1dbb32504ea5b18bf0981fad76506b8a6a56fd8e",
+      "url": "https://github.com/gabearro/cps-runtime",
+      "downloadMethod": "git",
+      "dependencies": [],
+      "checksums": {
+        "sha1": "1fae2938e13f02d5f3e1f25a3fb3ed4e444d1cf1"
+      }
+    },
+    "cps_tls": {
+      "version": "2.0.2",
+      "vcsRevision": "23a92cf2c963c4cb62ae33a2c5fd1fcd51e44c73",
+      "url": "https://github.com/gabearro/cps-tls",
+      "downloadMethod": "git",
+      "dependencies": [
+        "cps_runtime"
+      ],
+      "checksums": {
+        "sha1": "fb51d7619fa923c4250e4d9d7f752de44c4be2fa"
+      }
+    }
+  },
+  "tasks": {}
+}

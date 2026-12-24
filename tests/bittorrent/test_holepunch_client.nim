@@ -2,7 +2,8 @@
 ## Cover both queued and on-wire relay control. All sockets stay on loopback.
 include cps/bittorrent/client
 include holepunch_fixture
-from cps/bittorrent/utp import UtpHeaderSize, decodeHeader, StSyn, StData
+from cps/bittorrent/utp import UtpHeaderSize, decodeHeader, StSyn, StData,
+  newUtpSocket, processIncoming, makeResetPacket
 
 proc fixture(private = false, holepunch = true, utp = true, pex = true): TorrentClient =
   let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
@@ -23,6 +24,7 @@ proc addControl(client: TorrentClient, ip: string, port: uint16,
 
 proc deliver(client: TorrentClient, peer: PeerConn, msg: HolepunchMsg): CpsVoidFuture =
   client.handlePeerEvent(PeerEvent(kind: pekExtMessage, peerAddr: peer.cachedAddr,
+    connGeneration: peer.connGeneration, hpLocalId: peer.extensions.localId(UtHolepunchName),
     extName: UtHolepunchName, hpReceivedAt: epochTime(), extPayload: encodeHolepunchMsg(msg)))
 
 proc take(peer: PeerConn): HolepunchMsg =
@@ -219,8 +221,15 @@ proc checkDhtRace(assisted: bool): CpsFuture[bool] {.cps.} =
   doAssert started and tc.halfOpenCount == 1 and not tc.hasPeerSlot
   doAssert tc.rendezvousSlots.len == 0 and not tc.hp.hasRelay(key)
   doAssert relay.take() == rendezvousMsg("127.0.0.1", port)
+  doAssert tc.hp.exchange == HolepunchExchange(requests: 1, probes: 1)
   let peer = tc.peers[key]
   let accepted = await remote.utpAccept()
+  # A late refusal from a previous request to the same relay can be
+  # sitting in the inbox when the next race begins.
+  await tc.handlePeerEvent(PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr,
+    extName: UtHolepunchName, hpReceivedAt: epochTime() - 10,
+    extPayload: encodeHolepunchMsg(errorMsg(peer.ip, port, HpErrNotConnected))))
+  doAssert tc.hp.isExpected(key) and tc.hp.exchange.declines == 0
   if assisted:
     await tc.deliver(relay, connectMsg("127.0.0.1", port))
     doAssert peer.matchedConnect
@@ -237,6 +246,10 @@ proc checkDhtRace(assisted: bool): CpsFuture[bool] {.cps.} =
   doAssert tc.dhtDials.attempts == 1 and tc.dhtDials.handshakes == 1
   doAssert tc.hp.attempts == 1 and tc.hp.successes == int(assisted)
   doAssert relay.relayedConnections == int(assisted)
+  doAssert tc.hp.exchange == HolepunchExchange(requests: 1, probes: 1,
+    connects: int(assisted), probeConnects: int(assisted), probeSuccesses: int(assisted),
+    declines: int(not assisted), probeDeclines: int(not assisted), directWins: int(not assisted))
+  doAssert tc.hp.lastError.len == 0
   accepted.AsyncStream.close()
   tc.releaseTransfers()
   tc.releaseNetwork()
@@ -363,13 +376,15 @@ proc checkLateConnect(): CpsFuture[bool] {.cps.} =
   remote.close()
   return true
 
-proc checkDhtIncoming(): CpsFuture[bool] {.cps.} =
+proc checkInboundRequest(hinted, declined: bool): CpsFuture[bool] {.cps.} =
   let tc = fixture()
   tc.utpMgr = loopbackManager()
   let remote = loopbackManager()
   let relay = tc.addControl("::1", 4705)
   let key = peerKey("127.0.0.1", remote.port.uint16)
-  tc.hp.recordAttempt(key, relay.cachedAddr, swarm = relay.infoHash, unconfirmed = true)
+  let probes = int(not hinted)
+  if hinted: tc.hp.recordRelay(key, relay.cachedAddr)
+  tc.hp.recordAttempt(key, relay.cachedAddr, swarm = relay.infoHash, unconfirmed = not hinted)
   tc.utpMgr.start()
   remote.start()
   let stream = await tc.openInbound(remote)
@@ -379,10 +394,19 @@ proc checkDhtIncoming(): CpsFuture[bool] {.cps.} =
     let event = await tc.peerEvents.recv()
     doAssert event.kind == kind
     await tc.handlePeerEvent(event)
-  doAssert winner.source == srcIncoming and tc.hp.successes == 0
-  await tc.deliver(relay, connectMsg(winner.ip, winner.port))
-  doAssert tc.peers[key] == winner and winner.source == srcHolepunch
-  doAssert tc.hp.attempts == 1 and tc.hp.successes == 1
+  if declined:
+    await tc.deliver(relay, errorMsg(winner.ip, winner.port, HpErrNotConnected))
+    doAssert tc.peers[key] == winner and winner.source == srcIncoming and winner.introducedBy.len == 0
+    doAssert tc.hp.successes == 0 and relay.relayedConnections == 0 and not tc.hp.isExpected(key)
+    doAssert tc.hp.exchange == HolepunchExchange(requests: 1, probes: probes,
+      declines: 1, probeDeclines: probes)
+  else:
+    doAssert winner.source == srcIncoming and tc.hp.successes == 0 and winner.introducedBy.len == 0
+    await tc.deliver(relay, connectMsg(winner.ip, winner.port))
+    doAssert tc.peers[key] == winner and winner.source == srcHolepunch
+    doAssert tc.hp.attempts == 1 and tc.hp.successes == 1
+    doAssert tc.hp.exchange == HolepunchExchange(requests: 1, probes: probes,
+      connects: 1, probeConnects: probes, probeSuccesses: probes)
   stream.close()
   tc.releaseTransfers()
   tc.releaseNetwork()
@@ -404,6 +428,7 @@ proc bufferedHandshake(): CpsFuture[bool] {.cps.} =
   remote.start()
   let stream = await tc.openInbound(remote)
   let direct = tc.peers[key]
+  await tc.deliver(relay, connectMsg(direct.ip, direct.port))
   await stream.write(encodeHandshake(tc.metainfo.info.infoHash, generatePeerId()))
   let handshake = await tc.peerEvents.recv()
   let connected = await tc.peerEvents.recv()
@@ -501,6 +526,7 @@ proc relayPorts(): CpsFuture[bool] {.cps.} =
   await tc.deliver(udp, rendezvousMsg(inbound.ip, 6503))
   doAssert inbound.take() == connectMsg(udp.ip, udp.port)
   doAssert udp.take() == connectMsg(inbound.ip, 6503)
+  doAssert tc.findConnectedPeerByEndpoint("::ffff:127.0.0.1", 6503) == inbound
   await tc.update(inbound, "d1:pi0ee")
   let withdrawn = tc.pexUpdate(udp)
   doAssert withdrawn.added.len == 0 and withdrawn.dropped == advertised.added
@@ -582,15 +608,89 @@ proc nextEvent(tc: TorrentClient, kind: PeerEventKind): CpsVoidFuture {.cps.} =
   doAssert evt.kind == kind
   await tc.handlePeerEvent(evt)
 
+proc failedInvitation(reset: bool): CpsFuture[bool] {.cps.} =
+  let tc = fixture()
+  tc.utpMgr = loopbackManager()
+  tc.config.maxPeers = 2
+  tc.utpMgr.start()
+  let receiver = loopbackSocket()
+  let port = receiver.localPort().uint16
+  let relay = tc.addControl("::1", 4705)
+  let key = peerKey("127.0.0.1", port)
+  if reset:
+    await tc.deliver(relay, connectMsg("127.0.0.1", port))
+  else:
+    # Shorten just the silent target's timeout for this test.
+    let started = await tc.addPeer("127.0.0.1", port, srcHolepunch, utpConnectTimeoutMs = 120)
+    doAssert started
+    tc.beginHolepunch(key, relay)
+  let syn = await receiver.recvFrom(1500)
+  doAssert decodeHeader(syn.data).packetType == StSyn and not tc.hasPeerSlot
+  if reset:
+    let target = newUtpSocket(0)
+    discard target.processIncoming(syn.data)
+    await receiver.sendToAddr(target.makeResetPacket(), "127.0.0.1", tc.utpMgr.port)
+  await tc.nextEvent(pekError)
+  await tc.nextEvent(pekDisconnected)
+  doAssert tc.hasPeerSlot and tc.halfOpenCount == 0 and tc.utpMgr.connectionCount == 0
+  doAssert key notin tc.peers and tc.hp.successes == 0 and relay.relayedConnections == 0
+  let history = tc.recentPeerEvents()
+  doAssert history.len == 1
+  doAssert history[0].source == "Holepunch" and history[0].transport == "uTP"
+  doAssert history[0].phase == "Connecting"
+  if reset: doAssert "reset" in history[0].detail.toLowerAscii, history[0].detail
+  else: doAssert "timed out" in history[0].detail, history[0].detail
+  receiver.close()
+  tc.releaseTransfers()
+  tc.releaseNetwork()
+  return true
+
+proc throttledGreeting(): CpsFuture[bool] {.cps.} =
+  let tc = fixture()
+  let remote = loopbackManager()
+  tc.utpMgr = loopbackManager()
+  tc.utpMgr.start()
+  remote.start()
+  let relay = tc.addControl("::1", 4709)
+  let port = remote.port.uint16
+  let key = peerKey("127.0.0.1", port)
+  tc.hp.recordAttempt(key, relay.cachedAddr, unconfirmed = true)
+  # Exhaust the local budget before the response arrives. The actual
+  # greeting must win even while its 68-byte charge is still waiting.
+  tc.bandwidthLimiter = newBandwidthLimiter(downloadBps = 1, percent = 100)
+  await tc.bandwidthLimiter.consume(MinBurstBytes, Download)
+  let started = await tc.addPeer("127.0.0.1", port, srcTracker)
+  doAssert started
+  let peer = tc.peers[key]
+  let stream = await remote.utpAccept()
+  await stream.write(encodeHandshake(relay.infoHash, generatePeerId(), supportExtensions = false))
+  while peer.handshakeAt == 0: await cpsSleep(1)
+  doAssert not peer.handshakeComplete and peer.state == psHandshaking
+  await tc.deliver(relay, connectMsg(peer.ip, port))
+  doAssert not peer.matchedConnect and not tc.hp.isInFlight(key)
+  tc.bandwidthLimiter.updateLimits(downloadBps = -1)
+  await tc.nextEvent(pekHandshake)
+  await tc.nextEvent(pekConnected)
+  doAssert peer.source == srcTracker and peer.transport == ptUtp
+  doAssert tc.hp.successes == 0 and tc.hp.exchange.directWins == 1
+  doAssert tc.hp.exchange.probeConnects == 0 and relay.relayedConnections == 0
+  tc.releaseTransfers()
+  tc.releaseNetwork()
+  remote.close()
+  return true
+
 proc ignoredConnect(afterEof: bool) =
   type Reason = enum staleRelay, replacedTarget, staleFrame, oldTarget, preexisting, unconfirmed,
     unnegotiated, withdrawn, disabled, privateNow, policyClosed, rotated, blockedSender,
     blockedTarget, otherSwarm, otherRelay, tcpOnly, outbound, portHint, missing,
-    rendezvous, relayError, malformed, lateSyn, staleRequest, priorOwner
+    rendezvous, relayError, malformed, lateSyn, staleRequest, priorOwner,
+    staleLocalId, withdrawnStaleId, withdrawnPrivate, withdrawnBan, withdrawnNoHandshake
   for reason in Reason:
     if not afterEof and reason notin {staleRelay, replacedTarget, staleFrame, oldTarget,
         preexisting, otherSwarm, otherRelay, tcpOnly, outbound, portHint, lateSyn,
-        staleRequest, priorOwner}: continue
+        staleRequest, priorOwner, unnegotiated, withdrawn, disabled, privateNow, policyClosed,
+        rotated, blockedSender, blockedTarget, staleLocalId, withdrawnStaleId,
+        withdrawnPrivate, withdrawnBan, withdrawnNoHandshake}: continue
     let tc = fixture()
     tc.utpMgr = loopbackManager()
     let relay = tc.addControl("::1", 4901)
@@ -602,18 +702,20 @@ proc ignoredConnect(afterEof: bool) =
     let key = target.cachedAddr
     var message = PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr,
       connGeneration: relay.connGeneration, extName: UtHolepunchName,
+      hpLocalId: tc.localExtensions.localId(UtHolepunchName),
       hpReceivedAt: epochTime(), extPayload: encodeHolepunchMsg(connectMsg(target.ip, target.port)))
+    if reason in {withdrawnStaleId, withdrawnPrivate, withdrawnBan, withdrawnNoHandshake}:
+      relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi0eee")
     if afterEof: relay.closeStream()
     case reason
     of staleRelay: inc relay.connGeneration
     of replacedTarget:
       relay.connectedAt = target.connectedAt - 2
       message.hpReceivedAt = target.connectedAt - 1
-      tc.recordPeer(key, "Connection closed", target.connGeneration - 1)
+      tc.hp.retireTransport(key, target.connGeneration - 1)
     of priorOwner:
       relay.connectedAt = target.connectedAt - 2
       message.hpReceivedAt = target.connectedAt - 1
-      tc.recordPeer(key, "Connection closed", target.connGeneration)
       tc.releasePeerSlot(key)
       tc.config.maxPeers = 1
     of lateSyn:
@@ -632,12 +734,16 @@ proc ignoredConnect(afterEof: bool) =
     of preexisting: target.connectedAt = relay.connectedAt - 1
     of unconfirmed: target.wasConnected = false
     of unnegotiated: relay.peerSupportsExtensions = false
-    of withdrawn: relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi0eee")
+    of withdrawn:
+      message.hpLocalId = 0  # No negotiated frame in the reader
+      relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi0eee")
+    of staleLocalId, withdrawnStaleId: inc message.hpLocalId
+    of withdrawnNoHandshake: relay.wasConnected = false
     of disabled: tc.config.enableHolepunch = false
-    of privateNow: tc.isPrivate = true
+    of privateNow, withdrawnPrivate: tc.isPrivate = true
     of policyClosed: relay.closedByPolicy = true
     of rotated: relay.slotRotated = true
-    of blockedSender: tc.config.setPeerBans([relay.ip])
+    of blockedSender, withdrawnBan: tc.config.setPeerBans([relay.ip])
     of blockedTarget: tc.config.setPeerBans([target.ip])
     of otherSwarm:
       tc.metainfo.info.infoHashV2[0] = 9
@@ -758,7 +864,51 @@ proc earlyInboundInvite(afterEof, atLimit, expired: bool): CpsFuture[bool] {.cps
   remote.close()
   return true
 
-proc bufferedRelayConnect(beforeSyn: bool): CpsFuture[bool] {.cps.} =
+proc delayedRouting(afterEof, beforeHandoff: bool, skew: float): CpsFuture[bool] {.cps.} =
+  # A separate TCP listener can legitimately share a number with a
+  # remote UDP endpoint. Delay both consumers relative to the wire.
+  let tc = fixture()
+  tc.utpMgr = loopbackManager()
+  let remote = loopbackManager()
+  tc.utpMgr.start()
+  remote.start()
+  let port = remote.port.uint16
+  let key = peerKey("127.0.0.1", port)
+  tc.config.listenPort = port
+  tc.config.maxPeers = 1
+  let relay = tc.addControl("::1", 4751)
+  let received = epochTime() - 6
+  relay.connectedAt = received - 2
+  let frame = PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr,
+    extName: UtHolepunchName, hpReceivedAt: received,
+    extPayload: encodeHolepunchMsg(connectMsg("127.0.0.1", port)))
+  let dial = await remote.utpConnect("127.0.0.1", tc.utpMgr.port, 1000)
+  let incoming = await tc.utpMgr.utpAccept()
+  if afterEof: relay.closeStream()
+  if beforeHandoff: await tc.handlePeerEvent(frame)
+  tc.config.maxPeers = 2
+  let routed = newPrefixedStream(incoming.AsyncStream, "")
+  tc.handleIncomingPeer(routed.AsyncStream, incoming.remoteIp, port, ptUtp,
+                        incomingSynAt = received + skew)
+  let peer = tc.peers[key]
+  doAssert peer.incomingSynAt == received + skew and peer.transport == ptUtp
+  await dial.write(encodeHandshake(relay.infoHash, generatePeerId()))
+  await tc.nextEvent(pekHandshake)
+  await tc.nextEvent(pekConnected)
+  if not beforeHandoff: await tc.handlePeerEvent(frame)
+  let success = skew >= -2.0 and skew < IncomingConnectGraceSec
+  doAssert peer.source == (if success: srcHolepunch else: srcIncoming), $skew
+  doAssert peer.introducedBy == (if success: relay.cachedAddr else: "")
+  doAssert tc.hp.successes == int(success) and relay.relayedConnections == int(success and not afterEof)
+  doAssert tc.halfOpenCount == 0 and not tc.hp.isInFlight(key) and not tc.hp.isExpected(key)
+  tc.releaseTransfers()
+  tc.releaseNetwork()
+  remote.close()
+  return true
+
+type RelayEnd = enum relayEof, withdrawThenEof, withdrawOnly
+
+proc bufferedRelayConnect(beforeSyn: bool, ending: RelayEnd): CpsFuture[bool] {.cps.} =
   # Hold the client's event consumer while the TCP relay finishes and a
   # real uTP target establishes. The reader and the target remain live.
   let tc = fixture()
@@ -799,10 +949,22 @@ proc bufferedRelayConnect(beforeSyn: bool): CpsFuture[bool] {.cps.} =
   await control.write(invite)
   let message = await tc.peerEvents.recv()
   doAssert message.kind == pekExtMessage and message.extName == UtHolepunchName
-  control.close()
-  var departure = await tc.peerEvents.recv()
-  if departure.kind == pekError: departure = await tc.peerEvents.recv()
-  doAssert departure.kind == pekDisconnected and relay.state == psDisconnected
+  var departure, withdrawal: PeerEvent
+  if ending != relayEof:
+    # Read a withdrawal and another CONNECT before the listener or the
+    # consumer can run. Only the original frame was negotiated.
+    let disable = encodeMessage(extendedMsg(0, "d1:md12:ut_holepunchi0eee"))
+    await control.write(disable & invite & disable)
+    withdrawal = await tc.peerEvents.recv()
+    doAssert withdrawal.kind == pekExtHandshake
+    let barrier = await tc.peerEvents.recv()
+    doAssert barrier.kind == pekExtHandshake
+    doAssert not relay.extensions.supportsExtension(UtHolepunchName)
+  if ending != withdrawOnly:
+    control.close()
+    departure = await tc.peerEvents.recv()
+    if departure.kind == pekError: departure = await tc.peerEvents.recv()
+    doAssert departure.kind == pekDisconnected and relay.state == psDisconnected
   var greeting, established: PeerEvent
   if beforeSyn:
     stream = await tc.openInbound(remote)
@@ -814,15 +976,18 @@ proc bufferedRelayConnect(beforeSyn: bool): CpsFuture[bool] {.cps.} =
   doAssert direct.source == srcIncoming and direct.handshakeComplete
   await tc.handlePeerEvent(message)
   await tc.handlePeerEvent(message)
-  await tc.handlePeerEvent(departure)
+  if ending != relayEof: await tc.handlePeerEvent(withdrawal)
+  if ending != withdrawOnly: await tc.handlePeerEvent(departure)
   if beforeSyn:
     await tc.handlePeerEvent(greeting)
     await tc.handlePeerEvent(established)
   doAssert direct.source == srcHolepunch and direct.introducedBy == relay.cachedAddr
   doAssert tc.hp.attempts == 1 and tc.hp.successes == 1
-  doAssert relay.relayedConnections == 0 and relay.commands.len == 0
-  doAssert tc.halfOpenCount == 0 and tc.connectedPeerCount == 1 and tc.peers.len == 1
+  let live = int(ending == withdrawOnly)
+  doAssert relay.relayedConnections == live and relay.commands.len == 0
+  doAssert tc.halfOpenCount == 0 and tc.connectedPeerCount == 1 + live and tc.peers.len == 1 + live
   doAssert tc.pendingPeers.len == 0 and not tc.hp.isInFlight(key)
+  if ending == withdrawOnly: control.close()
   stream.close()
   tc.releaseTransfers()
   tc.releaseNetwork()
@@ -970,7 +1135,7 @@ proc checkRendezvousSlots() =
 
 type
   Side = enum sideA, sideB
-  Path = enum direct, delayA, delayB, lateInvitation, earlyInbound, joinOutbound, incomingWins
+  Path = enum direct, delayA, delayB, lateInvitation, earlyInbound, joinOutbound, incomingWins, delayedAccept
   LoopbackPair = ref object
     internal: array[Side, int]
     mapped: array[Side, UdpSocket]
@@ -1057,6 +1222,7 @@ proc sharedListenerRoute(sameTorrent: bool): CpsFuture[bool] {.cps.} =
   let other = fixture()
   other.metainfo.info.infoHash[0] = 1
   let shared = loopbackManager()
+  shared.sharedListener = true
   let remote = loopbackManager()
   tc.utpMgr = shared
   other.utpMgr = shared
@@ -1117,7 +1283,7 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
   if unequal:
     # Advance one connection ID to choose which crossed SYN wins.
     let silent = loopbackSocket()
-    let advance = if path == incomingWins: b.utpMgr else: a.utpMgr
+    let advance = if path in {incomingWins, delayedAccept}: b.utpMgr else: a.utpMgr
     try:
       let unused = await utpConnect(advance, "127.0.0.1", silent.localPort(), 20)
       unused.AsyncStream.close()
@@ -1150,10 +1316,10 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
   a.halfOpenCount = 1
   await a.handlePeerEvent(PeerEvent(kind: pekDisconnected, peerAddr: bKey))
   doAssert bKey in a.failedPeers and a.halfOpenCount == 0
-  if path in {direct, earlyInbound}: a.config.maxPeers = 2
+  if path in {direct, earlyInbound, delayedAccept}: a.config.maxPeers = 2
   a.scheduleHolepunches(epochTime())
   doAssert a.hp.attempts == 1
-  if path in {direct, earlyInbound}:
+  if path in {direct, earlyInbound, delayedAccept}:
     # Another source arrives while the relay is preparing CONNECT. Leave
     # that candidate queued and admit the actual target into the last slot.
     doAssert a.queuePeerIfNeeded("127.0.0.2", 7011, srcManual)
@@ -1168,7 +1334,7 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
   let requestB = toB.take()
   doAssert requestA == connectMsg(toB.ip, toB.port)
   doAssert requestB == connectMsg(toA.ip, toA.port)
-  let acceptA = a.utpAcceptLoop()
+  let acceptA = if path == delayedAccept: nil else: a.utpAcceptLoop()
   let acceptB = b.utpAcceptLoop()
   let eventsA = a.eventLoop()
   let eventsB = b.eventLoop()
@@ -1201,10 +1367,10 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
     await lock(a.mtx)
     try:
       let accepted = a.peers[bKey]
-      doAssert accepted.source == srcHolepunch and accepted.inbound
+      doAssert accepted.source == srcIncoming and accepted.inbound and a.hp.successes == 0
       doAssert a.rendezvousSlots.len == 0 and not a.hasPeerSlot
       await a.deliver(aRelay, requestA)
-      doAssert a.peers[bKey] == accepted
+      doAssert a.peers[bKey] == accepted and accepted.source == srcHolepunch
     finally:
       unlock(a.mtx)
   elif path in {joinOutbound, incomingWins}:
@@ -1224,7 +1390,7 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
     await b.deliver(bRelay, requestB)
     a.utpMgr.start()
     b.utpMgr.start()
-  elif path == direct:
+  elif path in {direct, delayedAccept}:
     # Queue both real uTP dials before giving the reactor a chance to read.
     let startA = a.deliver(aRelay, requestA)
     let startB = b.deliver(bRelay, requestB)
@@ -1232,8 +1398,25 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
     await startB
     doAssert bKey in a.peers and a.rendezvousSlots.len == 0
     doAssert not a.hasPeerSlot and a.pendingPeers.len == 1
+    let dial = a.peers[bKey]
     a.utpMgr.start()
     b.utpMgr.start()
+    if path == delayedAccept:
+      # The explicit BEP 55 attempt can also lose the SYN election.
+      # Let its disconnect drain before handing off the accepted stream.
+      let accepted = await a.utpMgr.utpAccept()
+      while bKey in a.peers: await cpsSleep(1)
+      await lock(a.mtx)
+      try:
+        doAssert dial.source == srcHolepunch and dial.yieldedToIncoming
+        doAssert a.rendezvousSlots.len == 1 and a.nextDial() < 0
+        doAssert a.halfOpenCount == 0 and a.canAdmitPeer(bKey, incoming = true)
+        for event in a.recentPeerEvents():
+          doAssert event.generation != dial.connGeneration
+        a.handleIncomingPeer(accepted.AsyncStream, accepted.remoteIp, accepted.remotePort.uint16, ptUtp)
+        doAssert a.peers[bKey].inbound and a.rendezvousSlots.len == 0
+      finally:
+        unlock(a.mtx)
   else:
     a.utpMgr.start()
     b.utpMgr.start()
@@ -1248,6 +1431,11 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
     else: await a.deliver(aRelay, requestA)
   await a.waitForHandshake(bKey)
   await b.waitForHandshake(aKey)
+  if path == incomingWins:
+    let incomingWinner = a.peers[bKey]
+    doAssert incomingWinner.source == srcIncoming and incomingWinner.introducedBy.len == 0
+    await a.deliver(aRelay, requestA)
+    doAssert a.peers[bKey] == incomingWinner and incomingWinner.source == srcHolepunch
   if path in {joinOutbound, incomingWins}:
     doAssert a.peers[bKey].inbound == (path == incomingWins)
     doAssert not a.peers[bKey].matchedConnect
@@ -1294,7 +1482,7 @@ proc simultaneous(unequal: bool, path: Path = direct): CpsFuture[bool] {.cps.} =
   for client in [a, b]:
     doAssert client.utpMgr.udpSock.closed and client.utpMgr.connectionCount == 0
     doAssert client.peers.len == 0 and client.halfOpenCount == 0 and client.connectedPeerCount == 0
-  acceptA.cancel()
+  if acceptA != nil: acceptA.cancel()
   acceptB.cancel()
   return true
 
@@ -1357,6 +1545,23 @@ proc wireRelay(): CpsFuture[bool] {.cps.} =
   doAssert a.peers[bKey].remotePeerId == b.peerId and b.peers[aKey].remotePeerId == a.peerId
   doAssert a.peers[bKey].transport == ptUtp and b.peers[aKey].transport == ptUtp
   doAssert relay.connectedPeerCount == 2 and a.connectedPeerCount == 2 and b.connectedPeerCount == 2
+  # A seeder can receive a stale PEX listing through the still-open TCP
+  # introducer just after the remote uTP endpoint hangs up. Exercise the
+  # real close notification and decoding path before the next scheduler tick.
+  a.state = csSeeding
+  b.peers[aKey].closeStream()
+  while bKey in a.peers: await cpsSleep(1)
+  let relayKey = peerKey("::1", port)
+  doAssert relayKey in a.peers and not a.hp.hasRelay(bKey)
+  let toA = relay.findConnectedPeerByEndpoint("127.0.0.1", ap)
+  let again = encodePexMessage(@[(ip: "127.0.0.1", port: bp)], @[uint8(pexHolepunch)], @[])
+  await toA.sendExtended(UtPexName, again)
+  while not a.hp.hasRelay(bKey): await cpsSleep(1)
+  let closed = epochTime()
+  a.scheduleHolepunches(closed)
+  doAssert a.hp.exchange.requests == 1 and not a.hp.isExpected(bKey, closed)
+  doAssert not a.hp.mayRequest(bKey, relayKey, closed)
+  doAssert a.hp.mayRequest(bKey, relayKey, closed + DefaultRetrySec)
   a.stop()
   b.stop()
   relay.stop()
@@ -1397,7 +1602,7 @@ block relayIdentity:
   relay.connGeneration = 11
   let key = direct.cachedAddr
   tc.hp.recordAttempt(key, relay.cachedAddr, generation = relay.connGeneration)
-  tc.beginHolepunch(key)
+  tc.beginHolepunch(key, relay)
   tc.hp.recordDisconnect(key, preserveAttempt = true)
   tc.beginHolepunch(key)
   tc.hp.clearExpected(key)
@@ -1433,13 +1638,17 @@ block retries:
   hp.recordSuccess("invited")
   doAssert hp.attempts == 4 and hp.successes == 2
 checkExtensionRegistration()
+for reset in [true, false]:
+  doAssert runCps(withTimeout(failedInvitation(reset), 1500))
+echo "PASS: reset and timeout release the holepunch dial slot and retain distinct close reasons"
 doAssert runCps(withTimeout(checkLateConnect(), 3000))
 echo "PASS: late CONNECT matches only fresh inbound uTP endpoints and waits for handshake success"
 doAssert runCps(withTimeout(bufferedHandshake(), 3000))
 echo "PASS: delayed event delivery preserves a completed handshake, relay credit and close reason"
 for beforeSyn in [false, true]:
-  doAssert runCps(withTimeout(bufferedRelayConnect(beforeSyn), 4000))
-echo "PASS: a negotiated CONNECT queued before relay EOF matches a real uTP handshake in either order"
+  for ending in RelayEnd:
+    doAssert runCps(withTimeout(bufferedRelayConnect(beforeSyn, ending), 4000))
+echo "PASS: a negotiated CONNECT survives relay withdrawal and EOF in either uTP handshake order"
 for afterEof in [false, true]:
   ignoredConnect(afterEof)
   doAssert runCps(withTimeout(answeredRequest(afterEof), 3000))
@@ -1450,6 +1659,13 @@ for afterEof in [false, true]:
     for expired in [false, true]:
       doAssert runCps(withTimeout(earlyInboundInvite(afterEof, atLimit, expired), 3000))
 echo "PASS: a fresh CONNECT survives a blocked dial or relay EOF until the matching inbound SYN"
+doAssert runCps(withTimeout(throttledGreeting(), 4000))
+echo "PASS: a local download grant cannot let CONNECT overtake an accepted direct greeting"
+for afterEof in [false, true]:
+  for beforeHandoff in [false, true]:
+    for skew in [-3.0, -0.5, 0.1, 2.0]:
+      doAssert runCps(withTimeout(delayedRouting(afterEof, beforeHandoff, skew), 3000))
+echo "PASS: delayed routing matches only a timely SYN, including on a split TCP and UDP port"
 for sameTorrent in [true, false]:
   doAssert runCps(withTimeout(sharedListenerRoute(sameTorrent), 3000))
 echo "PASS: shared listener coalesces pending inbound handshakes only for the matching torrent"
@@ -1463,8 +1679,10 @@ echo "PASS: direct uTP and a rejected self-handshake do not count as hole punche
 for assisted in [false, true]:
   doAssert runCps(withTimeout(checkDhtRace(assisted), 4000))
 echo "PASS: DHT races one direct slot without PEX and credits only confirmed introductions"
-doAssert runCps(withTimeout(checkDhtIncoming(), 4000))
-echo "PASS: speculative DHT rendezvous waits for CONNECT before crediting an inbound winner"
+for hinted in [true, false]:
+  for declined in [true, false]:
+    doAssert runCps(withTimeout(checkInboundRequest(hinted, declined), 4000))
+echo "PASS: PEX and DHT rendezvous keep independent arrivals Incoming until CONNECT, including relay declines"
 doAssert runCps(withTimeout(checkSelfInvitation(), 3000))
 echo "PASS: self-handshake rejection clears the invitation and relay hints"
 doAssert runCps(withTimeout(protocol(), 2000))
@@ -1493,11 +1711,14 @@ doAssert runCps(withTimeout(simultaneous(false, lateInvitation), 3000))
 echo "PASS: a late CONNECT identifies the existing incoming uTP peer at capacity"
 doAssert runCps(withTimeout(simultaneous(false, earlyInbound), 3000))
 echo "PASS: an expected inbound uTP peer wins the last slot before CONNECT"
+doAssert runCps(withTimeout(simultaneous(true, delayedAccept), 3000))
+echo "PASS: an explicit holepunch dial preserves its slot for the winning SYN without a failure record"
 for path in [joinOutbound, incomingWins]:
   doAssert runCps(withTimeout(simultaneous(true, path), 3000))
   echo "PASS: rendezvous coalesces with one real peer handshake at capacity, ", path
 if runCps(withTimeout(wireRelay(), 5000)):
   echo "PASS: three clients negotiate distinct IDs and exchange PEX and BEP 55 over TCP before uTP"
+  echo "PASS: seeding after uTP hangup, repeated wire PEX does not immediately reuse the introducing relay"
 else:
   echo "SKIP: TCP relay fixture requires IPv6 loopback"
 when defined(testHolepunchMt):

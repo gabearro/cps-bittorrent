@@ -125,7 +125,38 @@ proc selection(root: string, paddedV1 = false) =
   doAssert tc.wantedBytes == 2 * V2Size + 213
   tc.configurePlayback(PlaybackWindow(active: true, fileIndex: 1, length: 500))
   doAssert tc.playback.fileFirst == 1 and tc.playback.filePast == 4
+  tc.configureFiles(@["skip", "stream", "stream", "skip"])
+  tc.configurePlayback(PlaybackWindow())
+  tc.restoreVerifiedPieces(@[false, true, true, false, true])
+  doAssert tc.playbackWindow.automatic and tc.playbackWindow.offset == 2 * V2Size
+  doAssert tc.playback.first == 3 and tc.playback.past == 4
+  doAssert tc.playbackWindow.length == 213
   tc.stop()
+
+proc streamMetadataPeers(root: string): CpsVoidFuture {.cps.} =
+  let meta = parseTorrent(encode(v2Fixture()))
+  let uri = "magnet:?xt=urn:btmh:1220" & meta.info.infoHashV2.hashBytes.toHex
+  let tc = newMagnetClient(parseMagnet(uri), offlineConfig(root))
+  tc.configureFiles(@["normal", "stream", "normal", "normal"])
+  tc.state = csDownloading
+  tc.metainfo = meta
+  tc.rawInfoDict = meta.rawInfoDict
+  let a = tc.fixturePeer(5450)
+  let b = tc.fixturePeer(5451)
+  for p in [a, b]:
+    p.pendingHaveAll = true
+    p.peerChoking = false
+  await lock(tc.mtx)
+  try:
+    await tc.finishMetainfo()
+    doAssert a.amInterested and b.amInterested
+    doAssert a.activeRequests[0] == (1, 0) and b.activeRequests[0] == (1, BlockSize)
+    doAssert a.pendingRequests + b.pendingRequests == 9
+    doAssert a.outstandingBytes + b.outstandingBytes == 2 * V2Size + 213
+  finally:
+    unlock(tc.mtx)
+    tc.stop()
+    tc.releaseTransfers()
 
 proc hashBudgets(root: string) =
   let tc = newTorrentClient(parseTorrent(encode(v2Fixture())), offlineConfig(root))
@@ -304,7 +335,8 @@ proc scarceLayerSlot(root: string): CpsVoidFuture {.cps.} =
 
 proc loopback(root: string, hybrid, preview: bool,
               alternate: bool = false, paddedV1: bool = false,
-              viaV2: bool = false, stalePrimary: bool = false): CpsVoidFuture {.cps.} =
+              viaV2: bool = false, stalePrimary: bool = false,
+              streaming: bool = false, rolling: bool = false): CpsVoidFuture {.cps.} =
   let meta = parseTorrent(encode(if paddedV1: paddedV1Fixture() else: v2Fixture(hybrid)))
   let source = root / "source"
   let target = root / "target"
@@ -322,7 +354,8 @@ proc loopback(root: string, hybrid, preview: bool,
   var uri = if paddedV1: "magnet:?xt=urn:btih:" & meta.info.infoHashHex
             else: "magnet:?xt=urn:btmh:1220" & meta.info.infoHashV2.hashBytes.toHex
   if hybrid and not alternate: uri.add("&xt=urn:btih:" & meta.info.infoHashHex)
-  let tc = newMagnetClient(parseMagnet(uri), config)
+  let tc = if streaming: newTorrentClient(meta, config) else: newMagnetClient(parseMagnet(uri), config)
+  if rolling: tc.configureFiles(@["normal", "stream", "normal", "normal"])
   let seeding = seed.start()
   let downloading = tc.start()
   try:
@@ -330,6 +363,10 @@ proc loopback(root: string, hybrid, preview: bool,
     let startedTarget = await tc.events.recv()
     doAssert startedSeed.kind == cekStarted and seed.state == csSeeding
     doAssert startedTarget.kind == cekStarted and tc.state == csDownloading
+    if streaming:
+      await tc.setStreamingWindow(1, 2 * V2Size, high(int64))
+      doAssert tc.playback.first == 3 and tc.playback.past == 4
+      doAssert tc.playbackWindow.length == 213 and tc.playbackWindow.readyBytes == 0
     let port = seedListener.localPort.uint16
     if viaV2:
       # Use the LAN peer source for literal loopback. Only the alternate
@@ -364,6 +401,13 @@ proc loopback(root: string, hybrid, preview: bool,
       doAssert tc.state == csSeeding and tc.pieceMgr.isComplete
       doAssert tc.pieceMgr.bytesRemaining == 0 and tc.pieceMgr.progress == 1
       doAssert tc.pieceMgr.downloaded == meta.info.totalLength
+      if streaming:
+        doAssert tc.playbackWindow.readyBytes == 213 and tc.streamHistory.mean > 0
+        let tail = await tc.readPlayback(1, 2 * V2Size, 213)
+        doAssert tail == v2Bytes(3)
+      if rolling:
+        doAssert tc.streamHistory.mean > 0 and not tc.playbackWindow.active
+        doAssert tc.streamPriority.cursor == tc.streamPriority.files.len
       tc.stop()
       await downloading
       doAssert readFile(target / "demo/a") == "abc"
@@ -398,6 +442,12 @@ try:
   selection(root / "selection-v1", paddedV1 = true)
   echo "PASS: v2 metadata-only retries, verified leaf proofs, playback and selection"
   checked(loopback(root / "pure", false, false))
+  checked(loopback(root / "stream", false, false, streaming = true))
+  echo "PASS: streaming a short v2 tail via a loopback peer, verifying it and finishing the other files"
+  checked(loopback(root / "rolling", true, false, rolling = true))
+  echo "PASS: standalone stream priority survives hybrid magnet metadata and finishes all selected files"
+  checked(streamMetadataPeers(root / "stream-metadata"))
+  echo "PASS: peers unchoked before metadata share the first streaming piece and exact tail bytes"
   checked(loopback(root / "hybrid", true, false))
   checked(loopback(root / "encrypted-alias", true, false, alternate = true))
   checked(loopback(root / "preview-transfer", true, true))

@@ -38,6 +38,7 @@ type
       discard
     of msgHave:
       pieceIndex*: uint32
+      startsHaveBatch*: bool  ## Local queue hint only. The wire frame is unchanged.
     of msgBitfield:
       bitfield*: seq[byte]
     of msgRequest, msgCancel, msgRejectRequest:

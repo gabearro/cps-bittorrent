@@ -85,6 +85,31 @@ block target:
   doAssert tc.requestTarget(q) == 20
   echo "PASS: adaptive depth, pressure pause, remote cap and cooldown feedback"
 
+block bandwidthContention:
+  let tc = clientFixture(1024)
+  let p = tc.source(5023, 512)
+  let app = newBandwidthLimiter(downloadBps = 2 * 1024 * 1024, percent = 100)
+  p.bandwidthLimiter = newTransferLimiter(app, weight = 1)
+  p.requestDepth = 256
+  # 120 KiB/s of a shared 2 MiB/s budget with a fast remote peer.
+  doAssert p.bandwidthLimiter.effectiveRate(Download) == 2 * 1024 * 1024
+  for i in 1 .. 4: p.recordDownloadWait(16 / 120)
+  doAssert tc.requestTarget(p) == 12 and tc.networkTarget(p) == 256
+  tc.requestBlocks(p)
+  doAssert p.pendingRequests == 12
+  p.extensions.reqq = 5
+  doAssert tc.requestTarget(p) == 5
+  tc.requestBlocks(p)
+  doAssert p.pendingRequests == 12  # No spurious CANCEL on a smaller allowance.
+  p.extensions.reqq = 512
+  p.recordDownloadWait(2.0)
+  doAssert tc.requestTarget(p) == 8
+  for i in 1 .. 8: p.recordDownloadWait(0)
+  doAssert tc.requestTarget(p) == 256 and p.requestDepth == 256
+  for i in 1 .. 8: p.recordDownloadWait(0.000001)
+  doAssert tc.requestTarget(p) == 256
+  echo "PASS: measured per-peer bandwidth limits backlog without reducing learned network depth"
+
 block coldDelivery:
   let tc = clientFixture(1024)
   let p = tc.source(5021, 2000)
@@ -250,3 +275,5 @@ block races:
   endgame.requestBlocks(backup)
   doAssert backup.activeRequests == @[(3, 0)]
   echo "PASS: one early race for imminent playback and endgame duplicates honor playhead order"
+
+include "./streaming_cases.nim.inc"

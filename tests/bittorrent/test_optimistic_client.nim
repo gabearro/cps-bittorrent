@@ -216,11 +216,15 @@ proc testBackpressure(dir: string): CpsFuture[bool] {.cps.} =
   let pm = tc.pieceMgr
   let a = tc.addSource(1, count * 4)
   let b = tc.addSource(2, count * 4)
-  # Both sources must own every block before we drive the entire queue.
+  # Qualify every piece to exercise the verifier's count limit. Reserve
+  # the second set explicitly, independent of the endgame race budget.
   a.requestDepth = count * 4
   b.requestDepth = count * 4
   tc.requestBlocks(a)
-  tc.requestBlocks(b)
+  for pi in 0 ..< count:
+    for bi in 0 ..< 4:
+      doAssert tc.queueBlock(b, b.cachedAddr, pi, bi * BlockSize, BlockSize)
+  doAssert a.pendingRequests == count * 4 and b.pendingRequests == count * 4
   let data = repeat('a', BlockSize)
   for pi in 0 ..< count:
     for bi in 0 ..< 3:
@@ -319,6 +323,52 @@ proc testSmallRefill(dir: string) =
   doAssert tc.requestStats().sampleRequests == 3
   for i in 0..<3:
     doAssert b.activeRequests[9 + i] == (sample, i * BlockSize)
+  tc.storageMgr.closeFiles()
+
+proc testSamplePacing(dir: string) =
+  let tc = fixture(dir, count = 48, blocks = 16)
+  let primary = tc.addSource(1, slots = 16)
+  let busy = tc.addSource(2, slots = 16)
+  let fresh = tc.addSource(3, slots = 16)
+  tc.requestBlocks(primary)
+  let first = primary.activeRequests[0].pieceIdx
+  for i in 0 ..< 12:
+    doAssert tc.queueBlock(busy, busy.cachedAddr, (first + 1) mod 48, i * BlockSize, BlockSize)
+  tc.sampleCredit = 3 * SampleSpacing
+  tc.sampleRace(busy, busy.cachedAddr, 4)
+  doAssert busy.pendingRequests == 12 and tc.requestStats().sampleRequests == 0
+  tc.sampleRace(fresh, fresh.cachedAddr, 16)
+  doAssert fresh.pendingRequests == 3 and tc.sampleAdvance == 3 * SampleSpacing
+  # Opening more queues alone must not multiply speculative traffic.
+  let next = tc.addSource(4, slots = 16)
+  tc.requestBlocks(next)
+  let waiting = tc.addSource(5, slots = 16)
+  tc.sampleCredit = 3 * SampleSpacing
+  tc.sampleRace(waiting, waiting.cachedAddr, 16)
+  doAssert waiting.pendingRequests == 0 and tc.requestStats().sampleRequests == 3
+  let data = repeat('a', BlockSize)
+  runCps(tc.deliver(primary, 0, data, first))
+  doAssert tc.sampleAdvance == 3 * SampleSpacing - 1
+  runCps(tc.deliver(fresh, 0, data, first))
+  doAssert tc.sampleAdvance == 3 * SampleSpacing - 1
+  tc.storageMgr.closeFiles()
+
+proc testAdditionalVoter(dir: string) =
+  let tc = fixture(dir, count = 96, blocks = 16, voters = 3)
+  let a = tc.addSource(1, slots = 256)
+  let b = tc.addSource(2, slots = 256)
+  let c = tc.addSource(3, slots = 256)
+  for peer in [a, b, c]: peer.requestDepth = 256
+  tc.requestBlocks(a)
+  tc.requestBlocks(b)
+  let chosen = b.activeRequests[0].pieceIdx
+  doAssert tc.sampleGroup == chosen + 1 and tc.requestStats().sampleRequests == 3
+  for pi in tc.sampleHints: doAssert pi != chosen
+  tc.requestBlocks(c)
+  doAssert tc.sampleGroup == 0 and tc.requestStats().sampleRequests == 6
+  for i in 0 ..< 3:
+    doAssert c.activeRequests[i] == (chosen, i * BlockSize)
+    doAssert tc.pieceMgr.getRacingPeers(chosen, i * BlockSize).len == 3
   tc.storageMgr.closeFiles()
 
 template checkWire(condition: untyped) =
@@ -446,6 +496,10 @@ try:
   echo "PASS: detached and queued buffers share the 16 MiB limit"
   testSmallRefill(dir / "refill")
   echo "PASS: small steady refills can sample without exceeding the request window"
+  testSamplePacing(dir / "sample-pacing")
+  echo "PASS: samples need queue headroom and useful payload to earn another group"
+  testAdditionalVoter(dir / "third")
+  echo "PASS: a new voter can finish a group after its hint left the queue"
   for warm in [false, true]:
     for enabled in [false, true]:
       doAssert runCps(withTimeout(testSampling(dir / ($warm & $enabled), enabled, warm), 10000))

@@ -1,95 +1,59 @@
-## Tests for multi-relay holepunch support.
-## Verifies that multiple relays can announce the same target and
-## that losing one relay doesn't blackhole the target.
+## Multiple PEX sources for one endpoint share a bounded set of routes.
+## Exercise the same forward and reverse indexes used by the scheduler.
+import std/[sequtils, sets]
+import cps/bittorrent/holepunch
 
-import std/[tables, sets]
+const
+  target = "[2001:db8::1]:6881"
+  second = "192.0.2.2:7000"
+  third = "192.0.2.3:7000"
+  now = 1000.0
 
-# Simulate the multi-relay data structure
-type RelaySet = HashSet[string]
+block replaceFullRoute:
+  var hp = initHolepunchState()
+  var relays: seq[string]
+  for i in 0 ..< MaxRelaysPerTarget:
+    let relay = "192.0.2.4:" & $(6000 + i)
+    relays.add(relay)
+    hp.recordRelay(target, relay, now)
+    hp.recordRelay(target, relay, now) # repeated PEX must not displace another relay
 
-block test_multiple_relays_per_target:
-  var holepunchRelayByTarget: Table[string, RelaySet]
+  let spare = "[2001:db8::5]:6000"
+  hp.recordRelay(target, spare, now)
+  doAssert toSeq(hp.relaysFor(target, now)) == relays
+  doAssert not hp.hasRoute(target, spare)
 
-  let target = "[2001:db8::1]:6881"
-  let relay1 = "10.0.0.100:6881"
-  let relay2 = "10.0.0.200:6881"
+  # Losing an arbitrary control connection opens exactly one place.
+  let middle = relays.len div 2
+  let lost = relays[middle]
+  hp.recordDisconnect(lost, nowTs = now)
+  hp.recordRelay(target, spare, now)
+  relays.delete(middle)
+  relays.add(spare)
+  doAssert toSeq(hp.relaysFor(target, now)) == relays
+  doAssert not hp.hasRoute(target, lost)
+  for relay in relays: hp.recordDisconnect(relay, nowTs = now)
+  doAssert not hp.hasRelay(target)
+  doAssert toSeq(hp.relayTargets()).len == 0
+  echo "PASS: repeated PEX, full relay sets and replacement after disconnect"
 
-  # First relay announces the target
-  if target notin holepunchRelayByTarget:
-    holepunchRelayByTarget[target] = initHashSet[string]()
-  holepunchRelayByTarget[target].incl(relay1)
+block independentWithdrawals:
+  var hp = initHolepunchState()
+  let a = "192.0.2.4:6000"
+  let b = "192.0.2.4:6001"
+  for key in [target, second, third]:
+    hp.recordRelay(key, a, now)
+    hp.recordRelay(key, b, now)
+  hp.removeRelay(target, a) # a withdrew only the IPv6 endpoint
+  hp.removeTarget(second)
+  hp.recordRelay(second, a, now) # reused after removal from both indexes
+  hp.forgetRelay(b)
+  doAssert toSeq(hp.relaysFor(target, now)).len == 0
+  doAssert toSeq(hp.relaysFor(second, now)) == @[a]
+  doAssert toSeq(hp.relaysFor(third, now)) == @[a]
+  let remaining = toSeq(hp.relayTargets())
+  doAssert remaining.len == 2 and remaining.toHashSet == [second, third].toHashSet
 
-  # Second relay also announces the target
-  holepunchRelayByTarget[target].incl(relay2)
-
-  assert holepunchRelayByTarget[target].len == 2
-  assert relay1 in holepunchRelayByTarget[target]
-  assert relay2 in holepunchRelayByTarget[target]
-  echo "PASS: multiple relays stored per target"
-
-block test_relay_disconnect_doesnt_blackhole:
-  var holepunchRelayByTarget: Table[string, RelaySet]
-
-  let target = "10.0.0.50:6881"
-  let relay1 = "10.0.0.100:6881"
-  let relay2 = "10.0.0.200:6881"
-
-  holepunchRelayByTarget[target] = [relay1, relay2].toHashSet
-
-  # Relay1 disconnects — remove from all sets
-  var emptyTargets: seq[string]
-  for tgt, relays in holepunchRelayByTarget.mpairs:
-    relays.excl(relay1)
-    if relays.len == 0:
-      emptyTargets.add(tgt)
-  for t in emptyTargets:
-    holepunchRelayByTarget.del(t)
-
-  assert target in holepunchRelayByTarget
-  assert holepunchRelayByTarget[target].len == 1
-  assert relay2 in holepunchRelayByTarget[target]
-  echo "PASS: relay disconnect preserves other relays for target"
-
-block test_all_relays_disconnect_removes_target:
-  var holepunchRelayByTarget: Table[string, RelaySet]
-
-  let target = "10.0.0.50:6881"
-  let relay1 = "10.0.0.100:6881"
-
-  holepunchRelayByTarget[target] = [relay1].toHashSet
-
-  # Relay1 disconnects — target entry should be removed
-  var emptyTargets: seq[string]
-  for tgt, relays in holepunchRelayByTarget.mpairs:
-    relays.excl(relay1)
-    if relays.len == 0:
-      emptyTargets.add(tgt)
-  for t in emptyTargets:
-    holepunchRelayByTarget.del(t)
-
-  assert target notin holepunchRelayByTarget
-  echo "PASS: all relays gone removes target entry"
-
-block test_relay_lookup_tries_stored_first:
-  var holepunchRelayByTarget: Table[string, RelaySet]
-  var peers: Table[string, string]  # key -> state (simplified)
-
-  let target = "10.0.0.50:6881"
-  let relay1 = "10.0.0.100:6881"  # disconnected
-  let relay2 = "10.0.0.200:6881"  # still connected
-
-  holepunchRelayByTarget[target] = [relay1, relay2].toHashSet
-  peers[relay2] = "active"  # relay1 is not in peers (disconnected)
-
-  # Find a usable relay from the set
-  var candidateRelay = ""
-  if target in holepunchRelayByTarget:
-    for rKey in holepunchRelayByTarget[target]:
-      if rKey in peers:
-        candidateRelay = rKey
-        break
-
-  assert candidateRelay == relay2
-  echo "PASS: relay lookup finds usable relay from set"
-
-echo "ALL MULTI-RELAY HOLEPUNCH TESTS PASSED"
+  hp.forgetRelay(a)
+  doAssert toSeq(hp.relayTargets()).len == 0
+  echo "PASS: withdrawal and target reuse preserve unrelated routes and the scheduler index"

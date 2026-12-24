@@ -127,33 +127,84 @@ proc bootstrapService(service: DhtService): CpsFuture[bool] {.cps.} =
     return seeded.len > 0
   return await service.dhtBootstrap(fresh = true)
 
-proc maintenanceTargets(service: DhtService): seq[DhtNode] =
-  withSpinLock(service.dhtSpinLock):
-    template select(routes: untyped) =
-      var count = 0
-      for index in routes.staleBuckets(DhtBucketRefreshSec):
-        if count == Alpha: break
-        if routes.buckets[index].nodes.len == 0: continue
-        result.add(routes.leastRecentlySeenNode(index))
-        inc count
-    select(service.dhtRoutingTable)
-    select(service.dhtRoutingTable6)
+type RouteLookup = object
+  target: NodeId
+  initial: DhtNode
+  stopped: CpsVoidFuture
 
-proc populateRoutes(service: DhtService): CpsVoidFuture {.cps.} =
-  # One shared self-lookup after bootstrap. Confirm the nearest referrals
-  # before retaining them. Other torrents can already use responsive roots.
-  let id = service.dhtIdentity()
-  let roots = service.dhtFindClosest(id, DhtIterativeWidth)
-  let answers = await service.dhtRound(roots, dqFindNode, id, service.stopSignal)
-  if not service.dhtActive: return
+proc bootstrapLookup(service: DhtService): RouteLookup =
+  # A responsive root can be outside a still-full bucket of cached
+  # routes. Keep a slot for a just-confirmed endpoint in the first turn.
+  withSpinLock(service.dhtSpinLock):
+    result.target = service.dhtNodeId
+    result.stopped = service.stopSignal
+    let latest = service.recentOrder.tail
+    if latest != nil and latest.value.failCount == 0 and
+        epochTime() - latest.value.lastQueried < DhtBucketRefreshSec:
+      result.initial = latest.value
+
+proc maintenanceLookup(service: DhtService, now = epochTime()): RouteLookup =
+  # Choose one stale range across both families. Also refresh empty
+  # ranges after a split. Rotating by attempt time stops an unreachable
+  # bucket from monopolizing maintenance without marking it healthy.
+  withSpinLock(service.dhtSpinLock):
+    var oldest: ptr Bucket
+    template select(routes: untyped) =
+      for bucket in routes.buckets.mitems:
+        if now - bucket.lastChanged >= DhtBucketRefreshSec and
+            (bucket.nodes.len != 0 or now - bucket.lastLookup >= DhtBucketRefreshSec) and
+            (oldest == nil or bucket.lastLookup < oldest.lastLookup):
+          oldest = addr bucket
+    if service.bindAddress.len == 0 or not service.bindAddress.isIpv6:
+      select(service.dhtRoutingTable)
+    if service.dhtSock != nil and service.dhtSock.domain == AF_INET6 and
+        (service.bindAddress.len == 0 or service.bindAddress.isIpv6):
+      select(service.dhtRoutingTable6)
+    let refill = move(service.sampleRefill)
+    if oldest != nil:
+      oldest.lastLookup = now
+      result.stopped = service.stopSignal
+      result.target = oldest[].refreshTarget()
+      for node in oldest.nodes:
+        if result.initial.port == 0 or node.lastSeen < result.initial.lastSeen:
+          result.initial = node
+    elif refill != nil and not refill.finished:
+      # All sample contacts were cooling down. A live subscriber can
+      # request a fresh neighborhood on the normal maintenance cadence.
+      result.stopped = refill
+      result.target = generateNodeId()
+
+proc populateRoutes(service: DhtService, route: RouteLookup, width, maxRounds: int): CpsVoidFuture {.cps.} =
+  # Use find_node itself to confirm each referral and obtain the next
+  # shortlist. Never install a referred address before it answers us.
   let lookup = DhtLookup()
-  for node in roots: lookup.seen.incl(peerKey(node.ip, node.port))
-  for answer in answers:
-    for node in answer.message.nodes:
-      lookup.consider(service, DhtNode(id: node.id, ip: unmapIpv4(node.ip), port: node.port))
-  let contacts = lookup.nextCandidates(id)
-  if contacts.len > 0:
-    discard await service.dhtRound(contacts, dqPing, id, service.stopSignal)
+  var known = service.dhtFindClosest(route.target, width)
+  if route.initial.port != 0:
+    lookup.consider(service, route.initial)
+    known.includeOtherFamily(width - 1)
+  for node in known:
+    if lookup.candidates.len == width: break
+    lookup.consider(service, node)
+  var nearest: seq[DhtNode]
+  var rounds = 0
+  while rounds < maxRounds and service.dhtActive and not route.stopped.finished and
+      lookup.candidates.len > 0:
+    let contacts = lookup.nextCandidates(route.target, width)
+    if nearest.len == K and
+        xorDistance(nearest[^1].id, route.target) < xorDistance(contacts[0].id, route.target):
+      break
+    inc rounds
+    let answers = await service.dhtRound(contacts, dqFindNode, route.target, route.stopped)
+    if not service.dhtActive or route.stopped.finished: break
+    for answer in answers:
+      nearest.add(DhtNode(id: answer.message.responderId))
+      for node in answer.message.nodes:
+        lookup.consider(service, DhtNode(id: node.id, ip: unmapIpv4(node.ip), port: node.port))
+    sortByXorDistance(nearest, route.target, K)
+
+proc populateRoutes(service: DhtService): CpsVoidFuture =
+  # Other subscribers can already use the responsive bootstrap roots.
+  service.populateRoutes(service.bootstrapLookup(), DhtIterativeWidth, DhtIterativeMaxRounds)
 
 proc maintainDht(service: DhtService): CpsVoidFuture {.cps.} =
   await service.loadRoutes()
@@ -189,9 +240,11 @@ proc maintainDht(service: DhtService): CpsVoidFuture {.cps.} =
       await service.populateRoutes()
     await sleepOrSignal(DhtLookupIntervalMs, service.stopSignal)
     if not service.dhtActive: break
-    let stale = service.maintenanceTargets()
-    if stale.len > 0:
-      discard await service.dhtRound(stale, dqPing, service.dhtIdentity(), service.stopSignal)
+    let refresh = service.maintenanceLookup()
+    if refresh.stopped != nil:
+      # At most six queries per maintenance tick, as two independently
+      # paced turns in the same FIFO as ordinary torrent lookups.
+      await service.populateRoutes(refresh, Alpha, 2)
     if service.dhtActive: await service.save()
 
 proc probePorts(service: DhtService, first: DhtPortHint): CpsFuture[seq[DhtAnswer]] =

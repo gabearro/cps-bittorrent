@@ -3,7 +3,7 @@
 ## Contains: PRNG, CRC32C, IP parsing, compact peer format,
 ## hex encoding/decoding helpers.
 
-import std/[bitops, strutils, times]
+import std/[bitops, strutils]
 from std/net import parseIpAddress, IpAddressFamily
 import cps/private/xorshift
 export xorshift
@@ -15,7 +15,10 @@ var defaultRngReady {.threadvar.}: bool
 
 proc ensureRng() {.inline.} =
   if not defaultRngReady:
-    defaultRng = initXorShift32(uint32(epochTime() * 1000) or 1)
+    # Epoch milliseconds no longer fit in uint32. A direct float
+    # conversion saturates on ARM64, repeating the same first uTP ID
+    # on every restart. The runtime converts to int64 before masking.
+    defaultRng = initXorShift32(seedFromTime())
     defaultRngReady = true
 
 proc btRand*(bound: int): int =

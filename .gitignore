@@ -1,5 +1,8 @@
 .DS_Store
 .nimcache/
+/nimble.paths
+/nimble.develop
+/nimbledeps/
 nimcache/
 *.exe
 *.dll

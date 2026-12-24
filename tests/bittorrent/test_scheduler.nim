@@ -110,6 +110,8 @@ block earlyAvailability:
       tc.sendEvent(partial, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave,
         extPayload: encodeLtDonthave(pi)))
     tc.sendEvent(partial, PeerEvent(kind: pekHave, haveIndex: 1))
+    doAssert partial.pendingHaveAll and partial.peerPieceCount(0) == 0
+    doAssert partial.pieceInventory.total == 0
     # A transport upgrade can straddle metadata installation. The cached
     # bitfield must still be interpreted relative to its HAVE_ALL baseline.
     let reconnect = tc.addTestPeer(5107)
@@ -132,6 +134,10 @@ block earlyAvailability:
     doAssert seed.amInterested and left.amInterested and right.amInterested
     doAssert not none.amInterested and not withdrawn.amInterested
     doAssert partial.amInterested and partial.peerBitfield == @[0x40'u8]
+    doAssert partial.pieceInventory == (2, 1) and seed.pieceInventory == (2, 2)
+    doAssert left.peerPieceCount(2) == 1 and right.peerPieceCount(2) == 1
+    doAssert none.peerPieceCount(2) == 0 and withdrawn.peerPieceCount(2) == 0
+    doAssert departed.peerPieceCount(2) == 0
     doAssert seed.pendingRequests + left.pendingRequests +
              right.pendingRequests + partial.pendingRequests >= 2
     tc.sendEvent(departed, PeerEvent(kind: pekDisconnected))
@@ -142,10 +148,52 @@ block earlyAvailability:
     reconnect.state = psActive
     tc.sendEvent(reconnect, PeerEvent(kind: pekConnected))
     doAssert reconnect.peerBitfield == @[0x40'u8] and reconnect.amInterested
+    doAssert reconnect.pieceInventory == (2, 1)
     doAssert tc.availability == @[1, 4], $tc.availability
   finally:
     removeDir(dir)
   echo "PASS: magnet peers retain availability announced before metadata"
+
+block peerPieceCount:
+  let tc = makeClient(11)
+  let p = tc.addTestPeer(5110)
+  p.peerChoking = true
+  # Directly constructed bitfields have no managed count. Read the actual
+  # bytes on every query, including when a short field has missing pieces.
+  doAssert tc.peerIsSeed(p)
+  p.peerBitfield[0] = 0
+  doAssert p.peerPieceCount(11) == 3 and not tc.peerIsSeed(p)
+  p.peerBitfield = @[0xff'u8]
+  doAssert p.peerPieceCount(11) == 8 and p.peerPieceCount(5) == 5
+  p.peerBitfield.setLen(0)
+  template verify(have: int) =
+    doAssert p.peerPieceCount(11) == have
+    doAssert p.peerPieceCount(11) == countPieces(p.peerBitfield, min(11, p.peerBitfield.len * 8))
+    doAssert tc.peerIsSeed(p) == (have == 11)
+  # The last five bits are padding, including on an oversized replacement.
+  tc.sendEvent(p, PeerEvent(kind: pekBitfield, bitfield: @[0xf0'u8, 0x1f, 0xff]))
+  verify(4)
+  for i in [10, 10, 11]:
+    tc.sendEvent(p, PeerEvent(kind: pekHave, haveIndex: i.uint32))
+    verify(5)
+  for i in [10, 10, 11]:
+    tc.sendEvent(p, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave,
+      extPayload: encodeLtDonthave(i)))
+    verify(4)
+  tc.sendEvent(p, PeerEvent(kind: pekHaveAll))
+  verify(11)
+  tc.sendEvent(p, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave,
+    extPayload: encodeLtDonthave(7)))
+  verify(10)
+  tc.sendEvent(p, PeerEvent(kind: pekHave, haveIndex: 7))
+  verify(11)
+  tc.sendEvent(p, PeerEvent(kind: pekBitfield, bitfield: @[0x80'u8]))
+  verify(1)
+  tc.sendEvent(p, PeerEvent(kind: pekHaveNone))
+  verify(0)
+  tc.sendEvent(p, PeerEvent(kind: pekHave, haveIndex: 0))
+  verify(1)
+  echo "PASS: peer counts follow replacement, padding, duplicate HAVE and piece withdrawal"
 
 block rejectHandoff:
   let tc = makeClient()
