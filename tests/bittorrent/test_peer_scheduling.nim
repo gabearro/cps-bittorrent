@@ -33,6 +33,58 @@ proc event(tc: TorrentClient, peer: PeerConn, evt: sink PeerEvent) =
   finally:
     unlock(tc.mtx)
 
+block suggestionPriority:
+  let tc = fixture(128, 2)
+  let peer = tc.source(6111, 2)
+  tc.availability[11] = 2
+  peer.suggestedPieces = @[-1, 128, 11]
+  tc.requestBlocks(peer)
+  doAssert peer.pendingRequests == 2 and peer.suggestedPieces.len == 0
+  for req in peer.activeRequests: doAssert req.pieceIdx != 11
+  let partial = fixture(128, 2)
+  let source = partial.source(6112, 1)
+  doAssert not partial.pieceMgr.receiveBlock(17, 0, newString(BlockSize))
+  source.suggestedPieces = @[4]
+  partial.requestBlocks(source)
+  doAssert source.activeRequests == @[(17, BlockSize)]
+  echo "PASS: suggestions cannot displace scarcer pieces or partially received work"
+
+block suggestionBudget:
+  let tc = fixture(256)
+  let peer = tc.source(6113, 1)
+  let other = tc.source(6114, 1)
+  let pm = tc.pieceMgr
+  for i in 0 ..< 33:
+    let p = if i mod 2 == 0: peer else: other
+    # Suggest a different piece than the peer's first choice. Repeated
+    # HAVEs and changing sources must not replenish the transfer's budget.
+    pm.invalidateCandidates()
+    let normal = pm.selectForRequests(p.peerBitfield, tc.availability, 1, p.requestCandidates)[0]
+    var hint = 0
+    while hint == normal or pm.pieces[hint].state != psEmpty: inc hint
+    p.suggestedPieces = @[hint]
+    tc.requestBlocks(p)
+    doAssert p.pendingRequests == 1
+    let pi = p.activeRequests[0].pieceIdx
+    doAssert pi == (if i mod 16 == 0: hint else: normal)
+    discard p.commands.tryRecv()
+    doAssert p.removeActiveRequest(pi, 0)
+    tc.unregisterRacer(pi, 0, p.cachedAddr)
+    doAssert pm.receiveBlock(pi, 0, newString(BlockSize), sample = false)
+    pm.applyVerification(pi, true)
+    discard pm.getPieceData(pi)
+  echo "PASS: equal-rarity hints break at most one tie per sixteen ordinary starts"
+
+block chokedSuggestion:
+  let tc = fixture()
+  let peer = tc.source(6115, 4)
+  peer.peerChoking = true
+  peer.allowedFastSet = @[37'u32]
+  peer.suggestedPieces = @[8]
+  tc.requestBlocks(peer)
+  doAssert peer.activeRequests == @[(37, 0)]
+  echo "PASS: a choked connection can only request allowed-fast pieces"
+
 block closedWriter:
   let tc = fixture()
   let closing = tc.source(6123)
@@ -801,6 +853,29 @@ block cancelledQueue:
   doAssert tc.pieceMgr.raceTracker.extraOwners == 0
   doAssert tc.pieceMgr.raceTracker.raced.len == 2
   echo "PASS: canceling a peer's last request wakes it for distinct work after the winner"
+
+block scarceOverlap:
+  for mode in ["normal", "sequential", "choked"]:
+    let tc = fixture(100, 8)
+    let pm = newPieceManager(tc.metainfo.info, partialBytes = 8 * BlockSize)
+    tc.pieceMgr = pm
+    let slow = tc.source(6125, 8)
+    let ready = tc.source(6126, 8)
+    for i in 0 .. 7:
+      doAssert tc.queueBlock(slow, slow.cachedAddr, 0, i * BlockSize, BlockSize)
+    doAssert pm.canOverlapPiece
+    tc.availability[88] = 1
+    if mode == "sequential":
+      tc.sequentialPiecesMask = newSeq[bool](100)
+      tc.sequentialPiecesMask[27] = true
+    if mode == "choked":
+      ready.peerChoking = true
+      ready.allowedFastSet = @[108'u32, 0, 7]
+    tc.requestBlocks(ready)
+    let expected = if mode == "choked": 7 elif mode == "sequential": 27 else: 88
+    doAssert ready.pendingRequests == 8
+    for req in ready.activeRequests: doAssert req.pieceIdx == expected
+  echo "PASS: the spare slot respects rarity, sequential priority and allowed-fast limits"
 
 block blockedPartials:
   let tc = fixture(100, 8)

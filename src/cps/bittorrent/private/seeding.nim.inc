@@ -26,12 +26,14 @@ proc offerSeedPiece(client: TorrentClient, peer: PeerConn, baseline = false) =
   for step in 0 ..< count:
     let pi = (client.seedCursor + step) mod count
     if hasPiece(peer.peerBitfield, pi) or pi in client.seedClaims: continue
+    # A previous recipient may have left without spreading its piece.
+    # Prefer the fewest reported copies, then a fresh offer, then cursor order.
+    let copies = client.availability[pi]
     let offered = hasPiece(client.seedOffered, pi)
-    if best < 0 or (recycled and not offered) or
-        (recycled == offered and client.availability[pi] < rarity):
+    if best < 0 or copies < rarity or (copies == rarity and recycled and not offered):
       best = pi
       recycled = offered
-      rarity = client.availability[pi]
+      rarity = copies
       if rarity == 0 and not recycled: break
   if best >= 0 and peer.commands.trySend(haveMsg(best.uint32)):
     peer.superSeedOffer = best + 1

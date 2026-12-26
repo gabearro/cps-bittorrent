@@ -82,6 +82,45 @@ block distribute:
   doAssert tc.seedClaims[next.pieceIndex.int] == a
   echo "PASS: BEP 16 authorizes one distinct piece until a second peer has it"
 
+block lostRecipient:
+  let tc = fixture(ClientConfig(superSeeding: true))
+  tc.seed()
+  let departed = tc.connect(6022)
+  let missing = departed.superSeedOffer - 1
+  tc.deliver(departed, PeerEvent(kind: pekDisconnected))
+  doAssert missing notin tc.seedClaims and tc.availability[missing] == 0
+
+  # With equal availability, a fresh piece still wins over a prior offer.
+  tc.seedCursor = missing
+  let holder = tc.connect(6023)
+  let claimed = holder.superSeedOffer - 1
+  doAssert claimed >= 0 and claimed != missing
+  var inventory = newBitfield(4)
+  for i in 0 ..< 4:
+    if i != missing and i != claimed: setPiece(inventory, i)
+  tc.deliver(holder, PeerEvent(kind: pekBitfield, bitfield: inventory))
+
+  # The unclaimed alternatives have a copy each. An offer to a departed
+  # peer is not evidence that the missing piece reached the swarm.
+  let next = tc.connect(6024, true)
+  doAssert next.pop.id == msgHaveNone
+  let offer = next.pop
+  doAssert offer.id == msgHave and offer.pieceIndex.int == missing
+  doAssert tc.seedClaims[missing] == next and tc.seedClaims[claimed] == holder
+
+  # Repeat with one known copy against two. Rarity also wins when every
+  # eligible piece has at least one source.
+  let other = tc.connect(6025)
+  let reserved = other.superSeedOffer - 1
+  doAssert reserved >= 0 and hasPiece(inventory, reserved)
+  clearPiece(inventory, reserved)
+  setPiece(inventory, missing)
+  tc.deliver(other, PeerEvent(kind: pekBitfield, bitfield: inventory))
+  tc.deliver(next, PeerEvent(kind: pekDisconnected))
+  doAssert tc.availability[missing] == 1 and 2 in tc.availability
+  doAssert tc.connect(6026).superSeedOffer == missing + 1
+  echo "PASS: BEP 16 recovers an unrepresented piece after its recipient disconnects"
+
 block crossedBitfield:
   let tc = fixture(ClientConfig(superSeeding: true))
   tc.seed()

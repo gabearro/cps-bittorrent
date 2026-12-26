@@ -814,7 +814,7 @@ type PieceRank = tuple[priority, received, scarcity: int]
 iterator rankedPieces(pm: PieceManager, peerBitfield: seq[byte],
                       availability: seq[int], exclude: HashSet[int],
                       wanted, highPriority, sequential: seq[bool],
-                      skipFirst, skipPast: int): tuple[pi: int, rank: PieceRank] =
+                      skipFirst, skipPast: int, urgent = false): tuple[pi: int, rank: PieceRank] =
   # Specialize the common unfiltered transfer once per refill. Only load
   # PieceData for actual partial pieces, even in a large, fresh torrent.
   template scan(filtered: static bool) =
@@ -824,7 +824,7 @@ iterator rankedPieces(pm: PieceManager, peerBitfield: seq[byte],
     for part in 0 .. ord(split):
       let first = if part == 0: 0 else: skipPast
       let past = if split and part == 0: skipFirst else: pm.totalPieces
-      for i in pm.requestablePieces(peerBitfield, first, past):
+      for i in pm.requestablePieces(peerBitfield, first, past, urgent):
         when filtered:
           if not selected(wanted, i) or (exclude.len > 0 and i in exclude): continue
           let priority = if i < sequential.len and sequential[i]: 2
@@ -847,18 +847,19 @@ proc selectPiece*(pm: PieceManager, peerBitfield: seq[byte],
                   exclude: HashSet[int] = default(HashSet[int]),
                   wanted: seq[bool] = @[], highPriority: seq[bool] = @[],
                   sequential: seq[bool] = @[], skipFirst = 0, skipPast = 0,
-                  maxCandidates: static int = 0): int =
+                  maxCandidates: static int = 0, urgent = false): int =
   ## Pick a requestable piece in one pass. Sequential files take precedence,
   ## then high priority, then normal. Within a rarity tier sample uniformly
   ## without allocating a candidate list. An empty wanted mask selects all.
   ## A positive maxCandidates limits opportunistic work to a shortlist.
+  ## Set urgent only when the caller can use the extra working set slot.
   result = -1
   var best: PieceRank
   var ties = 0
   when maxCandidates > 0:
     var remaining = maxCandidates
   for i, rank in pm.rankedPieces(peerBitfield, availability, exclude,
-                                 wanted, highPriority, sequential, skipFirst, skipPast):
+                                 wanted, highPriority, sequential, skipFirst, skipPast, urgent):
     if rank.priority == 2: return i
     if result < 0 or best < rank:
       best = rank

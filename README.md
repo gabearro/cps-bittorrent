@@ -473,7 +473,7 @@ during the session. Use a ban to block new discoveries too.
 
 | Optional policy | When to use it |
 | --- | --- |
-| `config.superSeeding = true` | Distribute a complete original to multiple peers. New peers see one offer at a time. Progress can stall with one recipient while the seed waits for evidence of redistribution. |
+| `config.superSeeding = true` | Offer one piece per peer, starting with the fewest reported copies. Among ties, prefer a piece never offered before. A single recipient can stall while the seed waits for evidence of redistribution. |
 | `config.shareMode = true` | Acquire one rare selected piece at a time when peers need it. Further downloads depend on upload credit. This mode skips racing, web seeds and playback ordering. The torrent may stay incomplete. |
 | `config.uploadPolicy` | Choose `uspReciprocal` (default), `uspRoundRobin` or `uspFastest` for the regular upload slots. |
 | `config.uploadSlots` | Use `0` (default) for automatic sizing or set a limit from 1 through 64 per torrent. Use 4 for the classic three regular slots and one optimistic slot. |
@@ -510,7 +510,10 @@ in one pass. Each file needs a value of `normal`, `high`, `sequential`,
 
 Stream files get a rolling window in torrent order. Outside an active
 window, sequential files take precedence. Other files use rarest-first
-selection within their priority level, favoring partial pieces. Files sharing a
+selection within their priority level, favoring partial pieces. Within an
+ordinary download, a peer's BEP 6 suggestion can break one equal-rarity tie
+per 16 new piece starts across the transfer. If the rarest pieces are all in
+one region, the picker can still concentrate there. Files sharing a
 piece are verified together. The storage manager reads existing skipped files
 on resume and leaves them untouched. When a piece crosses a boundary, its
 skipped bytes go into a hidden `.cps-parts-<infohash>` directory inside the
@@ -1001,6 +1004,15 @@ disk benchmark to test a specific volume. Each uses a fresh temporary
 directory and removes it when done.
 
 ### Progress under load
+
+The [piece distribution benchmark](benchmarks/piece_distribution.nim)
+reports picks by file decile and time per refill for an 18,741-piece file.
+It compares uniform availability and a scarce tail, with and without a peer
+repeatedly suggesting low indices.
+
+```sh
+nim c --threads:on --mm:atomicArc -d:release -o:/tmp/cps-distribution -r benchmarks/piece_distribution.nim
+```
 
 The [progress benchmark](benchmarks/progress_cadence.nim) runs 18 private
 clients on one worker without opening network connections. Six update

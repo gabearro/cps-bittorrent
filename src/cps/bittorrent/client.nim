@@ -609,6 +609,7 @@ type
     seedClaims: Table[int, PeerConn]
     seedOffered: seq[byte]
     seedCursor: int
+    suggestionCooldown: int  ## Ordinary starts before the next BEP 6 tie-break
     sharePiece: int  ## Piece index plus one. Zero when no piece is authorized.
     shareNextPick: float
     shareLastPeers: int
@@ -2889,6 +2890,20 @@ proc distributeRefill(client: TorrentClient, sources: openArray[PeerConn], pi: i
     if ready.len == 0 or budget == 0: break
   if ready.len > 0 and pm.atPartialLimit: client.waitForPieceSlot()
 
+proc suggestedTie(client: TorrentClient, peer: PeerConn, best: int,
+                  suggestions: openArray[int]): int =
+  # A disk-cache hint may break an ordinary tie. Never skip a partly
+  # requested piece, a partial payload or a rarer piece to honor one.
+  let pm = client.pieceMgr
+  if pm.pieces[best].state != psEmpty or pm.pieces[best].hasRequests: return -1
+  for pi in suggestions:
+    if pi >= 0 and pi < pm.totalPieces and hasPiece(peer.peerBitfield, pi) and
+        client.availability[pi] == client.availability[best] and
+        pm.pieces[pi].state == psEmpty and not pm.pieces[pi].hasRequests and
+        pm.canStartPiece(pi) and pm.pieces[pi].unrequestedBlockCount > 0:
+      return pi
+  -1
+
 proc requestBlocks(client: TorrentClient, peer: PeerConn, knownEndgame = false,
                    firstTurns: openArray[PeerConn] = []) =
   if client.streamPending:
@@ -2916,14 +2931,9 @@ proc requestBlocks(client: TorrentClient, peer: PeerConn, knownEndgame = false,
       client.queueEndgame(peer, key, limit)
     return
 
-  # While choked, only the remote allowed-fast list may authorize requests.
-  # Consume hints once, then use the same picker for all priority levels.
-  var hints: seq[int]
-  if peer.peerChoking:
-    for pi in peer.allowedFastSet: hints.add(int(pi))
-  elif client.filePriorities.len == 0 and not client.playback.window.active:
-    hints = move(peer.suggestedPieces)
-  peer.suggestedPieces.setLen(0)
+  let ordinary = not client.hasSkippedPieces and client.filePriorities.len == 0 and
+                 not client.playback.window.active
+  let hints = move(peer.suggestedPieces)
   let agreement = pm.trackAgreement and client.config.enableOptimisticVerification and
                   client.config.enableRacing and not peer.peerChoking
   if not client.fillPlayback(peer, key, limit): return
@@ -2942,44 +2952,66 @@ proc requestBlocks(client: TorrentClient, peer: PeerConn, knownEndgame = false,
   # or sequential priority. Use its non-window bytes only as a fallback.
   for pass in countdown(ord(client.preferOtherFiles), 0):
     if peer.pendingRequests >= limit: break
-    for idx in hints:
-      if peer.pendingRequests >= limit: break
-      if pass == 1 and client.inPlaybackFile(idx): continue
-      if idx >= 0 and idx < pm.totalPieces and not client.inPlayback(idx) and
-         pm.canStartPiece(idx) and client.isSelectedPiece(idx) and hasPiece(peer.peerBitfield, idx) and
-         pm.pieces[idx].state in {psPartial, psEmpty}:
-        fillPiece(idx)
-    if peer.peerChoking or peer.pendingRequests >= limit: continue
+    if peer.peerChoking:
+      # Only the remote allowed-fast list can authorize choked requests.
+      for allowed in peer.allowedFastSet:
+        if peer.pendingRequests >= limit: break
+        let idx = int(allowed)
+        if pass == 1 and client.inPlaybackFile(idx): continue
+        if idx < pm.totalPieces and not client.inPlayback(idx) and
+           pm.canStartPiece(idx) and client.isSelectedPiece(idx) and hasPiece(peer.peerBitfield, idx):
+          fillPiece(idx)
+      continue
     # Each candidate supplies at least one block. Never need more pieces
     # than open slots, even if every piece is already partially requested.
     let slots = limit - peer.pendingRequests
     let first = if pass == 1: client.playback.fileFirst else: client.playback.first
     let past = if pass == 1: client.playback.filePast else: client.playback.past
-    let choices = if not client.hasSkippedPieces and client.filePriorities.len == 0 and
-                     not client.playback.window.active:
+    let choices = if ordinary:
                     pm.selectForRequests(peer.peerBitfield, client.availability, slots,
                                          peer.requestCandidates)
                   else:
                     pm.selectPieces(peer.peerBitfield, client.availability, slots,
                       client.selectedPiecesMask, client.highPriorityPiecesMask,
                       client.sequentialPiecesMask, first, past)
+    # Share the budget across connections. New HAVEs, one-block refills
+    # and peer churn must not let a stream of suggestions steer the file.
+    if ordinary and hints.len > 0 and choices.len > 0 and client.suggestionCooldown == 0:
+      let hint = client.suggestedTie(peer, choices[0], hints)
+      if hint >= 0:
+        fillPiece(hint)
+        if pm.pieces[hint].hasRequests: client.suggestionCooldown = 15
     for pi in choices:
-      fillPiece(pi)
       if peer.pendingRequests >= limit: break
+      let fresh = ordinary and client.suggestionCooldown > 0 and
+                  pm.pieces[pi].state == psEmpty and not pm.pieces[pi].hasRequests
+      fillPiece(pi)
+      if fresh and pm.pieces[pi].hasRequests: dec client.suggestionCooldown
   discard client.fillPlayback(peer, key, limit, allSlots = true)
   if peer.pendingRequests == 0 and pm.atPartialLimit:
     if client.canOverlapWork:
       # The current large piece may have just one slow block in flight.
       # Let an otherwise idle source use the seek slot for independent work.
-      for pi in pm.requestablePieces(peer.peerBitfield, urgent = true):
-        if not client.isSelectedPiece(pi) or
-           (peer.peerChoking and pi.uint32 notin peer.allowedFastSet): continue
+      # Use the same priority and rarity rules instead of always draining
+      # the lowest numbered piece when the working set is constrained.
+      var pi = -1
+      if peer.peerChoking:
+        for allowed in peer.allowedFastSet:
+          let idx = int(allowed)
+          if idx < pm.totalPieces and client.isSelectedPiece(idx) and
+              hasPiece(peer.peerBitfield, idx) and pm.pieces[idx].unrequestedBlockCount > 0 and
+              pm.pieces[idx].state in {psPartial, psEmpty}:
+            pi = idx
+            break
+      else:
+        pi = pm.selectPiece(peer.peerBitfield, client.availability,
+          wanted = client.selectedPiecesMask, highPriority = client.highPriorityPiecesMask,
+          sequential = client.sequentialPiecesMask, urgent = true)
+      if pi >= 0:
         if distribute:
-          distribute = false
           client.distributeRefill(firstTurns, pi, agreement = false, overlap = true)
         for b in pm.getNeededBlocks(pi, limit - peer.pendingRequests):
           if not client.queueBlock(peer, key, pi, b.offset, b.length, overlap = true): return
-        if peer.pendingRequests > 0: break
     else:
       client.waitForPieceSlot()
 
