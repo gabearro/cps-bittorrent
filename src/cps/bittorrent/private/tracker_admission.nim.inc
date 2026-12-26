@@ -10,14 +10,24 @@ const
   # Leave room for non-tracker sockets, including DNS and peer teardown.
   TrackerSocketLimit = 128
   TrackerCloseBacklog = 40
+  # Leave a reply window after the 1 s change of UDP address. Even
+  # eleven handoffs for a 92-scrape burst fit inside the 15 s queue wait.
+  TrackerProbeMs = 1200
 
 type
   TrackerHash = array[20, byte]
+  TrackerProbeDeferred = object of TrackerError
+  TrackerQueue = object
+    turns: Deque[TrackerHash]
+    waiting: Table[TrackerHash, Deque[CpsVoidFuture]]
   TrackerPool = ref object
     limit, extras, used: int
     active: Table[TrackerHash, int]
-    turns: Deque[TrackerHash]
-    waiting: Table[TrackerHash, Deque[CpsVoidFuture]]
+    fresh, retries: TrackerQueue
+  TrackerProbe = object
+    pool: TrackerPool
+    key: TrackerHash
+    retry: bool
   TrackerBudget = ref object
     runtimeId: int64
     announces, scrapes: TrackerPool
@@ -77,32 +87,50 @@ proc tryStart(pool: TrackerPool, key: TrackerHash): bool =
   inc pool.used
   true
 
-proc joinQueue(pool: TrackerPool, key: TrackerHash): CpsVoidFuture =
-  if pool.tryStart(key): return nil
+proc enqueue(queue: var TrackerQueue, key: TrackerHash): CpsVoidFuture =
   result = newCpsVoidFuture()
-  if key notin pool.waiting: pool.turns.addLast(key)
-  pool.waiting.mgetOrPut(key, default(Deque[CpsVoidFuture])).addLast(result)
+  if key notin queue.waiting: queue.turns.addLast(key)
+  queue.waiting.mgetOrPut(key, default(Deque[CpsVoidFuture])).addLast(result)
+
+proc joinQueue(pool: TrackerPool, key: TrackerHash, retry = false): CpsVoidFuture =
+  if pool.tryStart(key): return nil
+  if retry: pool.retries.enqueue(key)
+  else: pool.fresh.enqueue(key)
+
+proc canPassSlot(pool: TrackerPool, key: TrackerHash): bool =
+  # Giving up the sole active route for a swarm cannot free an extra
+  # slot for another swarm. Only yield if the handoff can make progress.
+  let extra = pool.active.getOrDefault(key) > 1 or pool.used - pool.active.len < pool.extras
+  for next, queue in pool.fresh.waiting.pairs:
+    if next != key and not extra and next in pool.active: continue
+    # Cancelled tickets are removed at the next handoff.
+    for ticket in queue:
+      if not ticket.finished: return true
+
+proc promote(pool: TrackerPool, queue: var TrackerQueue): bool =
+  # One turn per swarm, FIFO within a swarm. Skip cancelled waiters
+  # before handing off a slot so a cancellation cannot strand capacity.
+  let turns = queue.turns.len
+  for i in 0..<turns:
+    let next = queue.turns.popFirst()
+    var ticket: CpsVoidFuture
+    queue.waiting.withValue(next, pending):
+      while pending[].len > 0 and pending[].peekFirst().finished:
+        discard pending[].popFirst()
+      if pending[].len > 0 and pool.tryStart(next):
+        ticket = pending[].popFirst()
+      if pending[].len > 0: queue.turns.addLast(next)
+      else: queue.waiting.del(next)
+    if ticket != nil:
+      ticket.complete()
+      return true
 
 proc finishTracker(pool: TrackerPool, key: TrackerHash) =
   dec pool.used
   dec pool.active[key]
   if pool.active[key] == 0: pool.active.del(key)
-  # One turn per swarm, FIFO within a swarm. Skip cancelled waiters
-  # before handing off a slot so a cancellation cannot strand capacity.
-  let turns = pool.turns.len
-  for i in 0..<turns:
-    let next = pool.turns.popFirst()
-    var ticket: CpsVoidFuture
-    pool.waiting.withValue(next, queue):
-      while queue[].len > 0 and queue[].peekFirst().finished:
-        discard queue[].popFirst()
-      if queue[].len > 0 and pool.tryStart(next):
-        ticket = queue[].popFirst()
-      if queue[].len > 0: pool.turns.addLast(next)
-      else: pool.waiting.del(next)
-    if ticket != nil:
-      ticket.complete()
-      return
+  # A silent route may try again once untried routes have had a turn.
+  if not pool.promote(pool.fresh): discard pool.promote(pool.retries)
 
 proc waitSocketCapacity(owner: EventLoop, stop: CpsVoidFuture, reserve: bool,
                         deadline: MonoTime): CpsVoidFuture {.cps.} =
@@ -117,10 +145,10 @@ proc waitSocketCapacity(owner: EventLoop, stop: CpsVoidFuture, reserve: bool,
     delay = min(delay * 2, 200)
 
 proc admitTracker(pool: TrackerPool, key: TrackerHash,
-                  stop: CpsVoidFuture): CpsVoidFuture {.cps.} =
+                  stop: CpsVoidFuture, retry = false): CpsVoidFuture {.cps.} =
   checkRequest(stop)
   let deadline = getMonoTime() + initDuration(milliseconds = TrackerConnectMs)
-  let ticket = pool.joinQueue(key)
+  let ticket = pool.joinQueue(key, retry)
   if ticket != nil:
     await waitAllOrSignal([ticket], TrackerConnectMs, stop)
     if not ticket.finished:

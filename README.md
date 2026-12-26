@@ -849,6 +849,13 @@ as slots become available. A queued request can time out or be cancelled.
 This limit applies to `announce()` and `scrape()` on HTTP, HTTPS and UDP
 trackers. WebSocket tracker sessions have their own lifecycle.
 
+When an untried route can use a busy slot, a slow direct connection
+attempt can yield after 1.2 seconds. It gets one more turn behind the
+untried routes. If that attempt is also silent and another route needs
+the slot, it can time out after 2.4 seconds. Uncontended connections keep
+the normal 15-second timeout. Once connected, trackers keep their normal
+response timeouts. Yielding never resends an announce or scrape.
+
 All I/O workers in one runtime share a budget for opening and retiring sockets.
 New tracker connections wait while the system catches up on pending closes.
 UDP connect retries can reuse the same local port within one request and
