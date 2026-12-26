@@ -16,6 +16,8 @@ const
   MetadataBlockSize* = 16384       ## 16 KiB per metadata piece
   MaxMetadataSize* = 64 * 1024 * 1024  ## Bound magnet assembly to 4096 pieces
   MaxMagnetPeers* = 32         ## Bound the dial and DNS work from a single link.
+  MaxMagnetSources* = 4        ## Bound optional exact-source lookups.
+  MaxMagnetSeeds* = 16         ## Maximum BEP 19 mirrors from one magnet.
 
 type
   MetadataMsgType* = enum
@@ -45,6 +47,8 @@ type
     hasV1*: bool
     displayName*: string
     trackers*: seq[string]
+    exactSources*: seq[string]  ## xs: URL of a candidate .torrent, never a tracker
+    webSeeds*: seq[string]      ## ws: BEP 19 payload mirrors
     peerHints*: seq[MagnetPeer] ## Optional BEP 9 x.pe endpoints
     selectedFiles*: seq[int]
 
@@ -247,6 +251,24 @@ proc parseMagnet*(uri: string): MagnetLink =
       continue
     let key = param[0 ..< eqIdx]
     let raw = param[eqIdx + 1 .. ^1]
+    if key in ["xs", "ws"]:
+      # Optional hints are decoded exactly once. Discard malformed escapes
+      # instead of silently turning them into a different URL.
+      if raw.len notin 1..6144: continue
+      var valid = true
+      for i, c in raw:
+        if c == '%' and (i+2 >= raw.len or raw[i+1] notin HexDigits or raw[i+2] notin HexDigits):
+          valid = false
+          break
+      if not valid: continue
+      let hint = percentDecode(raw)
+      if hint.len > 2048 or hint.find({'\0'..' ', '\127'}) >= 0: continue
+      if key == "xs":
+        if result.exactSources.len < MaxMagnetSources and hint notin result.exactSources:
+          result.exactSources.add(hint)
+      elif result.webSeeds.len < MaxMagnetSeeds and hint notin result.webSeeds:
+        result.webSeeds.add(hint)
+      continue
     if key == "x.pe":
       if result.peerHints.len < MaxMagnetPeers:
         let hint = parseMagnetPeer(raw)

@@ -1,22 +1,26 @@
 nimTitle	metadata	cps/bittorrent/metadata.html	module cps/bittorrent/metadata		0
-nim	UtMetadataName	cps/bittorrent/metadata.html#UtMetadataName	const UtMetadataName		14
-nim	MetadataBlockSize	cps/bittorrent/metadata.html#MetadataBlockSize	const MetadataBlockSize		15
-nim	MaxMetadataSize	cps/bittorrent/metadata.html#MaxMetadataSize	const MaxMetadataSize		16
-nim	mtRequest	cps/bittorrent/metadata.html#mtRequest	MetadataMsgType.mtRequest		19
-nim	mtData	cps/bittorrent/metadata.html#mtData	MetadataMsgType.mtData		19
-nim	mtReject	cps/bittorrent/metadata.html#mtReject	MetadataMsgType.mtReject		19
-nim	MetadataMsgType	cps/bittorrent/metadata.html#MetadataMsgType	enum MetadataMsgType		19
-nim	MetadataExchange	cps/bittorrent/metadata.html#MetadataExchange	type MetadataExchange		24
-nim	MagnetLink	cps/bittorrent/metadata.html#MagnetLink	object MagnetLink		35
-nim	newMetadataExchange	cps/bittorrent/metadata.html#newMetadataExchange,array[,byte]	proc newMetadataExchange(infoHash: array[20, byte]; infoHashV2 = default(Hash256);\n                    hasV1 = true): MetadataExchange		44
-nim	initFromSize	cps/bittorrent/metadata.html#initFromSize,MetadataExchange,int	proc initFromSize(me: MetadataExchange; size: int)		49
-nim	encodeMetadataRequest	cps/bittorrent/metadata.html#encodeMetadataRequest,int	proc encodeMetadataRequest(piece: int): string		60
-nim	encodeMetadataData	cps/bittorrent/metadata.html#encodeMetadataData,int,int,string	proc encodeMetadataData(piece: int; totalSize: int; data: string): string		67
-nim	encodeMetadataReject	cps/bittorrent/metadata.html#encodeMetadataReject,int	proc encodeMetadataReject(piece: int): string		75
-nim	decodeMetadataMsg	cps/bittorrent/metadata.html#decodeMetadataMsg,string	proc decodeMetadataMsg(payload: string): tuple[msgType: MetadataMsgType, piece: int,\n    totalSize: int, data: string]		84
-nim	receivePiece	cps/bittorrent/metadata.html#receivePiece,MetadataExchange,int,string	proc receivePiece(me: MetadataExchange; piece: int; data: string): bool		113
-nim	assembleAndVerify	cps/bittorrent/metadata.html#assembleAndVerify,MetadataExchange	proc assembleAndVerify(me: MetadataExchange): string		129
-nim	getNeededPieces	cps/bittorrent/metadata.html#getNeededPieces,MetadataExchange	proc getNeededPieces(me: MetadataExchange): seq[int]		149
-nim	getMetadataPiece	cps/bittorrent/metadata.html#getMetadataPiece,string,int	proc getMetadataPiece(infoDict: string; piece: int): string		155
-nim	parseMagnet	cps/bittorrent/metadata.html#parseMagnet,string	proc parseMagnet(uri: string): MagnetLink		191
-nim	parseMagnetLink	cps/bittorrent/metadata.html#parseMagnetLink,string	proc parseMagnetLink(uri: string): tuple[infoHash: array[20, byte],\n                                    displayName: string, trackers: seq[string],\n                                    selectedFiles: seq[int]]		259
+nim	UtMetadataName	cps/bittorrent/metadata.html#UtMetadataName	const UtMetadataName		15
+nim	MetadataBlockSize	cps/bittorrent/metadata.html#MetadataBlockSize	const MetadataBlockSize		16
+nim	MaxMetadataSize	cps/bittorrent/metadata.html#MaxMetadataSize	const MaxMetadataSize		17
+nim	MaxMagnetPeers	cps/bittorrent/metadata.html#MaxMagnetPeers	const MaxMagnetPeers		18
+nim	MaxMagnetSources	cps/bittorrent/metadata.html#MaxMagnetSources	const MaxMagnetSources		19
+nim	MaxMagnetSeeds	cps/bittorrent/metadata.html#MaxMagnetSeeds	const MaxMagnetSeeds		20
+nim	mtRequest	cps/bittorrent/metadata.html#mtRequest	MetadataMsgType.mtRequest		23
+nim	mtData	cps/bittorrent/metadata.html#mtData	MetadataMsgType.mtData		23
+nim	mtReject	cps/bittorrent/metadata.html#mtReject	MetadataMsgType.mtReject		23
+nim	MetadataMsgType	cps/bittorrent/metadata.html#MetadataMsgType	enum MetadataMsgType		23
+nim	MetadataExchange	cps/bittorrent/metadata.html#MetadataExchange	type MetadataExchange		28
+nim	MagnetPeer	cps/bittorrent/metadata.html#MagnetPeer	object MagnetPeer		39
+nim	MagnetLink	cps/bittorrent/metadata.html#MagnetLink	object MagnetLink		43
+nim	newMetadataExchange	cps/bittorrent/metadata.html#newMetadataExchange,array[,byte]	proc newMetadataExchange(infoHash: array[20, byte]; infoHashV2 = default(Hash256);\n                    hasV1 = true): MetadataExchange		55
+nim	initFromSize	cps/bittorrent/metadata.html#initFromSize,MetadataExchange,int	proc initFromSize(me: MetadataExchange; size: int)		60
+nim	encodeMetadataRequest	cps/bittorrent/metadata.html#encodeMetadataRequest,int	proc encodeMetadataRequest(piece: int): string		71
+nim	encodeMetadataData	cps/bittorrent/metadata.html#encodeMetadataData,int,int,string	proc encodeMetadataData(piece: int; totalSize: int; data: string): string		78
+nim	encodeMetadataReject	cps/bittorrent/metadata.html#encodeMetadataReject,int	proc encodeMetadataReject(piece: int): string		86
+nim	decodeMetadataMsg	cps/bittorrent/metadata.html#decodeMetadataMsg,string	proc decodeMetadataMsg(payload: string): tuple[msgType: MetadataMsgType, piece: int,\n    totalSize: int, data: string]		95
+nim	receivePiece	cps/bittorrent/metadata.html#receivePiece,MetadataExchange,int,string	proc receivePiece(me: MetadataExchange; piece: int; data: string): bool		124
+nim	assembleAndVerify	cps/bittorrent/metadata.html#assembleAndVerify,MetadataExchange	proc assembleAndVerify(me: MetadataExchange): string		140
+nim	getNeededPieces	cps/bittorrent/metadata.html#getNeededPieces,MetadataExchange	proc getNeededPieces(me: MetadataExchange): seq[int]		160
+nim	getMetadataPiece	cps/bittorrent/metadata.html#getMetadataPiece,string,int	proc getMetadataPiece(infoDict: string; piece: int): string		166
+nim	parseMagnet	cps/bittorrent/metadata.html#parseMagnet,string	proc parseMagnet(uri: string): MagnetLink		233
+nim	parseMagnetLink	cps/bittorrent/metadata.html#parseMagnetLink,string	proc parseMagnetLink(uri: string): tuple[infoHash: array[20, byte],\n                                    displayName: string, trackers: seq[string],\n                                    selectedFiles: seq[int]]		328

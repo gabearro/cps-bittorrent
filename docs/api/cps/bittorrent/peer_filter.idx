@@ -1,0 +1,16 @@
+nimTitle	peer_filter	cps/bittorrent/peer_filter.html	module cps/bittorrent/peer_filter		0
+nim	MaxPeerListBytes	cps/bittorrent/peer_filter.html#MaxPeerListBytes	const MaxPeerListBytes		9
+nim	MaxPeerListEntries	cps/bittorrent/peer_filter.html#MaxPeerListEntries	const MaxPeerListEntries		10
+nim	PeerLocation	cps/bittorrent/peer_filter.html#PeerLocation	object PeerLocation		18
+nim	PeerIpFilter	cps/bittorrent/peer_filter.html#PeerIpFilter	type PeerIpFilter		24
+nim	PeerLocations	cps/bittorrent/peer_filter.html#PeerLocations	type PeerLocations		26
+nim	PeerEndpoint	cps/bittorrent/peer_filter.html#PeerEndpoint	tuple PeerEndpoint		28
+nim	canonicalPeerIp	cps/bittorrent/peer_filter.html#canonicalPeerIp,string	proc canonicalPeerIp(ip: string): string		67
+nim	parsePeerEndpoint	cps/bittorrent/peer_filter.html#parsePeerEndpoint,string	proc parsePeerEndpoint(input: string): PeerEndpoint		74
+nim	parsePeerIpFilter	cps/bittorrent/peer_filter.html#parsePeerIpFilter,string	proc parsePeerIpFilter(content: string): PeerIpFilter		160
+nim	rangeCount	cps/bittorrent/peer_filter.html#rangeCount,PeerIpFilter	proc rangeCount(list: PeerIpFilter): int		184
+nim	blocks	cps/bittorrent/peer_filter.html#blocks,PeerIpFilter,string	proc blocks(list: PeerIpFilter; ip: string): bool		188
+nim	parsePeerLocations	cps/bittorrent/peer_filter.html#parsePeerLocations,string	proc parsePeerLocations(content: string): PeerLocations		197
+nim	lookup	cps/bittorrent/peer_filter.html#lookup,PeerLocations,string	proc lookup(list: PeerLocations; ip: string): PeerLocation		224
+nim	loadPeerIpFilter	cps/bittorrent/peer_filter.html#loadPeerIpFilter,string	proc loadPeerIpFilter(path: string): PeerIpFilter		245
+nim	loadPeerLocations	cps/bittorrent/peer_filter.html#loadPeerLocations,string	proc loadPeerLocations(path: string): PeerLocations		250

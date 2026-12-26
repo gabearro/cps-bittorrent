@@ -52,11 +52,19 @@ type
     legacyOnly: bool
     paddedV1Span: int64          ## Wire bytes for a v1-only layout with alignment gaps
 
+  MagnetSourceHints* = object
+    ## Untrusted suggestions outside the authenticated info dictionary.
+    ## The source digest prevents reusing them for a different magnet.
+    sourceKey*: string
+    trackerTiers*: seq[seq[string]]
+    webSeeds*: seq[string]
+
   TorrentMetainfo* = object
     info*: TorrentInfo
     announce*: string            ## Primary tracker URL
     announceList*: seq[seq[string]]  ## BEP 12 multi-tracker tiers
     trackersFromMagnet*: bool    ## Magnet hints need a successful announce before tracker exchange.
+    magnetHints*: MagnetSourceHints ## Only entries supplied by a verified xs response
     comment*: string
     createdBy*: string
     creationDate*: int64

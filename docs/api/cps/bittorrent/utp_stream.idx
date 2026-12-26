@@ -1,16 +1,21 @@
 nimTitle	utp_stream	cps/bittorrent/utp_stream.html	module cps/bittorrent/utp_stream		0
-nim	UtpMaxPayload	cps/bittorrent/utp_stream.html#UtpMaxPayload	const UtpMaxPayload		20
-nim	UtpConnectTimeoutMs	cps/bittorrent/utp_stream.html#UtpConnectTimeoutMs	const UtpConnectTimeoutMs		21
-nim	UtpAcceptBacklogSize	cps/bittorrent/utp_stream.html#UtpAcceptBacklogSize	const UtpAcceptBacklogSize		22
-nim	UtpStream	cps/bittorrent/utp_stream.html#UtpStream	type UtpStream		26
-nim	UtpManager	cps/bittorrent/utp_stream.html#UtpManager	type UtpManager		39
-nim	utpDebug	cps/bittorrent/utp_stream.html#utpDebug	const utpDebug		60
-nim	utpLog	cps/bittorrent/utp_stream.html#utpLog,string	proc utpLog(msg: string)		62
-nim	newUtpStream	cps/bittorrent/utp_stream.html#newUtpStream,UtpManager,UtpSocket,string,int	proc newUtpStream(mgr: UtpManager; sock: UtpSocket; ip: string; port: int): UtpStream		96
-nim	utpConnKey	cps/bittorrent/utp_stream.html#utpConnKey,uint16,string,int	proc utpConnKey(connId: uint16; ip: string; port: int): string		146
-nim	newUtpManager	cps/bittorrent/utp_stream.html#newUtpManager,int,Domain	proc newUtpManager(listenPort: int = 0; domain: Domain = AF_INET;\n              receiveLimit = DefaultWindowSize): UtpManager		426
-nim	start	cps/bittorrent/utp_stream.html#start,UtpManager	proc start(mgr: UtpManager)		454
-nim	close	cps/bittorrent/utp_stream.html#close,UtpManager	proc close(mgr: UtpManager)		507
-nim	connectionCount	cps/bittorrent/utp_stream.html#connectionCount,UtpManager	proc connectionCount(mgr: UtpManager): int		528
-nim	utpConnect	cps/bittorrent/utp_stream.html#utpConnect,UtpManager,string,int,int	proc utpConnect(mgr: UtpManager; ip: string; port: int;\n           timeoutMs: int = UtpConnectTimeoutMs): CpsFuture[UtpStream]		595
-nim	utpAccept	cps/bittorrent/utp_stream.html#utpAccept,UtpManager	proc utpAccept(mgr: UtpManager): CpsFuture[UtpStream]		2881
+nim	UtpMaxPayload	cps/bittorrent/utp_stream.html#UtpMaxPayload	const UtpMaxPayload		21
+nim	UtpConnectTimeoutMs	cps/bittorrent/utp_stream.html#UtpConnectTimeoutMs	const UtpConnectTimeoutMs		22
+nim	UtpAcceptBacklogSize	cps/bittorrent/utp_stream.html#UtpAcceptBacklogSize	const UtpAcceptBacklogSize		23
+nim	UtpIncomingWins	cps/bittorrent/utp_stream.html#UtpIncomingWins	object UtpIncomingWins		47
+nim	UtpStream	cps/bittorrent/utp_stream.html#UtpStream	type UtpStream		50
+nim	UtpManager	cps/bittorrent/utp_stream.html#UtpManager	type UtpManager		75
+nim	roundTripMs	cps/bittorrent/utp_stream.html#roundTripMs,UtpStream	proc roundTripMs(stream: UtpStream): float		102
+nim	abort	cps/bittorrent/utp_stream.html#abort,UtpStream	proc abort(stream: UtpStream)		113
+nim	utpDebug	cps/bittorrent/utp_stream.html#utpDebug	const utpDebug		119
+nim	utpLog	cps/bittorrent/utp_stream.html#utpLog,string	proc utpLog(msg: string)		121
+nim	newUtpStream	cps/bittorrent/utp_stream.html#newUtpStream,UtpManager,UtpSocket,string,int	proc newUtpStream(mgr: UtpManager; sock: UtpSocket; ip: string; port: int): UtpStream		155
+nim	utpConnKey	cps/bittorrent/utp_stream.html#utpConnKey,uint16,string,int	proc utpConnKey(connId: uint16; ip: string; port: int): string		221
+nim	setIncomingPeersEnabled	cps/bittorrent/utp_stream.html#setIncomingPeersEnabled,UtpManager,bool	proc setIncomingPeersEnabled(mgr: UtpManager; enabled: bool)		230
+nim	allowIntroducedPeer	cps/bittorrent/utp_stream.html#allowIntroducedPeer,UtpManager,string,uint16,array[,byte],float,float	proc allowIntroducedPeer(mgr: UtpManager; ip: string; port: uint16;\n                    swarm: array[20, byte]; since, until: float)		736
+nim	newUtpManager	cps/bittorrent/utp_stream.html#newUtpManager,int,Domain	proc newUtpManager(listenPort: int = 0; domain: Domain = AF_INET;\n              receiveLimit = DefaultWindowSize; route = NetworkRoute()): UtpManager		782
+nim	start	cps/bittorrent/utp_stream.html#start,UtpManager,Positive	proc start(mgr: UtpManager; receiveBudgetUs: Positive = MaxBurstUs)		819
+nim	close	cps/bittorrent/utp_stream.html#close,UtpManager	proc close(mgr: UtpManager)		925
+nim	connectionCount	cps/bittorrent/utp_stream.html#connectionCount,UtpManager	proc connectionCount(mgr: UtpManager): int		955
+nim	utpConnect	cps/bittorrent/utp_stream.html#utpConnect,UtpManager,string,int,int	proc utpConnect(mgr: UtpManager; ip: string; port: int;\n           timeoutMs: int = UtpConnectTimeoutMs; preferIncoming = false): CpsFuture[\n    UtpStream]		1027
+nim	utpAccept	cps/bittorrent/utp_stream.html#utpAccept,UtpManager	proc utpAccept(mgr: UtpManager): CpsFuture[UtpStream]		1047

@@ -71,6 +71,7 @@
     <summary><a class="reference reference-toplevel" href="#10" id="60">Consts</a></summary>
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#LsdAnnounceInterval" title="LsdAnnounceInterval = 300">LsdAnnounceInterval</a></li>
+<li><a class="reference" href="#LsdBatchHashes" title="LsdBatchHashes = 24">LsdBatchHashes</a></li>
 <li><a class="reference" href="#LsdMaxAnnounceRate" title="LsdMaxAnnounceRate = 1">LsdMaxAnnounceRate</a></li>
 <li><a class="reference" href="#LsdMulticastAddr" title="LsdMulticastAddr = &quot;239.192.152.143&quot;">LsdMulticastAddr</a></li>
 <li><a class="reference" href="#LsdPort" title="LsdPort = 6771">LsdPort</a></li>
@@ -90,6 +91,12 @@
   <li><a class="reference" href="#encodeLsdAnnounce%2Carray%5B%2Cbyte%5D%2Cuint16%2Cstring" title="encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;;
                   alternate = default(array[20, byte])): string">encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = &quot;&quot;;
                   alternate = default(array[20, byte])): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">encodeLsdBatch
+  <li><a class="reference" href="#encodeLsdBatch%2CopenArray%5Barray%5B%2Cbyte%5D%5D%2Cuint16%2Cstring" title="encodeLsdBatch(hashes: openArray[array[20, byte]]; port: uint16; cookie = &quot;&quot;;
+               groupPort = LsdPort): string">encodeLsdBatch(hashes: openArray[array[20, byte]]; port: uint16; cookie = &quot;&quot;;
+               groupPort = LsdPort): string</a></li>
 
 </ul>
 
@@ -141,11 +148,19 @@
 
   </dd>
 </div>
+<div id="LsdBatchHashes">
+  <dt><pre><a href="lsd.html#LsdBatchHashes"><span class="Identifier">LsdBatchHashes</span></a> <span class="Other">=</span> <span class="DecNumber">24</span></pre></dt>
+  <dd>
+
+    Leaves room for the envelope under 1400 bytes
+
+  </dd>
+</div>
 <div id="LsdMaxAnnounceRate">
   <dt><pre><a href="lsd.html#LsdMaxAnnounceRate"><span class="Identifier">LsdMaxAnnounceRate</span></a> <span class="Other">=</span> <span class="DecNumber">1</span></pre></dt>
   <dd>
 
-    Max 1 announce per minute per torrent
+    Max 1 announce per minute per dispatcher
 
   </dd>
 </div>
@@ -187,10 +202,23 @@
   <div id="encodeLsdAnnounce,array[,byte],uint16,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeLsdAnnounce%2Carray%5B%2Cbyte%5D%2Cuint16%2Cstring"><span class="Identifier">encodeLsdAnnounce</span></a><span class="Other">(</span><span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">;</span>
                        <span class="Identifier">cookie</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">alternate</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Encode a BEP 14 announcement, with both hashes for a hybrid torrent.
+
+  </dd>
+</div>
+
+</div>
+<div id="encodeLsdBatch-procs-all">
+  <div id="encodeLsdBatch,openArray[array[,byte]],uint16,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#encodeLsdBatch%2CopenArray%5Barray%5B%2Cbyte%5D%5D%2Cuint16%2Cstring"><span class="Identifier">encodeLsdBatch</span></a><span class="Other">(</span><span class="Identifier">hashes</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">;</span>
+                    <span class="Identifier">cookie</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">groupPort</span> <span class="Other">=</span> <span class="Identifier">LsdPort</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Announce a bounded batch sharing a listening port and session cookie.
 
   </dd>
 </div>

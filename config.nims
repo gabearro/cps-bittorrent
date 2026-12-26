@@ -8,6 +8,7 @@ when withDir(thisDir(), system.fileExists("nimble.paths")):
 
 # Prefer matching source checkouts when working on these packages together.
 for (project, module) in [("cps-runtime", "mt/mtruntime.nim"),
+                          ("cps-http", "http/client/ws.nim"),
                           ("cps-tls", "tls/client.nim")]:
   let source = thisDir() / ".." / project / "src"
   if fileExists(source / "cps" / module):

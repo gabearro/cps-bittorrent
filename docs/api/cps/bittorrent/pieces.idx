@@ -22,73 +22,84 @@ nim	PieceData	cps/bittorrent/pieces.html#PieceData	object PieceData		52
 nim	BlockKey	cps/bittorrent/pieces.html#BlockKey	tuple BlockKey		71
 nim	BlockRaceInfo	cps/bittorrent/pieces.html#BlockRaceInfo	object BlockRaceInfo		73
 nim	BlockRaceTracker	cps/bittorrent/pieces.html#BlockRaceTracker	object BlockRaceTracker		77
-nim	PieceRegion	cps/bittorrent/pieces.html#PieceRegion	object PieceRegion		81
-nim	PieceManager	cps/bittorrent/pieces.html#PieceManager	type PieceManager		93
-nim	CompletedStates	cps/bittorrent/pieces.html#CompletedStates	const CompletedStates		124
-nim	blockCount	cps/bittorrent/pieces.html#blockCount,PieceData	proc blockCount(piece: PieceData): int		129
-nim	blockAt	cps/bittorrent/pieces.html#blockAt,PieceData,int	proc blockAt(piece: PieceData; index: int): BlockInfo		138
-nim	blockEntries	cps/bittorrent/pieces.html#blockEntries.i,PieceData	iterator blockEntries(piece: PieceData): BlockInfo		145
-nim	blocks	cps/bittorrent/pieces.html#blocks,PieceData	proc blocks(piece: var PieceData): var seq[BlockInfo]		159
-nim	blocks	cps/bittorrent/pieces.html#blocks,ptr.PieceData	proc blocks(piece: ptr PieceData): var seq[BlockInfo]		165
-nim	blocks	cps/bittorrent/pieces.html#blocks,PieceData_2	proc blocks(piece: PieceData): seq[BlockInfo]		169
-nim	blocks=	cps/bittorrent/pieces.html#blocks=,PieceData,sinkseq[BlockInfo]	proc blocks=(piece: var PieceData; values: sink seq[BlockInfo])		173
-nim	newPieceManager	cps/bittorrent/pieces.html#newPieceManager,TorrentInfo,int,bool,int	proc newPieceManager(info: TorrentInfo; maxRacers: int = 3;\n                trackAgreement: bool = false;\n                partialBytes: int = DefaultPartialBytes): PieceManager		178
-nim	partialBufferBytes	cps/bittorrent/pieces.html#partialBufferBytes,PieceManager	proc partialBufferBytes(pm: PieceManager): int		218
-nim	atPartialLimit	cps/bittorrent/pieces.html#atPartialLimit,PieceManager	proc atPartialLimit(pm: PieceManager; urgent = false): bool		223
-nim	canOverlapPiece	cps/bittorrent/pieces.html#canOverlapPiece,PieceManager	proc canOverlapPiece(pm: PieceManager): bool		228
-nim	canStartPiece	cps/bittorrent/pieces.html#canStartPiece,PieceManager,int	proc canStartPiece(pm: PieceManager; pi: int; urgent = false): bool		233
-nim	pieceRevision	cps/bittorrent/pieces.html#pieceRevision,PieceManager	proc pieceRevision(pm: PieceManager): uint64		250
-nim	verifiedRevision	cps/bittorrent/pieces.html#verifiedRevision,PieceManager	proc verifiedRevision(pm: PieceManager): uint64		255
-nim	pieceRegions	cps/bittorrent/pieces.html#pieceRegions,PieceManager	proc pieceRegions(pm: PieceManager): seq[PieceRegion]		274
-nim	restoreVerifiedPiece	cps/bittorrent/pieces.html#restoreVerifiedPiece,PieceManager,int	proc restoreVerifiedPiece(pm: PieceManager; pi: int)		338
-nim	isComplete	cps/bittorrent/pieces.html#isComplete,PieceManager	proc isComplete(pm: PieceManager): bool		348
-nim	optimisticBytes	cps/bittorrent/pieces.html#optimisticBytes,PieceManager	proc optimisticBytes(pm: PieceManager): int64		352
-nim	progress	cps/bittorrent/pieces.html#progress,PieceManager	proc progress(pm: PieceManager): float		366
-nim	bytesRemaining	cps/bittorrent/pieces.html#bytesRemaining,PieceManager	proc bytesRemaining(pm: PieceManager): int64		371
-nim	initConsensus	cps/bittorrent/pieces.html#initConsensus,PieceData	proc initConsensus(piece: var PieceData)		375
-nim	recordBlockCrc	cps/bittorrent/pieces.html#recordBlockCrc,PieceData,int,openArray[byte]	proc recordBlockCrc(piece: var PieceData; blockIdx: int; data: openArray[byte])		382
-nim	blockNeedsAgreement	cps/bittorrent/pieces.html#blockNeedsAgreement,PieceData,int,int	proc blockNeedsAgreement(piece: PieceData; bi: int; minAgreePeers = 2): bool		387
-nim	isBlockEligibleForRacing	cps/bittorrent/pieces.html#isBlockEligibleForRacing,PieceManager,int,int,string	proc isBlockEligibleForRacing(pm: PieceManager; pieceIdx: int; offset: int;\n                         peerKey: string): bool		393
-nim	resetPiece	cps/bittorrent/pieces.html#resetPiece,PieceManager,int	proc resetPiece(pm: PieceManager; pieceIdx: int)		417
-nim	receiveBlock	cps/bittorrent/pieces.html#receiveBlock,PieceManager,int,int,sinkstring	proc receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: sink string;\n             sourceId = default(array[20, byte]); sample = true): bool		459
-nim	receiveWholePiece	cps/bittorrent/pieces.html#receiveWholePiece,PieceManager,int,sinkstring	proc receiveWholePiece(pm: PieceManager; pi: int; data: sink string): bool		523
-nim	failPiece	cps/bittorrent/pieces.html#failPiece,PieceManager,int	proc failPiece(pm: PieceManager; pieceIdx: int)		539
-nim	applyVerification	cps/bittorrent/pieces.html#applyVerification,PieceManager,int,bool	proc applyVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)		556
-nim	verifyPiece	cps/bittorrent/pieces.html#verifyPiece,PieceManager,int	proc verifyPiece(pm: PieceManager; pieceIdx: int): bool		576
-nim	discardUnfinished	cps/bittorrent/pieces.html#discardUnfinished,PieceManager	proc discardUnfinished(pm: PieceManager)		589
-nim	failAndResetPiece	cps/bittorrent/pieces.html#failAndResetPiece,PieceManager,int	proc failAndResetPiece(pm: PieceManager; pieceIdx: int)		600
-nim	getNeededBlocks	cps/bittorrent/pieces.html#getNeededBlocks,PieceManager,int,int	proc getNeededBlocks(pm: PieceManager; pieceIdx: int; maxBlocks: int = 5): seq[\n    tuple[offset: int, length: int]]		618
-nim	markBlockRequested	cps/bittorrent/pieces.html#markBlockRequested,PieceManager,int,int	proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)		633
-nim	cancelBlockRequest	cps/bittorrent/pieces.html#cancelBlockRequest,PieceManager,int,int	proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)		648
-nim	cancelPeerRequests	cps/bittorrent/pieces.html#cancelPeerRequests,PieceManager,seq[tuple[int,int]]	proc cancelPeerRequests(pm: PieceManager;\n                   requests: seq[tuple[pieceIdx: int, offset: int]])		672
-nim	requestablePieces	cps/bittorrent/pieces.html#requestablePieces.i,PieceManager,int	iterator requestablePieces(pm: PieceManager; first = 0; past = high(int); urgent = false): int		693
-nim	requestablePieces	cps/bittorrent/pieces.html#requestablePieces.i,PieceManager,seq[byte],int	iterator requestablePieces(pm: PieceManager; peer: seq[byte]; first = 0;\n                  past = high(int); urgent = false): int		700
-nim	partialPieces	cps/bittorrent/pieces.html#partialPieces.i,PieceManager	iterator partialPieces(pm: PieceManager): int		709
-nim	findNeededPiece	cps/bittorrent/pieces.html#findNeededPiece,PieceManager,seq[byte],seq[bool],int	proc findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int		717
-nim	hasNeededPiece	cps/bittorrent/pieces.html#hasNeededPiece,PieceManager,seq[byte],seq[bool]	proc hasNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]): bool		729
-nim	selectPiece	cps/bittorrent/pieces.html#selectPiece,PieceManager,seq[byte],seq[int],HashSet[int],seq[bool],seq[bool],seq[bool],int,int	proc selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];\n            exclude: HashSet[int] = default(HashSet[int]);\n            wanted: seq[bool] = @[]; highPriority: seq[bool] = @[];\n            sequential: seq[bool] = @[]; skipFirst = 0; skipPast = 0): int		766
-nim	selectPieces	cps/bittorrent/pieces.html#selectPieces,PieceManager,seq[byte],seq[int],int,seq[bool],seq[bool],seq[bool],int,int	proc selectPieces(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];\n             limit: int; wanted: seq[bool] = @[];\n             highPriority: seq[bool] = @[]; sequential: seq[bool] = @[];\n             skipFirst = 0; skipPast = 0): seq[int]		788
-nim	selectPieceSimple	cps/bittorrent/pieces.html#selectPieceSimple,PieceManager,seq[byte]	proc selectPieceSimple(pm: PieceManager; peerBitfield: seq[byte]): int		823
-nim	piecesRemaining	cps/bittorrent/pieces.html#piecesRemaining,PieceManager	proc piecesRemaining(pm: PieceManager): int		832
-nim	isStuckPartial	cps/bittorrent/pieces.html#isStuckPartial,PieceData,float	proc isStuckPartial(piece: PieceData; timeoutSec: float): bool		836
-nim	inEndgame	cps/bittorrent/pieces.html#inEndgame,PieceManager,seq[bool]	proc inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool		852
-nim	getEndgameBlocks	cps/bittorrent/pieces.html#getEndgameBlocks,PieceManager,seq[byte],int,seq[bool],string,seq[uint32],int,int	proc getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5;\n                 wanted: seq[bool] = @[]; peerKey = ""; choked = false;\n                 allowedFast: seq[uint32] = @[]; preferFirst = 0; preferPast = 0): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		866
-nim	getPieceData	cps/bittorrent/pieces.html#getPieceData,PieceManager,int	proc getPieceData(pm: PieceManager; pieceIdx: int): string		887
-nim	generateBitfield	cps/bittorrent/pieces.html#generateBitfield,PieceManager	proc generateBitfield(pm: PieceManager): seq[byte]		906
-nim	registerRacer	cps/bittorrent/pieces.html#registerRacer,PieceManager,int,int,string,float	proc registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string;\n              requestedAt: float)		928
-nim	registerRacer	cps/bittorrent/pieces.html#registerRacer,PieceManager,int,int,string	proc registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)		943
-nim	clearRaceEntry	cps/bittorrent/pieces.html#clearRaceEntry,PieceManager,int,int	proc clearRaceEntry(pm: PieceManager; pieceIdx: int; offset: int)		947
-nim	withdrawRacer	cps/bittorrent/pieces.html#withdrawRacer,PieceManager,int,int,string	proc withdrawRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string): string		959
-nim	unregisterRacer	cps/bittorrent/pieces.html#unregisterRacer,PieceManager,int,int,string	proc unregisterRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)		975
-nim	getRacingPeers	cps/bittorrent/pieces.html#getRacingPeers,PieceManager,int,int	proc getRacingPeers(pm: PieceManager; pieceIdx: int; offset: int): seq[string]		979
-nim	blockLength	cps/bittorrent/pieces.html#blockLength,PieceManager,int,int	proc blockLength(pm: PieceManager; pieceIdx: int; offset: int): int		986
-nim	getRaceableBlocks	cps/bittorrent/pieces.html#getRaceableBlocks,PieceManager,int,string,seq[byte],int,bool	proc getRaceableBlocks(pm: PieceManager; pieceIdx: int; peerKey: string;\n                  peerBitfield: seq[byte]; maxBlocks: int = 5;\n                  includeVerifiable: bool = false): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		993
-nim	getCrossRaceBlocks	cps/bittorrent/pieces.html#getCrossRaceBlocks,PieceManager,string,seq[byte],int,seq[int],seq[bool]	proc getCrossRaceBlocks(pm: PieceManager; peerKey: string; peerBitfield: seq[byte];\n                   maxBlocks: int = 16; excludePieces: seq[int] = @[];\n                   wanted: seq[bool] = @[]): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		1015
-nim	clearPieceRaceEntries	cps/bittorrent/pieces.html#clearPieceRaceEntries,PieceManager,int	proc clearPieceRaceEntries(pm: PieceManager; pieceIdx: int)		1040
-nim	checkBlockAgreement	cps/bittorrent/pieces.html#checkBlockAgreement,PieceManager,int,int,openArray[byte]	proc checkBlockAgreement(pm: PieceManager; pieceIdx: int; offset: int;\n                    data: openArray[byte]; sourceId = default(array[20, byte])): bool		1051
-nim	meetsOptimisticThreshold	cps/bittorrent/pieces.html#meetsOptimisticThreshold,PieceManager,int,int,int	proc meetsOptimisticThreshold(pm: PieceManager; pieceIdx: int;\n                         minAgreePeers: int = 2; minAgreeBlocks: int = 3): bool		1079
-nim	markOptimistic	cps/bittorrent/pieces.html#markOptimistic,PieceManager,int	proc markOptimistic(pm: PieceManager; pieceIdx: int)		1101
-nim	applyOptimisticVerification	cps/bittorrent/pieces.html#applyOptimisticVerification,PieceManager,int,bool	proc applyOptimisticVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)		1112
-nimgrp	blocks	cps/bittorrent/pieces.html#blocks-procs-all	proc		159
-nimgrp	registerracer	cps/bittorrent/pieces.html#registerRacer-procs-all	proc		928
-nimgrp	requestablepieces	cps/bittorrent/pieces.html#requestablePieces-iterators-all	iterator		693
+nim	PieceRegion	cps/bittorrent/pieces.html#PieceRegion	object PieceRegion		82
+nim	PieceCandidates	cps/bittorrent/pieces.html#PieceCandidates	object PieceCandidates		94
+nim	PieceManager	cps/bittorrent/pieces.html#PieceManager	type PieceManager		99
+nim	CompletedStates	cps/bittorrent/pieces.html#CompletedStates	const CompletedStates		133
+nim	blockCount	cps/bittorrent/pieces.html#blockCount,PieceData	proc blockCount(piece: PieceData): int		138
+nim	unrequestedBlockCount	cps/bittorrent/pieces.html#unrequestedBlockCount,PieceData	proc unrequestedBlockCount(piece: PieceData): int		142
+nim	blockAt	cps/bittorrent/pieces.html#blockAt,PieceData,int	proc blockAt(piece: PieceData; index: int): BlockInfo		152
+nim	blockEntries	cps/bittorrent/pieces.html#blockEntries.i,PieceData	iterator blockEntries(piece: PieceData): BlockInfo		159
+nim	blocks	cps/bittorrent/pieces.html#blocks,PieceData	proc blocks(piece: var PieceData): var seq[BlockInfo]		173
+nim	blocks	cps/bittorrent/pieces.html#blocks,ptr.PieceData	proc blocks(piece: ptr PieceData): var seq[BlockInfo]		179
+nim	blocks	cps/bittorrent/pieces.html#blocks,PieceData_2	proc blocks(piece: PieceData): seq[BlockInfo]		183
+nim	blocks=	cps/bittorrent/pieces.html#blocks=,PieceData,sinkseq[BlockInfo]	proc blocks=(piece: var PieceData; values: sink seq[BlockInfo])		187
+nim	newPieceManager	cps/bittorrent/pieces.html#newPieceManager,TorrentInfo,int,bool,int	proc newPieceManager(info: TorrentInfo; maxRacers: int = 3;\n                trackAgreement: bool = false;\n                partialBytes: int = DefaultPartialBytes): PieceManager		192
+nim	partialBufferBytes	cps/bittorrent/pieces.html#partialBufferBytes,PieceManager	proc partialBufferBytes(pm: PieceManager): int		234
+nim	atPartialLimit	cps/bittorrent/pieces.html#atPartialLimit,PieceManager	proc atPartialLimit(pm: PieceManager; urgent = false): bool		239
+nim	canOverlapPiece	cps/bittorrent/pieces.html#canOverlapPiece,PieceManager	proc canOverlapPiece(pm: PieceManager): bool		244
+nim	canStartPiece	cps/bittorrent/pieces.html#canStartPiece,PieceManager,int	proc canStartPiece(pm: PieceManager; pi: int; urgent = false): bool		249
+nim	pieceRevision	cps/bittorrent/pieces.html#pieceRevision,PieceManager	proc pieceRevision(pm: PieceManager): uint64		266
+nim	changedPieceRanges	cps/bittorrent/pieces.html#changedPieceRanges.i,PieceManager,uint64	iterator changedPieceRanges(pm: PieceManager; since: uint64): Slice[int]		273
+nim	verifiedRevision	cps/bittorrent/pieces.html#verifiedRevision,PieceManager	proc verifiedRevision(pm: PieceManager): uint64		297
+nim	pieceRegions	cps/bittorrent/pieces.html#pieceRegions,PieceManager	proc pieceRegions(pm: PieceManager): seq[PieceRegion]		316
+nim	invalidateCandidates	cps/bittorrent/pieces.html#invalidateCandidates,PieceManager	proc invalidateCandidates(pm: PieceManager)		330
+nim	requestablePieceCount	cps/bittorrent/pieces.html#requestablePieceCount,PieceManager	proc requestablePieceCount(pm: PieceManager): int		344
+nim	restoreVerifiedPiece	cps/bittorrent/pieces.html#restoreVerifiedPiece,PieceManager,int	proc restoreVerifiedPiece(pm: PieceManager; pi: int)		401
+nim	isComplete	cps/bittorrent/pieces.html#isComplete,PieceManager	proc isComplete(pm: PieceManager): bool		411
+nim	optimisticBytes	cps/bittorrent/pieces.html#optimisticBytes,PieceManager	proc optimisticBytes(pm: PieceManager): int64		415
+nim	progress	cps/bittorrent/pieces.html#progress,PieceManager	proc progress(pm: PieceManager): float		429
+nim	bytesRemaining	cps/bittorrent/pieces.html#bytesRemaining,PieceManager	proc bytesRemaining(pm: PieceManager): int64		434
+nim	initConsensus	cps/bittorrent/pieces.html#initConsensus,PieceData	proc initConsensus(piece: var PieceData)		438
+nim	recordBlockCrc	cps/bittorrent/pieces.html#recordBlockCrc,PieceData,int,openArray[byte]	proc recordBlockCrc(piece: var PieceData; blockIdx: int; data: openArray[byte])		445
+nim	blockNeedsAgreement	cps/bittorrent/pieces.html#blockNeedsAgreement,PieceData,int,int	proc blockNeedsAgreement(piece: PieceData; bi: int; minAgreePeers = 2): bool		450
+nim	isBlockEligibleForRacing	cps/bittorrent/pieces.html#isBlockEligibleForRacing,PieceManager,int,int,string	proc isBlockEligibleForRacing(pm: PieceManager; pieceIdx: int; offset: int;\n                         peerKey: string): bool		456
+nim	resetPiece	cps/bittorrent/pieces.html#resetPiece,PieceManager,int	proc resetPiece(pm: PieceManager; pieceIdx: int)		480
+nim	receiveBlock	cps/bittorrent/pieces.html#receiveBlock,PieceManager,int,int,sinkstring	proc receiveBlock(pm: PieceManager; pieceIdx: int; offset: int; data: sink string;\n             sourceId = default(array[20, byte]); sample = true): bool		522
+nim	receiveWholePiece	cps/bittorrent/pieces.html#receiveWholePiece,PieceManager,int,sinkstring	proc receiveWholePiece(pm: PieceManager; pi: int; data: sink string): bool		586
+nim	failPiece	cps/bittorrent/pieces.html#failPiece,PieceManager,int	proc failPiece(pm: PieceManager; pieceIdx: int)		602
+nim	applyVerification	cps/bittorrent/pieces.html#applyVerification,PieceManager,int,bool	proc applyVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)		619
+nim	verifyPiece	cps/bittorrent/pieces.html#verifyPiece,PieceManager,int	proc verifyPiece(pm: PieceManager; pieceIdx: int): bool		639
+nim	discardUnfinished	cps/bittorrent/pieces.html#discardUnfinished,PieceManager	proc discardUnfinished(pm: PieceManager)		652
+nim	failAndResetPiece	cps/bittorrent/pieces.html#failAndResetPiece,PieceManager,int	proc failAndResetPiece(pm: PieceManager; pieceIdx: int)		664
+nim	getNeededBlocks	cps/bittorrent/pieces.html#getNeededBlocks,PieceManager,int,int	proc getNeededBlocks(pm: PieceManager; pieceIdx: int; maxBlocks: int = 5): seq[\n    tuple[offset: int, length: int]]		682
+nim	markBlockRequested	cps/bittorrent/pieces.html#markBlockRequested,PieceManager,int,int	proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)		697
+nim	cancelBlockRequest	cps/bittorrent/pieces.html#cancelBlockRequest,PieceManager,int,int	proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)		712
+nim	cancelPeerRequests	cps/bittorrent/pieces.html#cancelPeerRequests,PieceManager,seq[tuple[int,int]]	proc cancelPeerRequests(pm: PieceManager;\n                   requests: seq[tuple[pieceIdx: int, offset: int]])		737
+nim	requestablePieces	cps/bittorrent/pieces.html#requestablePieces.i,PieceManager,int	iterator requestablePieces(pm: PieceManager; first = 0; past = high(int); urgent = false): int		758
+nim	requestablePieces	cps/bittorrent/pieces.html#requestablePieces.i,PieceManager,seq[byte],int	iterator requestablePieces(pm: PieceManager; peer: seq[byte]; first = 0;\n                  past = high(int); urgent = false): int		765
+nim	partialPieces	cps/bittorrent/pieces.html#partialPieces.i,PieceManager	iterator partialPieces(pm: PieceManager): int		774
+nim	firstUnassembled	cps/bittorrent/pieces.html#firstUnassembled,PieceManager,int,int	proc firstUnassembled(pm: PieceManager; first, past: int): int		779
+nim	firstUnassembled	cps/bittorrent/pieces.html#firstUnassembled,PieceManager,seq[byte],int,int	proc firstUnassembled(pm: PieceManager; peer: seq[byte]; first, past: int): int		784
+nim	hasRequests	cps/bittorrent/pieces.html#hasRequests,PieceData	proc hasRequests(piece: PieceData): bool		789
+nim	findNeededPiece	cps/bittorrent/pieces.html#findNeededPiece,PieceManager,seq[byte],seq[bool],int	proc findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int		796
+nim	hasNeededPiece	cps/bittorrent/pieces.html#hasNeededPiece,PieceManager,seq[byte],seq[bool]	proc hasNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]): bool		808
+nim	selectPiece	cps/bittorrent/pieces.html#selectPiece,PieceManager,seq[byte],seq[int],HashSet[int],seq[bool],seq[bool],seq[bool],int,int,staticint	proc selectPiece(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];\n            exclude: HashSet[int] = default(HashSet[int]);\n            wanted: seq[bool] = @[]; highPriority: seq[bool] = @[];\n            sequential: seq[bool] = @[]; skipFirst = 0; skipPast = 0;\n            maxCandidates: static int = 0; urgent = false): int		845
+nim	selectPieces	cps/bittorrent/pieces.html#selectPieces,PieceManager,seq[byte],seq[int],int,seq[bool],seq[bool],seq[bool],int,int	proc selectPieces(pm: PieceManager; peerBitfield: seq[byte]; availability: seq[int];\n             limit: int; wanted: seq[bool] = @[];\n             highPriority: seq[bool] = @[]; sequential: seq[bool] = @[];\n             skipFirst = 0; skipPast = 0): seq[int]		875
+nim	selectForRequests	cps/bittorrent/pieces.html#selectForRequests,PieceManager,seq[byte],seq[int],int,PieceCandidates	proc selectForRequests(pm: PieceManager; peerBitfield: seq[byte];\n                  availability: seq[int]; slots: int; cache: var PieceCandidates): seq[\n    int]		920
+nim	selectPieceSimple	cps/bittorrent/pieces.html#selectPieceSimple,PieceManager,seq[byte]	proc selectPieceSimple(pm: PieceManager; peerBitfield: seq[byte]): int		971
+nim	piecesRemaining	cps/bittorrent/pieces.html#piecesRemaining,PieceManager	proc piecesRemaining(pm: PieceManager): int		980
+nim	isStuckPartial	cps/bittorrent/pieces.html#isStuckPartial,PieceData,float	proc isStuckPartial(piece: PieceData; timeoutSec: float): bool		984
+nim	inEndgame	cps/bittorrent/pieces.html#inEndgame,PieceManager,seq[bool]	proc inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool		1000
+nim	endgameBlocks	cps/bittorrent/pieces.html#endgameBlocks.i,PieceManager,seq[byte],seq[bool],string,bool,seq[uint32],int,int	iterator endgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; wanted: seq[bool];\n              peerKey: string; choked: bool; allowedFast: seq[uint32];\n              preferFirst, preferPast: int): tuple[pieceIdx: int, offset: int,\n    length: int]		1009
+nim	getEndgameBlocks	cps/bittorrent/pieces.html#getEndgameBlocks,PieceManager,seq[byte],int,seq[bool],string,seq[uint32],int,int	proc getEndgameBlocks(pm: PieceManager; peerBitfield: seq[byte]; maxBlocks: int = 5;\n                 wanted: seq[bool] = @[]; peerKey = ""; choked = false;\n                 allowedFast: seq[uint32] = @[]; preferFirst = 0; preferPast = 0): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		1027
+nim	getPieceData	cps/bittorrent/pieces.html#getPieceData,PieceManager,int	proc getPieceData(pm: PieceManager; pieceIdx: int): string		1039
+nim	generateBitfield	cps/bittorrent/pieces.html#generateBitfield,PieceManager	proc generateBitfield(pm: PieceManager): seq[byte]		1058
+nim	registerRacer	cps/bittorrent/pieces.html#registerRacer,PieceManager,int,int,string,float	proc registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string;\n              requestedAt: float)		1080
+nim	registerRacer	cps/bittorrent/pieces.html#registerRacer,PieceManager,int,int,string	proc registerRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)		1096
+nim	clearRaceEntry	cps/bittorrent/pieces.html#clearRaceEntry,PieceManager,int,int	proc clearRaceEntry(pm: PieceManager; pieceIdx: int; offset: int)		1100
+nim	withdrawRacer	cps/bittorrent/pieces.html#withdrawRacer,PieceManager,int,int,string	proc withdrawRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string): string		1113
+nim	unregisterRacer	cps/bittorrent/pieces.html#unregisterRacer,PieceManager,int,int,string	proc unregisterRacer(pm: PieceManager; pieceIdx: int; offset: int; peerKey: string)		1130
+nim	getRacingPeers	cps/bittorrent/pieces.html#getRacingPeers,PieceManager,int,int	proc getRacingPeers(pm: PieceManager; pieceIdx: int; offset: int): seq[string]		1134
+nim	blockLength	cps/bittorrent/pieces.html#blockLength,PieceManager,int,int	proc blockLength(pm: PieceManager; pieceIdx: int; offset: int): int		1141
+nim	getRaceableBlocks	cps/bittorrent/pieces.html#getRaceableBlocks,PieceManager,int,string,seq[byte],int,bool	proc getRaceableBlocks(pm: PieceManager; pieceIdx: int; peerKey: string;\n                  peerBitfield: seq[byte]; maxBlocks: int = 5;\n                  includeVerifiable: bool = false): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		1148
+nim	getCrossRaceBlocks	cps/bittorrent/pieces.html#getCrossRaceBlocks,PieceManager,string,seq[byte],int,seq[int],seq[bool]	proc getCrossRaceBlocks(pm: PieceManager; peerKey: string; peerBitfield: seq[byte];\n                   maxBlocks: int = 16; excludePieces: seq[int] = @[];\n                   wanted: seq[bool] = @[]): seq[\n    tuple[pieceIdx: int, offset: int, length: int]]		1170
+nim	clearPieceRaceEntries	cps/bittorrent/pieces.html#clearPieceRaceEntries,PieceManager,int	proc clearPieceRaceEntries(pm: PieceManager; pieceIdx: int)		1195
+nim	checkBlockAgreement	cps/bittorrent/pieces.html#checkBlockAgreement,PieceManager,int,int,openArray[byte]	proc checkBlockAgreement(pm: PieceManager; pieceIdx: int; offset: int;\n                    data: openArray[byte]; sourceId = default(array[20, byte])): bool		1206
+nim	meetsOptimisticThreshold	cps/bittorrent/pieces.html#meetsOptimisticThreshold,PieceManager,int,int,int	proc meetsOptimisticThreshold(pm: PieceManager; pieceIdx: int;\n                         minAgreePeers: int = 2; minAgreeBlocks: int = 3): bool		1234
+nim	markOptimistic	cps/bittorrent/pieces.html#markOptimistic,PieceManager,int	proc markOptimistic(pm: PieceManager; pieceIdx: int)		1256
+nim	applyOptimisticVerification	cps/bittorrent/pieces.html#applyOptimisticVerification,PieceManager,int,bool	proc applyOptimisticVerification(pm: PieceManager; pieceIdx: int; hashMatch: bool)		1267
+nimgrp	firstunassembled	cps/bittorrent/pieces.html#firstUnassembled-procs-all	proc		779
+nimgrp	blocks	cps/bittorrent/pieces.html#blocks-procs-all	proc		173
+nimgrp	registerracer	cps/bittorrent/pieces.html#registerRacer-procs-all	proc		1080
+nimgrp	requestablepieces	cps/bittorrent/pieces.html#requestablePieces-iterators-all	iterator		758

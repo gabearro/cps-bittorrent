@@ -1,31 +1,32 @@
 nimTitle	tracker	cps/bittorrent/tracker.html	module cps/bittorrent/tracker		0
-nim	TrackerPeer	cps/bittorrent/tracker.html#TrackerPeer	object TrackerPeer		27
-nim	TrackerResponse	cps/bittorrent/tracker.html#TrackerResponse	object TrackerResponse		32
-nim	teNone	cps/bittorrent/tracker.html#teNone	TrackerEvent.teNone		42
-nim	teStarted	cps/bittorrent/tracker.html#teStarted	TrackerEvent.teStarted		42
-nim	teStopped	cps/bittorrent/tracker.html#teStopped	TrackerEvent.teStopped		42
-nim	teCompleted	cps/bittorrent/tracker.html#teCompleted	TrackerEvent.teCompleted		42
-nim	TrackerEvent	cps/bittorrent/tracker.html#TrackerEvent	enum TrackerEvent		42
-nim	AnnounceParams	cps/bittorrent/tracker.html#AnnounceParams	object AnnounceParams		48
-nim	ScrapeInfo	cps/bittorrent/tracker.html#ScrapeInfo	object ScrapeInfo		63
-nim	TrackerError	cps/bittorrent/tracker.html#TrackerError	object TrackerError		68
-nim	TrackerRedirect	cps/bittorrent/tracker.html#TrackerRedirect	object TrackerRedirect		69
-nim	defaultAnnounceParams	cps/bittorrent/tracker.html#defaultAnnounceParams,TorrentInfo,array[,byte],uint16	proc defaultAnnounceParams(info: TorrentInfo; peerId: array[20, byte];\n                      listenPort: uint16): AnnounceParams		91
-nim	buildAnnounceUrl	cps/bittorrent/tracker.html#buildAnnounceUrl,string,AnnounceParams	proc buildAnnounceUrl(baseUrl: string; params: AnnounceParams): string		131
-nim	announceToScrapeUrl	cps/bittorrent/tracker.html#announceToScrapeUrl,string	proc announceToScrapeUrl(announceUrl: string): string		169
-nim	parseCompactPeers	cps/bittorrent/tracker.html#parseCompactPeers,string	proc parseCompactPeers(data: string): seq[TrackerPeer]		188
-nim	parseCompactPeers6	cps/bittorrent/tracker.html#parseCompactPeers6,string	proc parseCompactPeers6(data: string): seq[TrackerPeer]		201
-nim	parseDictPeers	cps/bittorrent/tracker.html#parseDictPeers,BencodeValue	proc parseDictPeers(list: BencodeValue): seq[TrackerPeer]		225
-nim	parseTrackerResponse	cps/bittorrent/tracker.html#parseTrackerResponse,string	proc parseTrackerResponse(data: string): TrackerResponse		251
-nim	announceDelaySeconds	cps/bittorrent/tracker.html#announceDelaySeconds,TrackerResponse,int	proc announceDelaySeconds(response: TrackerResponse; fallback: int): int		293
-nim	parseScrapeResponse	cps/bittorrent/tracker.html#parseScrapeResponse,string,array[,byte]	proc parseScrapeResponse(data: string; infoHash: array[20, byte]): ScrapeInfo		299
-nim	httpAnnounce	cps/bittorrent/tracker.html#httpAnnounce,string,AnnounceParams,CpsVoidFuture	proc httpAnnounce(announceUrl: string; params: AnnounceParams;\n             cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		2881
-nim	httpsAnnounce	cps/bittorrent/tracker.html#httpsAnnounce,string,AnnounceParams,CpsVoidFuture	proc httpsAnnounce(announceUrl: string; params: AnnounceParams;\n              cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		2881
-nim	udpAnnounce	cps/bittorrent/tracker.html#udpAnnounce,string,AnnounceParams,CpsVoidFuture	proc udpAnnounce(announceUrl: string; params: AnnounceParams;\n            cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		2881
-nim	httpScrape	cps/bittorrent/tracker.html#httpScrape,string,array[,byte],CpsVoidFuture	proc httpScrape(announceUrl: string; infoHash: array[20, byte];\n           cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]		2881
-nim	httpsScrape	cps/bittorrent/tracker.html#httpsScrape,string,array[,byte],CpsVoidFuture	proc httpsScrape(announceUrl: string; infoHash: array[20, byte];\n            cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]		2881
-nim	udpScrape	cps/bittorrent/tracker.html#udpScrape,string,array[,byte],CpsVoidFuture	proc udpScrape(announceUrl: string; infoHash: array[20, byte];\n          cancelled: CpsVoidFuture = nil): CpsFuture[ScrapeInfo]		2881
-nim	announce	cps/bittorrent/tracker.html#announce,string,AnnounceParams	proc announce(announceUrl: string; params: AnnounceParams): CpsFuture[TrackerResponse]		984
-nim	scrape	cps/bittorrent/tracker.html#scrape,string,array[,byte]	proc scrape(announceUrl: string; infoHash: array[20, byte]): CpsFuture[ScrapeInfo]		990
-nim	announceToAll	cps/bittorrent/tracker.html#announceToAll,seq[string],AnnounceParams	proc announceToAll(urls: seq[string]; params: AnnounceParams): CpsFuture[\n    TrackerResponse]		2881
-nim	announceToAllMerge	cps/bittorrent/tracker.html#announceToAllMerge,seq[string],AnnounceParams	proc announceToAllMerge(urls: seq[string]; params: AnnounceParams): CpsFuture[\n    TrackerResponse]		2881
+nim	TrackerPeer	cps/bittorrent/tracker.html#TrackerPeer	object TrackerPeer		32
+nim	TrackerResponse	cps/bittorrent/tracker.html#TrackerResponse	object TrackerResponse		37
+nim	teNone	cps/bittorrent/tracker.html#teNone	TrackerEvent.teNone		48
+nim	teStarted	cps/bittorrent/tracker.html#teStarted	TrackerEvent.teStarted		48
+nim	teStopped	cps/bittorrent/tracker.html#teStopped	TrackerEvent.teStopped		48
+nim	teCompleted	cps/bittorrent/tracker.html#teCompleted	TrackerEvent.teCompleted		48
+nim	TrackerEvent	cps/bittorrent/tracker.html#TrackerEvent	enum TrackerEvent		48
+nim	AnnounceParams	cps/bittorrent/tracker.html#AnnounceParams	object AnnounceParams		54
+nim	ScrapeInfo	cps/bittorrent/tracker.html#ScrapeInfo	object ScrapeInfo		73
+nim	TrackerError	cps/bittorrent/tracker.html#TrackerError	object TrackerError		78
+nim	TrackerRedirect	cps/bittorrent/tracker.html#TrackerRedirect	object TrackerRedirect		80
+nim	defaultAnnounceParams	cps/bittorrent/tracker.html#defaultAnnounceParams,TorrentInfo,array[,byte],uint16	proc defaultAnnounceParams(info: TorrentInfo; peerId: array[20, byte];\n                      listenPort: uint16): AnnounceParams		102
+nim	buildAnnounceUrl	cps/bittorrent/tracker.html#buildAnnounceUrl,string,AnnounceParams	proc buildAnnounceUrl(baseUrl: string; params: AnnounceParams): string		146
+nim	announceToScrapeUrl	cps/bittorrent/tracker.html#announceToScrapeUrl,string	proc announceToScrapeUrl(announceUrl: string): string		184
+nim	parseCompactPeers	cps/bittorrent/tracker.html#parseCompactPeers,string	proc parseCompactPeers(data: string): seq[TrackerPeer]		205
+nim	parseCompactPeers6	cps/bittorrent/tracker.html#parseCompactPeers6,string	proc parseCompactPeers6(data: string): seq[TrackerPeer]		218
+nim	parseDictPeers	cps/bittorrent/tracker.html#parseDictPeers,BencodeValue	proc parseDictPeers(list: BencodeValue): seq[TrackerPeer]		242
+nim	parseTrackerResponse	cps/bittorrent/tracker.html#parseTrackerResponse,string	proc parseTrackerResponse(data: string; disableTrackerIpHints = false): TrackerResponse		268
+nim	announceDelaySeconds	cps/bittorrent/tracker.html#announceDelaySeconds,TrackerResponse,int	proc announceDelaySeconds(response: TrackerResponse; fallback: int): int		325
+nim	parseScrapeResponse	cps/bittorrent/tracker.html#parseScrapeResponse,string,array[,byte]	proc parseScrapeResponse(data: string; infoHash: array[20, byte]): ScrapeInfo		331
+nim	httpAnnounce	cps/bittorrent/tracker.html#httpAnnounce,string,AnnounceParams,CpsVoidFuture	proc httpAnnounce(announceUrl: string; params: AnnounceParams;\n             cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		774
+nim	httpsAnnounce	cps/bittorrent/tracker.html#httpsAnnounce,string,AnnounceParams,CpsVoidFuture	proc httpsAnnounce(announceUrl: string; params: AnnounceParams;\n              cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		781
+nim	requiresTrackerUrlData	cps/bittorrent/tracker.html#requiresTrackerUrlData,string	proc requiresTrackerUrlData(announceUrl: string): bool		794
+nim	udpAnnounce	cps/bittorrent/tracker.html#udpAnnounce,string,AnnounceParams,CpsVoidFuture	proc udpAnnounce(announceUrl: string; params: AnnounceParams;\n            cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse]		819
+nim	httpScrape	cps/bittorrent/tracker.html#httpScrape,string,array[,byte],CpsVoidFuture,NetworkRoute	proc httpScrape(announceUrl: string; infoHash: array[20, byte];\n           cancelled: CpsVoidFuture = nil; route: NetworkRoute = NetworkRoute()): CpsFuture[\n    ScrapeInfo]		902
+nim	httpsScrape	cps/bittorrent/tracker.html#httpsScrape,string,array[,byte],CpsVoidFuture,NetworkRoute	proc httpsScrape(announceUrl: string; infoHash: array[20, byte];\n            cancelled: CpsVoidFuture = nil; route: NetworkRoute = NetworkRoute()): CpsFuture[\n    ScrapeInfo]		909
+nim	udpScrape	cps/bittorrent/tracker.html#udpScrape,string,array[,byte],CpsVoidFuture,NetworkRoute	proc udpScrape(announceUrl: string; infoHash: array[20, byte];\n          cancelled: CpsVoidFuture = nil; route: NetworkRoute = NetworkRoute()): CpsFuture[\n    ScrapeInfo]		916
+nim	announce	cps/bittorrent/tracker.html#announce,string,AnnounceParams	proc announce(announceUrl: string; params: AnnounceParams): CpsFuture[TrackerResponse]		1000
+nim	scrape	cps/bittorrent/tracker.html#scrape,string,array[,byte],NetworkRoute	proc scrape(announceUrl: string; infoHash: array[20, byte];\n       route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo]		1006
+nim	announceToAll	cps/bittorrent/tracker.html#announceToAll,seq[string],AnnounceParams	proc announceToAll(urls: seq[string]; params: AnnounceParams): CpsFuture[\n    TrackerResponse]		1012
+nim	announceToAllMerge	cps/bittorrent/tracker.html#announceToAllMerge,seq[string],AnnounceParams	proc announceToAllMerge(urls: seq[string]; params: AnnounceParams): CpsFuture[\n    TrackerResponse]		1026

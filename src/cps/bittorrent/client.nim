@@ -48,6 +48,13 @@ import storage
 import utp_stream
 import extensions
 import metadata
+import magnet_fetch
+import magnet_sources
+when defined(cpsWebTorrent):
+  import std/uri as web_uri
+  import cps/http/client/webrtc as rtc_client
+  import cps/http/server/webrtc as rtc_server
+  import ./[webtorrent, websocket_tracker]
 import hash_exchange
 import pex
 import peerid
@@ -289,6 +296,10 @@ type
     route*: NetworkRoute
     downloadDir*: string
     metadataOnly*: bool         ## Publish verified metainfo and stop before opening storage
+    disableMagnetSources*: bool ## Skip automatic public HTTPS xs lookups, retaining BEP 9.
+    enableWebTorrent*: bool     ## WebSocket tracker signaling and WebRTC DataChannels
+    webTorrentIceServers*: seq[string] ## STUN URIs used only for active WebTorrent trackers.
+    allowLocalWebTorrent*: bool ## Explicit local WS trackers for isolated loopback swarms.
     allowLocalMagnetPeers*: bool ## Permit explicit x.pe peers on loopback or LANs
     disableMagnetPeers*: bool   ## BEP 9: ignore x.pe hints, including hostnames
     disableHttpSeeds*: bool     ## BEP 17: ignore httpseeds scripts
@@ -530,6 +541,9 @@ type
     metadataProbe: bool       ## Outbound-only, unannounced DHT metadata lookup.
     metadataWindow: MetadataWindow
     magnetPeers: seq[MagnetPeer]
+    magnetSource: ref MagnetLink ## Only present until the initial exact-source attempt.
+    exactSourceResolved*: bool ## Started with a new hash-checked HTTPS response this session.
+    webTorrentPending: int     ## Bounded ICE/DTLS handshakes across tracker routes.
     layerExchange: LayerExchange
     routesKnown: CpsVoidFuture  ## A single-topic magnet can reveal a second swarm
     isPrivate*: bool           ## BEP 27: private torrent flag
@@ -752,6 +766,8 @@ proc defaultConfig*(): ClientConfig =
     enablePex: true,
     enableLsd: true,
     enableUtp: true,
+    enableWebTorrent: true,
+    webTorrentIceServers: @["stun:stun.l.google.com:19302"],
     enableWebSeed: true,
     enableTrackerScrape: true,
     shareModeTarget: 3,
@@ -787,6 +803,18 @@ proc clientExtensions(config: ClientConfig, private: bool): ExtensionRegistry =
   discard result.registerExtension(ExtLtDontHave)
   if config.shareMode:
     discard result.registerExtension(ExtShareMode)
+
+proc webTorrentAvailable*(): bool {.inline.} =
+  ## Whether this build includes the optional CPS WebRTC stack.
+  defined(cpsWebTorrent)
+
+proc webTorrentEnabled*(client: TorrentClient): bool =
+  ## ICE cannot silently bypass a proxy, IP filter or interface binding.
+  ## WebTorrent uses v1 swarm identities and DTLS instead of MSE/RC4.
+  webTorrentAvailable() and client != nil and client.config.enableWebTorrent and
+    not client.isPrivate and not client.metadataProbe and not client.config.route.constrained and
+    client.config.peerFilter.rangeCount == 0 and client.config.encryptionMode != emForceRc4 and
+    client.metainfo.info.infoHashV1 != default(array[20, byte])
 
 include "./private/tracker_lists.nim.inc"
 
@@ -919,6 +947,28 @@ proc setMagnetPeers*(client: TorrentClient, hints: openArray[MagnetPeer]) =
   if client.metadataWindow != nil:
     client.metadataWindow.hasExplicitPeers = client.magnetPeers.len > 0
 
+proc setMagnetSources*(client: TorrentClient, magnet: MagnetLink) =
+  ## Refresh legacy cached metadata once, at start rather than on a passive
+  ## cache read. Never fetch for a different identity or a known private swarm.
+  if client.state != csIdle or client.isPrivate or client.metadataProbe or
+      not client.metainfo.trackersFromMagnet or
+      client.metainfo.info.infoHash != magnet.infoHash or
+      client.metainfo.magnetHints.sourceKey.len > 0: return
+  if client.pieceMgr != nil and magnet.infoHashV2 != default(Hash256) and
+      client.metainfo.info.infoHashV2 != magnet.infoHashV2: return
+  if client.pieceMgr == nil:
+    client.metainfo.applyMagnetHints(magnet)
+  if client.config.disableMagnetSources or client.config.route.isProxied: return
+  for url in magnet.exactSources:
+    if not validMagnetSourceUrl(url): continue
+    if client.magnetSource == nil:
+      new(client.magnetSource)
+      client.magnetSource[] = MagnetLink(infoHash: magnet.infoHash,
+        infoHashV2: magnet.infoHashV2, hasV1: magnet.hasV1, trackers: magnet.trackers,
+        webSeeds: magnet.webSeeds)
+    if client.magnetSource.exactSources.len >= MaxMagnetSources: break
+    client.magnetSource.exactSources.add(url)
+
 proc newMagnetClient*(magnet: MagnetLink,
                       config: ClientConfig = defaultConfig()): TorrentClient =
   ## Start from the complete BEP 9 identity, including any full SHA-256 hash.
@@ -932,6 +982,7 @@ proc newMagnetClient*(magnet: MagnetLink,
   result.metadataExchange.infoHashV2 = magnet.infoHashV2
   result.metadataExchange.hasV1 = magnet.hasV1
   result.setMagnetPeers(magnet.peerHints)
+  result.setMagnetSources(magnet)
 
 proc peerKey(ip: string, port: uint16): string =
   formatPeerAddr(ip, port)
@@ -1753,15 +1804,17 @@ proc processPexPeers(client: TorrentClient, peers: seq[CompactPeer],
 proc canUseTransportPort(peer: PeerConn): bool =
   # Incoming TCP uses a temporary source port. Only BEP 10's p tells us
   # where that peer listens, and a later zero withdraws that information.
-  peer.port != 0 and (peer.transport == ptUtp or not peer.inbound)
+  peer.port != 0 and (peer.transport == ptUtp or (peer.transport == ptTcp and not peer.inbound))
 
 proc holepunchPort(peer: PeerConn): uint16 =
+  if peer.transport == ptWebRtc: return 0
   if peer.transport == ptUtp: return peer.port
   if peer.remoteListenPort != 0: return peer.remoteListenPort
   if peer.canUseTransportPort: return peer.port
 
 proc matchesEndpoint(peer: PeerConn, port: uint16): bool =
-  peer.remoteListenPort == port or (peer.canUseTransportPort and peer.port == port)
+  peer.transport != ptWebRtc and
+    (peer.remoteListenPort == port or (peer.canUseTransportPort and peer.port == port))
 
 proc findConnectedPeerByEndpoint(client: TorrentClient, ip: string, port: uint16): PeerConn =
   ## Find an active peer using either transport port or advertised ext-handshake port.
@@ -1944,6 +1997,10 @@ proc applyPrivateProtocolGating(client: TorrentClient) =
     return
   client.magnetPeers.setLen(0)
   client.closeDiscoveryInboxes()
+  client.magnetSource = nil
+  if client.metainfo.trackersFromMagnet:
+    client.metainfo.urlList.setLen(0)
+    client.webSeeds.setLen(0)
   client.releaseLsdSocket()
   client.dhtEnabled = false
   client.config.enableDht = false
@@ -1993,11 +2050,11 @@ proc applyPrivateProtocolGating(client: TorrentClient) =
   # Late events are ignored by the normal key and connection generation checks.
   for key in client.snapshotPeerKeys():
     let peer = client.peers[key]
-    if peer.source in DiscoverySources:
+    if peer.source in DiscoverySources or peer.transport == ptWebRtc:
       let other = client.otherPeerRoutes.getOrDefault(key)
       peer.retirePeer()
       client.releasePeerSlot(key)
-      if other.source == srcTracker:
+      if peer.transport != ptWebRtc and other.source == srcTracker:
         discard client.queuePeerIfNeeded(peer.ip, peer.port, srcTracker, swarm = other.swarm)
       continue
     let advertised = peer.extensions.localId(UtPexName) != 0 or
@@ -4186,6 +4243,7 @@ proc commitPiece(client: TorrentClient, pieceIdx: int, sourceKey: string): CpsVo
   await client.finishPiece(pieceIdx, sourceKey, valid, failure)
 
 proc queueHolepunch(peer: PeerConn, msg: HolepunchMsg): bool =
+  if peer.transport == ptWebRtc: return false
   let id = peer.extensions.remoteId(UtHolepunchName)
   id != 0 and peer.state == psActive and
     peer.commands.trySend(extendedMsg(id, encodeHolepunchMsg(msg)))
@@ -4438,7 +4496,7 @@ proc updatePeerCapabilities(client: TorrentClient, key: string, peer: PeerConn,
                             registry: ExtensionRegistry) =
   # Live negotiation supersedes PEX hints. Withdrawing relay support
   # immediately releases outstanding requests for an alternate relay.
-  peer.pexHasHolepunch = registry.supportsExtension(UtHolepunchName)
+  peer.pexHasHolepunch = peer.transport != ptWebRtc and registry.supportsExtension(UtHolepunchName)
   if peer.pexHasHolepunch:
     peer.pexFlags = peer.pexFlags or uint8(pexHolepunch)
   else:
@@ -4448,7 +4506,9 @@ proc updatePeerCapabilities(client: TorrentClient, key: string, peer: PeerConn,
     client.pexPeerFlags[key] = (client.pexPeerFlags[key] and not uint8(pexHolepunch)) or
       (peer.pexFlags and uint8(pexHolepunch))
   client.updateUploadOnly(peer, registry.uploadOnly)
-  peer.remoteListenPort = registry.remoteListenPort
+  # A browser's ICE address is not a TCP/uTP listen endpoint. Do not mix
+  # it with the address advertised by an extension handshake.
+  peer.remoteListenPort = if peer.transport == ptWebRtc: 0'u16 else: registry.remoteListenPort
   if peer.remoteListenPort > 0 and key in client.pexPeerFlags:
     client.pexPeerFlags[peerKey(peer.ip, peer.remoteListenPort)] = client.pexPeerFlags[key]
 
@@ -4697,6 +4757,8 @@ proc receiveMetainfo(client: TorrentClient, raw: string, now: float): CpsVoidFut
   client.metadataWindow = nil
   client.metadataExchange = nil
   client.isPrivate = client.metainfo.info.isPrivate
+  if not client.isPrivate and client.metainfo.urlList.len > 0:
+    client.webSeeds = webSeedSources(client.metainfo, client.config.seedKinds)
   client.configureTrackerList(embedded = false)
   client.applyPrivateProtocolGating()
   client.wakePex()
@@ -4986,7 +5048,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       if not peer.slotRotated and not peer.closedByPolicy and
          peer.bytesDownloaded == 0 and peer.bytesUploaded == 0 and
          not client.peerIpBlocked(peer.ip) and
-         peer.source != srcHolepunch and
+         peer.source != srcHolepunch and peer.transport != ptWebRtc and
          not (peer.duringRendezvous and peer.dialingUtp) and
          key notin client.utpReconnectInProgress:
         client.failedOn(client.swarmFor(peer.infoHash))[key] = epochTime()
@@ -5018,7 +5080,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
           client.utpReconnectState.del(key)
           discard client.queuePeerIfNeeded(disconnPeerIp, disconnPeerPort,
             snap.source, snap.pexFlags and (not uint8(pexUtp)), snap.swarm, tcpOnly = true)
-      elif retryRoute and (failedDial or client.pieceMgr == nil):
+      elif retryRoute and peer.transport != ptWebRtc and (failedDial or client.pieceMgr == nil):
         discard client.queuePeerIfNeeded(disconnPeerIp, disconnPeerPort,
           other.source, other.flags, other.swarm)
     if client.metadataWindow != nil:
@@ -5659,7 +5721,7 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
       # Capture the event and byte counts together. A magnet still fetching
       # metadata is a leecher even though its total size is unknown.
       params = client.trackerParams(swarm)
-      params.publicEndpointsOnly = route.exchanged
+      params.publicEndpointsOnly = route.exchanged or client.metainfo.sourceTrackerOnly(url)
       params.ipv6 = ipv6
       if client.pieceMgr != nil:
         params.downloaded = client.payloadBytesReceived
@@ -5755,7 +5817,8 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
       try:
         if client.activeRoute(route):
           for tp in response.peers:
-            if route.exchanged and not publicTrackerAddress(tp.ip): continue
+            if (route.exchanged or client.metainfo.sourceTrackerOnly(url)) and
+                not publicTrackerAddress(tp.ip): continue
             if client.queuePeerIfNeeded(tp.ip, tp.port, srcTracker, swarm = swarm):
               inc added
       finally:
@@ -6015,6 +6078,8 @@ proc closeTracker(url: string, params: AnnounceParams, complete: bool,
     # Cancel the transport-aware announce view, never its CPS parent.
     if request != nil and not request.finished: request.cancel()
 
+when defined(cpsWebTorrent):
+  include "./private/webtorrent_session.nim.inc"
 include "./private/tracker_session.nim.inc"
 
 proc trackerScrapeLoop(client: TorrentClient, delay = TrackerScrapeSeconds): CpsVoidFuture =
@@ -6030,13 +6095,13 @@ proc stopTrackers(client: TorrentClient, params: AnnounceParams): CpsVoidFuture 
   withSpinLock(client.trackerLock):
     for swarm in SwarmRoute:
       for tr in client.trackerSwarms[swarm].values:
-        if tr.announced: targets.add(tr)
+        if tr.announced and not tr.url.isWebSocketTracker: targets.add(tr)
   var closing: seq[CpsVoidFuture] = @[]
   for target in targets:
     var finalParams = params
     finalParams.infoHash = target.infoHash
     finalParams.trackerId = target.trackerId
-    finalParams.publicEndpointsOnly = target.exchanged
+    finalParams.publicEndpointsOnly = target.exchanged or client.metainfo.sourceTrackerOnly(target.url)
     closing.add(closeTracker(target.url, finalParams, downloaded and not target.completionSent,
       client.shutdownSignal))
   # Every route owns its deadline. Cancelling the CPS wrapper could skip
@@ -7263,7 +7328,7 @@ proc handleIncomingPeer*(client: TorrentClient, stream: AsyncStream,
   ## A shared listener passes the selected MSE mode and the original
   ## uTP SYN time when its routing handshake wraps the transport.
   if client.metadataProbe or client.config.route.isProxied or client.state notin {csDownloading, csSeeding} or
-     (transport == ptUtp and not client.config.enableUtp) or
+     transport == ptWebRtc or (transport == ptUtp and not client.config.enableUtp) or
      not client.supportsPeerFamily(unmapIpv4(ip)) or client.peerIpBlocked(ip):
     stream.close()
     return
@@ -7523,7 +7588,8 @@ proc fetchWebRange(client: TorrentClient, r: WebSeedRange, pi, generation: int,
       if active and not reused:
         conn.close()
         client.webSeedConn = nil
-        opening = openWebSeedConn(r.url, route = client.config.route)
+        opening = openWebSeedConn(r.url, route = client.config.route,
+          publicOnly = client.metainfo.trackersFromMagnet, filter = client.config.peerFilter)
         client.webSeedOpening = opening
     finally:
       unlock(client.mtx)
@@ -7687,6 +7753,9 @@ proc downloadWebPiece(client: TorrentClient, ws: WebSeed,
 
 proc webSeedLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
   ## One reserved piece at a time, with the mutex released for HTTP I/O.
+  if client.metadataExchange != nil and client.metainfo.urlList.len > 0:
+    # The file base and private flag must come from verified metadata.
+    await client.routesKnown
   if client.webSeeds.len == 0: return
   client.webSeedWake = newAsyncEvent()
   while client.state in {csDownloading, csSeeding}:
@@ -8063,7 +8132,8 @@ proc sendSwarmPex(client: TorrentClient, swarm: SwarmRoute, round: var PexRound)
   for peer in client.activePeers:
     # A transport can be active while pekConnected is still queued.
     # Let that event enqueue the initial availability message first.
-    if not peer.wasConnected or client.swarmFor(peer.infoHash) != swarm: continue
+    if not peer.wasConnected or peer.transport == ptWebRtc or
+        client.swarmFor(peer.infoHash) != swarm: continue
     let port = peer.holepunchPort
     if port != 0 and peer.ip != "incoming":
       current.entries[(peer.ip, port)] = client.pexFlagsFor(peer)
@@ -8322,12 +8392,18 @@ proc mapPorts(client: TorrentClient, discovery: CpsVoidFuture): CpsVoidFuture {.
   if client.mappingAllowed and client.natMgr.mappings.len > 0:
     discard startRenewal(client.natMgr)
 
+include "./private/magnet_session.nim.inc"
+
 proc prepareSession(client: TorrentClient): CpsVoidFuture {.cps.} =
   if client.state != csStarting: return
+  if client.magnetSource != nil:
+    await client.resolveExactSources()
+    if client.state != csStarting: return
   # Do not lose the only announcement for five minutes while verifying
   # storage. Packets wait in this client's bounded inbox until activation.
   if client.config.sharedLsd != nil: discard client.registerLsd()
-  if client.config.metadataOnly and client.pieceMgr != nil:
+  if client.config.metadataOnly and (client.pieceMgr != nil or
+      (client.metadataExchange == nil and client.rawInfoDict.len > 0)):
     discard client.events.trySend(ClientEvent(kind: cekStarted))
     discard client.events.trySend(ClientEvent(kind: cekMetadataReady))
     client.stop()

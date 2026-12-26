@@ -58,16 +58,22 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#HolepunchMsg" title="HolepunchMsg = object
+      <li><a class="reference" href="#HolepunchExchange" title="HolepunchExchange = object
+  requests*, connects*, declines*, invitations*, directWins*: int
+  probes*, probeConnects*, probeDeclines*, probeSuccesses*: int">HolepunchExchange</a></li>
+<li><a class="reference" href="#HolepunchMsg" title="HolepunchMsg = object
   msgType*: uint8
   addrType*: uint8
   ip*: string                ## Dotted-quad IPv4 or colon-hex IPv6
   port*: uint16
   errCode*: uint32">HolepunchMsg</a></li>
+<li><a class="reference" href="#HolepunchRoute" title="HolepunchRoute = tuple[via: RelayRef, swarm: SwarmHash, probe: bool]">HolepunchRoute</a></li>
 <li><a class="reference" href="#HolepunchState" title="HolepunchState = object
   attempts*: int             ## Rendezvous requests sent and new invitations accepted.
   successes*: int            ## Coordinated uTP connections that completed the peer handshake.
+  exchange*: HolepunchExchange
   lastError*: string">HolepunchState</a></li>
+<li><a class="reference" href="#RelayRef" title="RelayRef = tuple[key: string, generation: uint32]">RelayRef</a></li>
 
     </ul>
   </details>
@@ -89,9 +95,11 @@
 <li><a class="reference" href="#HpErrNotConnected" title="HpErrNotConnected = 0x00000002'u32">HpErrNotConnected</a></li>
 <li><a class="reference" href="#HpError" title="HpError = 0x02'u8">HpError</a></li>
 <li><a class="reference" href="#HpRendezvous" title="HpRendezvous = 0x00'u8">HpRendezvous</a></li>
+<li><a class="reference" href="#IncomingConnectGraceSec" title="IncomingConnectGraceSec = 2.0">IncomingConnectGraceSec</a></li>
 <li><a class="reference" href="#MaxBackoffSec" title="MaxBackoffSec = 600.0">MaxBackoffSec</a></li>
 <li><a class="reference" href="#MaxCandidatesPerCycle" title="MaxCandidatesPerCycle = 3">MaxCandidatesPerCycle</a></li>
 <li><a class="reference" href="#MaxRelaysPerTarget" title="MaxRelaysPerTarget = 6">MaxRelaysPerTarget</a></li>
+<li><a class="reference" href="#RelayResponseSec" title="RelayResponseSec = 5.0">RelayResponseSec</a></li>
 <li><a class="reference" href="#UtHolepunchName" title="UtHolepunchName = &quot;ut_holepunch&quot;">UtHolepunchName</a></li>
 
     </ul>
@@ -101,8 +109,22 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">cleanupExpired
-  <li><a class="reference" href="#cleanupExpired%2CHolepunchState" title="cleanupExpired(hp: var HolepunchState)">cleanupExpired(hp: var HolepunchState)</a></li>
+      <ul class="simple nested-toc-section">activeIntroduction
+  <li><a class="reference" href="#activeIntroduction%2CHolepunchState%2Cstring" title="activeIntroduction(hp: HolepunchState; key: string): HolepunchRoute">activeIntroduction(hp: HolepunchState; key: string): HolepunchRoute</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">claimDeferredConnect
+  <li><a class="reference" href="#claimDeferredConnect%2CHolepunchState%2Cstring%2Cfloat" title="claimDeferredConnect(hp: var HolepunchState; key: string; now = epochTime();
+                     acceptedAt = 0.0): bool">claimDeferredConnect(hp: var HolepunchState; key: string; now = epochTime();
+                     acceptedAt = 0.0): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">claimDhtDial
+  <li><a class="reference" href="#claimDhtDial%2CHolepunchState%2Cstring%2CSwarmHash" title="claimDhtDial(hp: var HolepunchState; key: string; swarm: SwarmHash): bool">claimDhtDial(hp: var HolepunchState; key: string; swarm: SwarmHash): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">cleanupExpired
+  <li><a class="reference" href="#cleanupExpired%2CHolepunchState" title="cleanupExpired(hp: var HolepunchState; now = epochTime())">cleanupExpired(hp: var HolepunchState; now = epochTime())</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">clearExpected
@@ -125,6 +147,10 @@
   <li><a class="reference" href="#decodeHolepunchMsg%2Cstring" title="decodeHolepunchMsg(data: string): HolepunchMsg">decodeHolepunchMsg(data: string): HolepunchMsg</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">dropDeferredConnect
+  <li><a class="reference" href="#dropDeferredConnect%2CHolepunchState%2Cstring" title="dropDeferredConnect(hp: var HolepunchState; key: string)">dropDeferredConnect(hp: var HolepunchState; key: string)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">encodeHolepunchMsg
   <li><a class="reference" href="#encodeHolepunchMsg%2CHolepunchMsg" title="encodeHolepunchMsg(msg: HolepunchMsg): string">encodeHolepunchMsg(msg: HolepunchMsg): string</a></li>
 
@@ -137,16 +163,57 @@
   <li><a class="reference" href="#errorName%2Cuint32" title="errorName(code: uint32): string">errorName(code: uint32): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">expectedFrom
+  <li><a class="reference" href="#expectedFrom%2CHolepunchState%2Cstring%2Cstring" title="expectedFrom(hp: HolepunchState; key, relay: string; nowTs = epochTime()): bool">expectedFrom(hp: HolepunchState; key, relay: string; nowTs = epochTime()): bool</a></li>
+<li><a class="reference" href="#expectedFrom%2CHolepunchState%2Cstring%2CRelayRef" title="expectedFrom(hp: HolepunchState; key: string; via: RelayRef; nowTs = epochTime()): bool">expectedFrom(hp: HolepunchState; key: string; via: RelayRef; nowTs = epochTime()): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">expectedIncoming
+  <li><a class="reference" href="#expectedIncoming%2CHolepunchState%2Cstring%2Cfloat" title="expectedIncoming(hp: HolepunchState; key: string; syn: float; now = epochTime()): bool">expectedIncoming(hp: HolepunchState; key: string; syn: float; now = epochTime()): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">expectedOn
+  <li><a class="reference" href="#expectedOn%2CHolepunchState%2Cstring%2CSwarmHash" title="expectedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool">expectedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">forgetRelay
   <li><a class="reference" href="#forgetRelay%2CHolepunchState%2Cstring" title="forgetRelay(hp: var HolepunchState; key: string)">forgetRelay(hp: var HolepunchState; key: string)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">handoffDial
+  <li><a class="reference" href="#handoffDial%2CHolepunchState%2Cstring%2CSwarmHash%2Cuint32%2Cbool" title="handoffDial(hp: var HolepunchState; key: string; swarm: SwarmHash;
+            generation: uint32; dht: bool)">handoffDial(hp: var HolepunchState; key: string; swarm: SwarmHash;
+            generation: uint32; dht: bool)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">hasRelay
   <li><a class="reference" href="#hasRelay%2CHolepunchState%2Cstring" title="hasRelay(hp: HolepunchState; targetKey: string): bool">hasRelay(hp: HolepunchState; targetKey: string): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">hasRelayWork
+  <li><a class="reference" href="#hasRelayWork%2CHolepunchState%2Cstring%2Cfloat" title="hasRelayWork(hp: HolepunchState; relay: string; nowTs: float): bool">hasRelayWork(hp: HolepunchState; relay: string; nowTs: float): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">hasRoute
+  <li><a class="reference" href="#hasRoute%2CHolepunchState%2Cstring%2Cstring" title="hasRoute(hp: HolepunchState; targetKey, relayKey: string): bool">hasRoute(hp: HolepunchState; targetKey, relayKey: string): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">initHolepunchState
   <li><a class="reference" href="#initHolepunchState" title="initHolepunchState(): HolepunchState">initHolepunchState(): HolepunchState</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">introducedOn
+  <li><a class="reference" href="#introducedOn%2CHolepunchState%2Cstring%2CSwarmHash" title="introducedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool">introducedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">introducer
+  <li><a class="reference" href="#introducer%2CHolepunchState%2Cstring" title="introducer(hp: HolepunchState; key: string): RelayRef">introducer(hp: HolepunchState; key: string): RelayRef</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">introductionWindow
+  <li><a class="reference" href="#introductionWindow%2CHolepunchState%2Cstring%2CSwarmHash" title="introductionWindow(hp: HolepunchState; key: string; swarm: SwarmHash;
+                   now = epochTime()): tuple[since, until: float]">introductionWindow(hp: HolepunchState; key: string; swarm: SwarmHash;
+                   now = epochTime()): tuple[since, until: float]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">isBackedOff
@@ -155,7 +222,7 @@
 
 </ul>
 <ul class="simple nested-toc-section">isExpected
-  <li><a class="reference" href="#isExpected%2CHolepunchState%2Cstring" title="isExpected(hp: HolepunchState; key: string): bool">isExpected(hp: HolepunchState; key: string): bool</a></li>
+  <li><a class="reference" href="#isExpected%2CHolepunchState%2Cstring" title="isExpected(hp: HolepunchState; key: string; nowTs = epochTime()): bool">isExpected(hp: HolepunchState; key: string; nowTs = epochTime()): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">isInFlight
@@ -163,31 +230,62 @@
 
 </ul>
 <ul class="simple nested-toc-section">markInFlight
-  <li><a class="reference" href="#markInFlight%2CHolepunchState%2Cstring" title="markInFlight(hp: var HolepunchState; key: string)">markInFlight(hp: var HolepunchState; key: string)</a></li>
+  <li><a class="reference" href="#markInFlight%2CHolepunchState%2Cstring%2Cfloat" title="markInFlight(hp: var HolepunchState; key: string; nowTs = epochTime();
+             via = default(RelayRef); swarm = default(SwarmHash); since = 0.0)">markInFlight(hp: var HolepunchState; key: string; nowTs = epochTime();
+             via = default(RelayRef); swarm = default(SwarmHash); since = 0.0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">mayRequest
+  <li><a class="reference" href="#mayRequest%2CHolepunchState%2Cstring%2Cstring%2Cfloat" title="mayRequest(hp: HolepunchState; target, relay: string; now: float; blind = false): bool">mayRequest(hp: HolepunchState; target, relay: string; now: float; blind = false): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">needsConfirmation
+  <li><a class="reference" href="#needsConfirmation%2CHolepunchState%2Cstring" title="needsConfirmation(hp: HolepunchState; key: string): bool">needsConfirmation(hp: HolepunchState; key: string): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordAttempt
-  <li><a class="reference" href="#recordAttempt%2CHolepunchState%2Cstring%2Cstring" title="recordAttempt(hp: var HolepunchState; key: string; relayKey = &quot;&quot;)">recordAttempt(hp: var HolepunchState; key: string; relayKey = &quot;&quot;)</a></li>
+  <li><a class="reference" href="#recordAttempt%2CHolepunchState%2Cstring%2Cstring%2Cuint32" title="recordAttempt(hp: var HolepunchState; key: string; relayKey = &quot;&quot;;
+              nowTs = epochTime(); generation = 0'u32;
+              swarm = default(SwarmHash); unconfirmed = false)">recordAttempt(hp: var HolepunchState; key: string; relayKey = &quot;&quot;;
+              nowTs = epochTime(); generation = 0'u32;
+              swarm = default(SwarmHash); unconfirmed = false)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordDisconnect
-  <li><a class="reference" href="#recordDisconnect%2CHolepunchState%2Cstring" title="recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false)">recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false)</a></li>
+  <li><a class="reference" href="#recordDisconnect%2CHolepunchState%2Cstring%2Cstring" title="recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false;
+                 introducedBy = &quot;&quot;; nowTs = epochTime())">recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false;
+                 introducedBy = &quot;&quot;; nowTs = epochTime())</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordError
-  <li><a class="reference" href="#recordError%2CHolepunchState%2Cstring%2Cuint32" title="recordError(hp: var HolepunchState; key: string; errCode: uint32)">recordError(hp: var HolepunchState; key: string; errCode: uint32)</a></li>
+  <li><a class="reference" href="#recordError%2CHolepunchState%2Cstring%2Cuint32" title="recordError(hp: var HolepunchState; key: string; errCode: uint32;
+            nowTs = epochTime())">recordError(hp: var HolepunchState; key: string; errCode: uint32;
+            nowTs = epochTime())</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordRelay
-  <li><a class="reference" href="#recordRelay%2CHolepunchState%2Cstring%2Cstring" title="recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string)">recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string)</a></li>
+  <li><a class="reference" href="#recordRelay%2CHolepunchState%2Cstring%2Cstring" title="recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string;
+            nowTs = epochTime())">recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string;
+            nowTs = epochTime())</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordSuccess
   <li><a class="reference" href="#recordSuccess%2CHolepunchState%2Cstring" title="recordSuccess(hp: var HolepunchState; key: string)">recordSuccess(hp: var HolepunchState; key: string)</a></li>
+<li><a class="reference" href="#recordSuccess%2CHolepunchState%2Cstring%2Cbool" title="recordSuccess(hp: var HolepunchState; key: string; fromProbe: bool)">recordSuccess(hp: var HolepunchState; key: string; fromProbe: bool)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">relayError
-  <li><a class="reference" href="#relayError%2CHolepunchState%2Cstring%2Cstring%2Cuint32" title="relayError(hp: var HolepunchState; key, relay: string; code: uint32)">relayError(hp: var HolepunchState; key, relay: string; code: uint32)</a></li>
+  <li><a class="reference" href="#relayError%2CHolepunchState%2Cstring%2Cstring%2Cuint32" title="relayError(hp: var HolepunchState; key, relay: string; code: uint32;
+           nowTs = epochTime())">relayError(hp: var HolepunchState; key, relay: string; code: uint32;
+           nowTs = epochTime())</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">rememberConnect
+  <li><a class="reference" href="#rememberConnect%2CHolepunchState%2Cstring%2CRelayRef%2CSwarmHash%2Cfloat%2Cfloat" title="rememberConnect(hp: var HolepunchState; key: string; via: RelayRef;
+                swarm: SwarmHash; received: float; now = epochTime();
+                relayStarted = 0.0)">rememberConnect(hp: var HolepunchState; key: string; via: RelayRef;
+                swarm: SwarmHash; received: float; now = epochTime();
+                relayStarted = 0.0)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">removeRelay
@@ -202,6 +300,30 @@
   <li><a class="reference" href="#rendezvousMsg%2Cstring%2Cuint16" title="rendezvousMsg(ip: string; port: uint16): HolepunchMsg">rendezvousMsg(ip: string; port: uint16): HolepunchMsg</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">retireTransport
+  <li><a class="reference" href="#retireTransport%2CHolepunchState%2Cstring%2Cuint32%2Cfloat" title="retireTransport(hp: var HolepunchState; key: string; generation: uint32;
+                now = epochTime(); closedAt = 0.0)">retireTransport(hp: var HolepunchState; key: string; generation: uint32;
+                now = epochTime(); closedAt = 0.0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">reusedEndpoint
+  <li><a class="reference" href="#reusedEndpoint%2CHolepunchState%2Cstring%2Cfloat" title="reusedEndpoint(hp: HolepunchState; key: string; received: float;
+               now = epochTime()): bool">reusedEndpoint(hp: HolepunchState; key: string; received: float;
+               now = epochTime()): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">solicitedConnect
+  <li><a class="reference" href="#solicitedConnect%2CHolepunchState%2Cstring%2CRelayRef%2CSwarmHash%2Cfloat%2Cfloat" title="solicitedConnect(hp: HolepunchState; key: string; via: RelayRef;
+                 swarm: SwarmHash; received, now: float): bool">solicitedConnect(hp: HolepunchState; key: string; via: RelayRef;
+                 swarm: SwarmHash; received, now: float): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">takeDeferredConnects
+  <li><a class="reference" href="#takeDeferredConnects%2CHolepunchState%2Cstring%2Cfloat" title="takeDeferredConnects(hp: var HolepunchState; key: string; now = epochTime();
+                     acceptedAt = 0.0): seq[HolepunchRoute]">takeDeferredConnects(hp: var HolepunchState; key: string; now = epochTime();
+                     acceptedAt = 0.0): seq[HolepunchRoute]</a></li>
+
+</ul>
 
     </ul>
   </details>
@@ -210,8 +332,18 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#15" id="65">Iterators</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">relaysFor
-  <li><a class="reference" href="#relaysFor.i%2CHolepunchState%2Cstring" title="relaysFor(hp: HolepunchState; targetKey: string): string">relaysFor(hp: HolepunchState; targetKey: string): string</a></li>
+      <ul class="simple nested-toc-section">confirmedIntroductions
+  <li><a class="reference" href="#confirmedIntroductions.i%2CHolepunchState%2Cfloat" title="confirmedIntroductions(hp: HolepunchState; now: float): tuple[key: string,
+    swarm: SwarmHash]">confirmedIntroductions(hp: HolepunchState; now: float): tuple[key: string,
+    swarm: SwarmHash]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">relaysFor
+  <li><a class="reference" href="#relaysFor.i%2CHolepunchState%2Cstring" title="relaysFor(hp: HolepunchState; targetKey: string; nowTs = Inf): string">relaysFor(hp: HolepunchState; targetKey: string; nowTs = Inf): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">relayTargets
+  <li><a class="reference" href="#relayTargets.i%2CHolepunchState" title="relayTargets(hp: var HolepunchState): string">relayTargets(hp: var HolepunchState): string</a></li>
 
 </ul>
 
@@ -238,7 +370,17 @@ Remove all hole-punch state for the target endpoint.</p>
 <div class="section" id="7">
   <h1><a class="toc-backref" href="#7">Types</a></h1>
   <dl class="item">
-    <div id="HolepunchMsg">
+    <div id="HolepunchExchange">
+  <dt><pre><a href="holepunch.html#HolepunchExchange"><span class="Identifier">HolepunchExchange</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">requests</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">connects</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">declines</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">invitations</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">directWins</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">probes</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">probeConnects</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">probeDeclines</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">probeSuccesses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <dd>
+
+    Session counters, with no endpoint or peer identity. A request is queued locally. A reply is counted only if matched to that request. Probes are the subset sent for a DHT target without a PEX hint.
+
+  </dd>
+</div>
+<div id="HolepunchMsg">
   <dt><pre><a href="holepunch.html#HolepunchMsg"><span class="Identifier">HolepunchMsg</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">msgType</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>
   <span class="Identifier">addrType</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>
@@ -251,14 +393,31 @@ Remove all hole-punch state for the target endpoint.</p>
 
   </dd>
 </div>
+<div id="HolepunchRoute">
+  <dt><pre><a href="holepunch.html#HolepunchRoute"><span class="Identifier">HolepunchRoute</span></a> <span class="Other">=</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">via</span><span class="Other">:</span> <a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a><span class="Other">,</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">,</span> <span class="Identifier">probe</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">]</span></pre></dt>
+  <dd>
+
+    Immutable evidence copied to the winning connection, independent of the scheduler's endpoint, retry and relay lifetimes.
+
+  </dd>
+</div>
 <div id="HolepunchState">
   <dt><pre><a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">attempts</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Rendezvous requests sent and new invitations accepted.</span>
   <span class="Identifier">successes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>            <span class="Comment">## Coordinated uTP connections that completed the peer handshake.</span>
+  <span class="Identifier">exchange</span><span class="Operator">*</span><span class="Other">:</span> <a href="holepunch.html#HolepunchExchange"><span class="Identifier">HolepunchExchange</span></a>
   <span class="Identifier">lastError</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
   <dd>
 
 
+
+  </dd>
+</div>
+<div id="RelayRef">
+  <dt><pre><a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a> <span class="Other">=</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">generation</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">]</span></pre></dt>
+  <dd>
+
+    An endpoint can reconnect while the introduced peer is handshaking. Only the original control connection may take credit.
 
   </dd>
 </div>
@@ -372,6 +531,14 @@ Remove all hole-punch state for the target endpoint.</p>
 
   </dd>
 </div>
+<div id="IncomingConnectGraceSec">
+  <dt><pre><a href="holepunch.html#IncomingConnectGraceSec"><span class="Identifier">IncomingConnectGraceSec</span></a> <span class="Other">=</span> <span class="FloatNumber">2.0</span></pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
 <div id="MaxBackoffSec">
   <dt><pre><a href="holepunch.html#MaxBackoffSec"><span class="Identifier">MaxBackoffSec</span></a> <span class="Other">=</span> <span class="FloatNumber">600.0</span></pre></dt>
   <dd>
@@ -396,6 +563,14 @@ Remove all hole-punch state for the target endpoint.</p>
 
   </dd>
 </div>
+<div id="RelayResponseSec">
+  <dt><pre><a href="holepunch.html#RelayResponseSec"><span class="Identifier">RelayResponseSec</span></a> <span class="Other">=</span> <span class="FloatNumber">5.0</span></pre></dt>
+  <dd>
+
+    Wait one scheduler cycle before trying another relay
+
+  </dd>
+</div>
 <div id="UtHolepunchName">
   <dt><pre><a href="holepunch.html#UtHolepunchName"><span class="Identifier">UtHolepunchName</span></a> <span class="Other">=</span> <span class="StringLit">&quot;ut_holepunch&quot;</span></pre></dt>
   <dd>
@@ -410,10 +585,47 @@ Remove all hole-punch state for the target endpoint.</p>
 <div class="section" id="12">
   <h1><a class="toc-backref" href="#12">Procs</a></h1>
   <dl class="item">
-    <div id="cleanupExpired-procs-all">
+    <div id="activeIntroduction-procs-all">
+  <div id="activeIntroduction,HolepunchState,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#activeIntroduction%2CHolepunchState%2Cstring"><span class="Identifier">activeIntroduction</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="holepunch.html#HolepunchRoute"><span class="Identifier">HolepunchRoute</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Snapshot the introducer and swarm for the current transport only.
+
+  </dd>
+</div>
+
+</div>
+<div id="claimDeferredConnect-procs-all">
+  <div id="claimDeferredConnect,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#claimDeferredConnect%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">claimDeferredConnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                          <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">acceptedAt</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Claim an invitation when only one wire swarm is possible.
+
+  </dd>
+</div>
+
+</div>
+<div id="claimDhtDial-procs-all">
+  <div id="claimDhtDial,HolepunchState,string,SwarmHash">
+  <dt><pre><span class="Keyword">proc</span> <a href="#claimDhtDial%2CHolepunchState%2Cstring%2CSwarmHash"><span class="Identifier">claimDhtDial</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A fresh request, failed relay, expired attempt or other swarm cannot inherit the old handshake statistic.
+
+  </dd>
+</div>
+
+</div>
+<div id="cleanupExpired-procs-all">
   <div id="cleanupExpired,HolepunchState">
-  <dt><pre><span class="Keyword">proc</span> <a href="#cleanupExpired%2CHolepunchState"><span class="Identifier">cleanupExpired</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#cleanupExpired%2CHolepunchState"><span class="Identifier">cleanupExpired</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Remove stale entries to prevent unbounded table growth. Call periodically (e.g., every 60s).
@@ -481,6 +693,18 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 
 </div>
+<div id="dropDeferredConnect-procs-all">
+  <div id="dropDeferredConnect,HolepunchState,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#dropDeferredConnect%2CHolepunchState%2Cstring"><span class="Identifier">dropDeferredConnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Discard the pending invitation on endpoint reuse, including a TCP dial.
+
+  </dd>
+</div>
+
+</div>
 <div id="encodeHolepunchMsg-procs-all">
   <div id="encodeHolepunchMsg,HolepunchMsg">
   <dt><pre><span class="Keyword">proc</span> <a href="#encodeHolepunchMsg%2CHolepunchMsg"><span class="Identifier">encodeHolepunchMsg</span></a><span class="Other">(</span><span class="Identifier">msg</span><span class="Other">:</span> <a href="holepunch.html#HolepunchMsg"><span class="Identifier">HolepunchMsg</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span>
@@ -516,13 +740,73 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 
 </div>
+<div id="expectedFrom-procs-all">
+  <div id="expectedFrom,HolepunchState,string,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#expectedFrom%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">expectedFrom</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">,</span> <span class="Identifier">relay</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True only for the relay currently handling a live rendezvous request.
+
+  </dd>
+</div>
+<div id="expectedFrom,HolepunchState,string,RelayRef">
+  <dt><pre><span class="Keyword">proc</span> <a href="#expectedFrom%2CHolepunchState%2Cstring%2CRelayRef"><span class="Identifier">expectedFrom</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">via</span><span class="Other">:</span> <a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a><span class="Other">;</span>
+                  <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A replacement connection at the same endpoint cannot answer an older request.
+
+  </dd>
+</div>
+
+</div>
+<div id="expectedIncoming-procs-all">
+  <div id="expectedIncoming,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#expectedIncoming%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">expectedIncoming</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">syn</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span>
+                      <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A slow routing handshake must not inherit a later rendezvous.
+
+  </dd>
+</div>
+
+</div>
+<div id="expectedOn-procs-all">
+  <div id="expectedOn,HolepunchState,string,SwarmHash">
+  <dt><pre><span class="Keyword">proc</span> <a href="#expectedOn%2CHolepunchState%2Cstring%2CSwarmHash"><span class="Identifier">expectedOn</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Check whether a live rendezvous targets this endpoint and wire swarm.
+
+  </dd>
+</div>
+
+</div>
 <div id="forgetRelay-procs-all">
   <div id="forgetRelay,HolepunchState,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#forgetRelay%2CHolepunchState%2Cstring"><span class="Identifier">forgetRelay</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Release pending routes when a peer disconnects or disables BEP 55. The inverse index only visits targets that this peer advertised.
+    Release pending routes when a peer disconnects or disables BEP 55. An unadvertised DHT request has no inverse PEX entry.
+
+  </dd>
+</div>
+
+</div>
+<div id="handoffDial-procs-all">
+  <div id="handoffDial,HolepunchState,string,SwarmHash,uint32,bool">
+  <dt><pre><span class="Keyword">proc</span> <a href="#handoffDial%2CHolepunchState%2Cstring%2CSwarmHash%2Cuint32%2Cbool"><span class="Identifier">handoffDial</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">;</span>
+                 <span class="Identifier">generation</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">dht</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A failed or crossed dial can finish before accept. Only that dial's own introduction may outlive its removal on this exact wire swarm.
 
   </dd>
 </div>
@@ -530,11 +814,35 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 <div id="hasRelay-procs-all">
   <div id="hasRelay,HolepunchState,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#hasRelay%2CHolepunchState%2Cstring"><span class="Identifier">hasRelay</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasRelay%2CHolepunchState%2Cstring"><span class="Identifier">hasRelay</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Whether any connected peer has advertised this endpoint.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasRelayWork-procs-all">
+  <div id="hasRelayWork,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasRelayWork%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">hasRelayWork</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">relay</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">nowTs</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Protect a control connection while it is arranging an introduction. A stale PEX hint alone must not pin an idle socket indefinitely.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasRoute-procs-all">
+  <div id="hasRoute,HolepunchState,string,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasRoute%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">hasRoute</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">,</span> <span class="Identifier">relayKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Include cooled down and rejected routes so guesses cannot bypass them.
 
   </dd>
 </div>
@@ -546,6 +854,43 @@ Remove all hole-punch state for the target endpoint.</p>
   <dd>
 
     Initialize holepunch state.
+
+  </dd>
+</div>
+
+</div>
+<div id="introducedOn-procs-all">
+  <div id="introducedOn,HolepunchState,string,SwarmHash">
+  <dt><pre><span class="Keyword">proc</span> <a href="#introducedOn%2CHolepunchState%2Cstring%2CSwarmHash"><span class="Identifier">introducedOn</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Check the wire identity that the relay used, even after it disconnected.
+
+  </dd>
+</div>
+
+</div>
+<div id="introducer-procs-all">
+  <div id="introducer,HolepunchState,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#introducer%2CHolepunchState%2Cstring"><span class="Identifier">introducer</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Retain attribution until the peer handshake even if CONNECT arrived late.
+
+  </dd>
+</div>
+
+</div>
+<div id="introductionWindow-procs-all">
+  <div id="introductionWindow,HolepunchState,string,SwarmHash">
+  <dt><pre><span class="Keyword">proc</span> <a href="#introductionWindow%2CHolepunchState%2Cstring%2CSwarmHash"><span class="Identifier">introductionWindow</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">;</span>
+                        <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">since</span><span class="Other">,</span> <span class="Identifier">until</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    SYN admission window for a confirmed relay message, without consuming the proof. A PEX hint or a rendezvous awaiting its reply grants nothing.
 
   </dd>
 </div>
@@ -574,8 +919,8 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 <div id="isExpected-procs-all">
   <div id="isExpected,HolepunchState,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#isExpected%2CHolepunchState%2Cstring"><span class="Identifier">isExpected</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#isExpected%2CHolepunchState%2Cstring"><span class="Identifier">isExpected</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Return whether a hole-punch response is expected.
@@ -597,9 +942,10 @@ Remove all hole-punch state for the target endpoint.</p>
 
 </div>
 <div id="markInFlight-procs-all">
-  <div id="markInFlight,HolepunchState,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#markInFlight%2CHolepunchState%2Cstring"><span class="Identifier">markInFlight</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="markInFlight,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#markInFlight%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">markInFlight</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span>
+                  <span class="Identifier">via</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">swarm</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">SwarmHash</span><span class="Other">)</span><span class="Other">;</span>
+                  <span class="Identifier">since</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Start the direct dial. A local rendezvous request already counted this attempt. Count a relay invitation on the responding side too.
@@ -608,26 +954,53 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 
 </div>
-<div id="recordAttempt-procs-all">
-  <div id="recordAttempt,HolepunchState,string,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#recordAttempt%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">recordAttempt</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">relayKey</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+<div id="mayRequest-procs-all">
+  <div id="mayRequest,HolepunchState,string,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#mayRequest%2CHolepunchState%2Cstring%2Cstring%2Cfloat"><span class="Identifier">mayRequest</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">,</span> <span class="Identifier">relay</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span>
+                <span class="Identifier">blind</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Record a rendezvous attempt. Applies exponential backoff per target.
+    Do not use this for CONNECTs, incoming SYNs or handshakes. A peer can legitimately ask for its own introduction during our quiet period.
+
+  </dd>
+</div>
+
+</div>
+<div id="needsConfirmation-procs-all">
+  <div id="needsConfirmation,HolepunchState,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#needsConfirmation%2CHolepunchState%2Cstring"><span class="Identifier">needsConfirmation</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A PEX hint selects a relay. Only a negotiated CONNECT confirms it introduced this endpoint. The reserved inbound slot is independent.
+
+  </dd>
+</div>
+
+</div>
+<div id="recordAttempt-procs-all">
+  <div id="recordAttempt,HolepunchState,string,string,uint32">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordAttempt%2CHolepunchState%2Cstring%2Cstring%2Cuint32"><span class="Identifier">recordAttempt</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">relayKey</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
+                   <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">generation</span> <span class="Other">=</span> <span class="DecNumber">0'u32</span><span class="Other">;</span>
+                   <span class="Identifier">swarm</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><span class="Identifier">SwarmHash</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">unconfirmed</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Rotate the chosen relay to the back and back it off independently.
 
   </dd>
 </div>
 
 </div>
 <div id="recordDisconnect-procs-all">
-  <div id="recordDisconnect,HolepunchState,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#recordDisconnect%2CHolepunchState%2Cstring"><span class="Identifier">recordDisconnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-                      <span class="Identifier">preserveAttempt</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <div id="recordDisconnect,HolepunchState,string,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordDisconnect%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">recordDisconnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                      <span class="Identifier">preserveAttempt</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">introducedBy</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
+                      <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Clean up all holepunch state for a disconnected peer.
+    Only a confirmed introduction starts a new quiet period at EOF. A crossed or failed dial still belongs to the pending rendezvous.
 
   </dd>
 </div>
@@ -635,8 +1008,9 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 <div id="recordError-procs-all">
   <div id="recordError,HolepunchState,string,uint32">
-  <dt><pre><span class="Keyword">proc</span> <a href="#recordError%2CHolepunchState%2Cstring%2Cuint32"><span class="Identifier">recordError</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">errCode</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordError%2CHolepunchState%2Cstring%2Cuint32"><span class="Identifier">recordError</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">errCode</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span>
+                 <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Record a holepunch error from a relay. Applies exponential backoff.
@@ -647,8 +1021,9 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 <div id="recordRelay-procs-all">
   <div id="recordRelay,HolepunchState,string,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#recordRelay%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">recordRelay</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">relayKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordRelay%2CHolepunchState%2Cstring%2Cstring"><span class="Identifier">recordRelay</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">relayKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                 <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Record that <tt class="docutils literal"><span class="pre"><span class="Identifier">relayKey</span></span></tt> can relay for <tt class="docutils literal"><span class="pre"><span class="Identifier">targetKey</span></span></tt>. Maintain both indexes, bounded by MaxRelaysPerTarget.
@@ -663,6 +1038,15 @@ Remove all hole-punch state for the target endpoint.</p>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
+    Complete the running attempt when no peer handoff is needed.
+
+  </dd>
+</div>
+<div id="recordSuccess,HolepunchState,string,bool">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordSuccess%2CHolepunchState%2Cstring%2Cbool"><span class="Identifier">recordSuccess</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">fromProbe</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
     Record a successful holepunch connection. Resets backoff state and removes relay mappings — we no longer need relay candidates for a target we've directly connected to.
 
   </dd>
@@ -671,11 +1055,25 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 <div id="relayError-procs-all">
   <div id="relayError,HolepunchState,string,string,uint32">
-  <dt><pre><span class="Keyword">proc</span> <a href="#relayError%2CHolepunchState%2Cstring%2Cstring%2Cuint32"><span class="Identifier">relayError</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">,</span> <span class="Identifier">relay</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">code</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#relayError%2CHolepunchState%2Cstring%2Cstring%2Cuint32"><span class="Identifier">relayError</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">,</span> <span class="Identifier">relay</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">code</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span>
+                <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Accept an error only from the relay selected for this live request. A stale relay must not hold up an independently advertised route.
+
+  </dd>
+</div>
+
+</div>
+<div id="rememberConnect-procs-all">
+  <div id="rememberConnect,HolepunchState,string,RelayRef,SwarmHash,float,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#rememberConnect%2CHolepunchState%2Cstring%2CRelayRef%2CSwarmHash%2Cfloat%2Cfloat"><span class="Identifier">rememberConnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">via</span><span class="Other">:</span> <a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a><span class="Other">;</span>
+                     <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">;</span> <span class="Identifier">received</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span> <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span>
+                     <span class="Identifier">relayStarted</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called only for a validated CONNECT. This must not authorize a dial, change peer limits or count a successful introduction.
 
   </dd>
 </div>
@@ -717,19 +1115,95 @@ Remove all hole-punch state for the target endpoint.</p>
 </div>
 
 </div>
+<div id="retireTransport-procs-all">
+  <div id="retireTransport,HolepunchState,string,uint32,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#retireTransport%2CHolepunchState%2Cstring%2Cuint32%2Cfloat"><span class="Identifier">retireTransport</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">generation</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span>
+                     <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">closedAt</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Keep ownership independent of the much shorter, user-visible event log.
+
+  </dd>
+</div>
+
+</div>
+<div id="reusedEndpoint-procs-all">
+  <div id="reusedEndpoint,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#reusedEndpoint%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">reusedEndpoint</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">received</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span>
+                    <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A queued CONNECT cannot cross a closed owner's boundary. Only an outstanding request can identify the old dial as this SYN's loser.
+
+  </dd>
+</div>
+
+</div>
+<div id="solicitedConnect-procs-all">
+  <div id="solicitedConnect,HolepunchState,string,RelayRef,SwarmHash,float,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#solicitedConnect%2CHolepunchState%2Cstring%2CRelayRef%2CSwarmHash%2Cfloat%2Cfloat"><span class="Identifier">solicitedConnect</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">via</span><span class="Other">:</span> <a href="holepunch.html#RelayRef"><span class="Identifier">RelayRef</span></a><span class="Other">;</span>
+                      <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">;</span> <span class="Identifier">received</span><span class="Other">,</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A queued message cannot answer a request sent after it arrived.
+
+  </dd>
+</div>
+
+</div>
+<div id="takeDeferredConnects-procs-all">
+  <div id="takeDeferredConnects,HolepunchState,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#takeDeferredConnects%2CHolepunchState%2Cstring%2Cfloat"><span class="Identifier">takeDeferredConnects</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                          <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">acceptedAt</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
+    <a href="holepunch.html#HolepunchRoute"><span class="Identifier">HolepunchRoute</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Hand off evidence once, after normal inbound uTP admission. Two introductions can refer to the distinct wire swarms of one hybrid.
+
+  </dd>
+</div>
+
+</div>
 
   </dl>
 </div>
 <div class="section" id="15">
   <h1><a class="toc-backref" href="#15">Iterators</a></h1>
   <dl class="item">
-    <div id="relaysFor-iterators-all">
+    <div id="confirmedIntroductions-iterators-all">
+  <div id="confirmedIntroductions.i,HolepunchState,float">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#confirmedIntroductions.i%2CHolepunchState%2Cfloat"><span class="Identifier">confirmedIntroductions</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span>
+    <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">swarm</span><span class="Other">:</span> <span class="Identifier">SwarmHash</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Pending CONNECTs that can still admit a new SYN when the listener changes policy. Never export an unanswered local rendezvous request.
+
+  </dd>
+</div>
+
+</div>
+<div id="relaysFor-iterators-all">
   <div id="relaysFor.i,HolepunchState,string">
-  <dt><pre><span class="Keyword">iterator</span> <a href="#relaysFor.i%2CHolepunchState%2Cstring"><span class="Identifier">relaysFor</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+  <dt><pre><span class="Keyword">iterator</span> <a href="#relaysFor.i%2CHolepunchState%2Cstring"><span class="Identifier">relaysFor</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">;</span> <span class="Identifier">targetKey</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">nowTs</span> <span class="Other">=</span> <span class="Identifier">Inf</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Yield all relay peer keys for a given target.
+    Spread simultaneous targets across the relays that advertised them. Stable ties preserve the per-target retry rotation. At most six entries.
+
+  </dd>
+</div>
+
+</div>
+<div id="relayTargets-iterators-all">
+  <div id="relayTargets.i,HolepunchState">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#relayTargets.i%2CHolepunchState"><span class="Identifier">relayTargets</span></a><span class="Other">(</span><span class="Identifier">hp</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Continue where the previous pass ran out of peer slots.
 
   </dd>
 </div>

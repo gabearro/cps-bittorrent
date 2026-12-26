@@ -16,6 +16,8 @@ import cps/io/buffered
 import cps/tls/client as tls
 import metainfo
 import network_route
+import magnet_fetch
+import peer_filter
 import ./private/http_redirect
 import ./private/verified_https
 
@@ -61,6 +63,8 @@ type
     closed*: bool
     pending: CpsFuture[string]
     route: NetworkRoute
+    publicOnly: bool
+    filter: PeerIpFilter
     redirectOpening: CpsFuture[WebSeedConn]
 
 proc newWebSeed*(url: string, kind = wskUrlList): WebSeed =
@@ -338,10 +342,26 @@ proc publishConnection(opened: CpsFuture[WebSeedConn], conn: WebSeedConn) =
     if opened.isCancelled: conn.close())
   opened.complete(conn)
 
-proc connectWebSeed(url: string, opened: CpsFuture[WebSeedConn], route: NetworkRoute): CpsVoidFuture {.cps.} =
+proc stopPublicDial(opened: CpsFuture[WebSeedConn], stop: CpsVoidFuture) =
+  opened.addCallback(proc() =
+    if opened.isCancelled and not stop.finished: stop.complete())
+
+proc connectWebSeed(url: string, opened: CpsFuture[WebSeedConn], route: NetworkRoute,
+                    publicOnly: bool, filter: PeerIpFilter): CpsVoidFuture {.cps.} =
   var stream: AsyncStream
   try:
     let pu = parseUrl(url)
+    if publicOnly:
+      if not pu.useTls or not validMagnetSourceUrl(url):
+        raise newException(WebSeedError, "Invalid public HTTPS web seed")
+      let abort = newCpsVoidFuture()
+      abort.ensureShared()
+      opened.stopPublicDial(abort)
+      stream = await openPublicStream(pu.host, pu.port, true, route, filter, abort)
+      opened.publishConnection(WebSeedConn(stream: stream, route: route, publicOnly: true,
+        filter: filter, reader: newBufferedReader(stream, 65536), hostHeader: pu.hostHeader,
+        useTls: true))
+      return
     if pu.useTls: requireVerifiedHttps()
     let connecting = route.routedTcpConnect(pu.host, pu.port)
     opened.cancelOnAbort(connecting)
@@ -360,13 +380,14 @@ proc connectWebSeed(url: string, opened: CpsFuture[WebSeedConn], route: NetworkR
     if stream != nil: stream.close()
     opened.fail(err)
 
-proc openWebSeedConn*(url: string, route: NetworkRoute = NetworkRoute()): CpsFuture[WebSeedConn] =
+proc openWebSeedConn*(url: string, route: NetworkRoute = NetworkRoute(),
+                      publicOnly = false, filter: PeerIpFilter = nil): CpsFuture[WebSeedConn] =
   ## Open a persistent HTTP/1.1 connection. Cancelling during DNS, TCP or TLS
   ## aborts the active operation and releases any socket it already acquired.
   result = newCpsFuture[WebSeedConn]()
   result.ensureShared()
   result.pinFutureRuntime()
-  discard connectWebSeed(url, result, route)
+  discard connectWebSeed(url, result, route, publicOnly, filter)
 
 proc parseStatusCode(statusLine: string): int =
   ## Extract status code from an HTTP status line without allocating a seq.
@@ -448,7 +469,7 @@ proc redirectWebSeed(conn: WebSeedConn, base: string, count: int): CpsFuture[str
     raise newException(WebSeedError, err.msg)
   if conn.closed: raise newException(ConnectionClosedError, "web seed connection closed")
   conn.stream.close()
-  conn.redirectOpening = openWebSeedConn(destination, conn.route)
+  conn.redirectOpening = openWebSeedConn(destination, conn.route, conn.publicOnly, conn.filter)
   let next = await conn.redirectOpening
   conn.redirectOpening = nil
   if conn.closed:

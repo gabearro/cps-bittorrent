@@ -12,9 +12,12 @@ import cps/io/streams
 import cps/io/tcp
 import cps/io/buffered
 import cps/io/timeouts
+when defined(cpsWebTorrent):
+  import cps/http/shared/webrtc
 import cps/concurrency/channels
 import cps/private/spinlock
 import peer_protocol
+from peerid import ClientIdentification
 import merkle
 import pieces
 import extensions
@@ -36,7 +39,6 @@ const
   UtpFallbackTimeoutMs* = 2000  ## uTP connect timeout before TCP fallback
   UtpPreferredTimeoutMs* = 5000 ## uTP connect timeout for peers known to support uTP (from PEX)
   ReadQuantum = BlockSize + 13  ## One normal PIECE frame including its header
-  ClientName = "NimCPS/0.1.0"
 
 proc canonicalPeerAddress*(ip: string, port: uint16): tuple[host, key: string] =
   ## Use the same IP spelling for per-host limits and endpoint lookups.
@@ -59,6 +61,7 @@ type
   TransportKind* = enum
     ptTcp
     ptUtp
+    ptWebRtc      ## Reliable, ordered WebRTC data channel over DTLS.
 
   PeerSource* = enum
     srcUnknown    ## Source not tracked
@@ -913,6 +916,9 @@ proc closeCarrier(peer: PeerConn, aborting: bool) =
   if aborting and peer.transport == ptUtp and carrier != nil and carrier of UtpStream:
     # A retired transfer on a shared manager must not keep retransmitting.
     UtpStream(carrier).abort()
+  when defined(cpsWebTorrent):
+    if aborting and carrier != nil and carrier of WebRtcStream:
+      WebRtcStream(carrier).abort()
   when defined(macosx):
     # Even on nonblocking TCP sockets the final close can wait in the kernel.
     # Release the extra reference only after the runtime has closed the stream.
@@ -1128,11 +1134,12 @@ proc sendExtHandshake(peer: PeerConn): CpsVoidFuture {.cps.} =
   ## Send BEP 10 extension handshake if peer supports it.
   if peer.peerSupportsExtensions:
     let extPayload: string = encodeExtHandshake(
-      peer.extensions, peer.localMetadataSize, peer.localUtpPort, MaxQueuedUploads, ClientName)
+      peer.extensions, peer.localMetadataSize, peer.localUtpPort, MaxQueuedUploads, ClientIdentification)
     await peer.sendMessage(extendedMsg(ExtHandshakeId, extPayload))
 
 proc performHandshake(peer: PeerConn, retryTransport: bool = false,
-                      timeoutMs: int = 15000): CpsFuture[string] {.cps.} =
+                      timeoutMs: int = 15000,
+                      expectedPeerId: array[20, byte] = default(array[20, byte])): CpsFuture[string] {.cps.} =
   ## Perform BitTorrent handshake. Returns "" on success, error message on failure.
   peer.connectionStep = stepHandshake
   try:
@@ -1162,6 +1169,8 @@ proc performHandshake(peer: PeerConn, retryTransport: bool = false,
     peer.trackWireDownload(HandshakeLength)
     if malformed.len > 0: raise newException(PeerHandshakeError, malformed)
     if not matches: return "info hash mismatch"
+    if peer.transport == ptWebRtc and hs.peerId != expectedPeerId:
+      return "WebTorrent peer ID differs from tracker signaling"
     peer.usingV2 = useV2
 
     # A hybrid responder can upgrade a v1 dial to its v2 route.
@@ -1255,7 +1264,8 @@ proc readLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
     of msgExtended:
       if msg.extId == ExtHandshakeId:
         peer.extensions.decodeExtHandshake(msg.extPayload)
-        peer.remoteListenPort = peer.extensions.remoteListenPort
+        if peer.transport != ptWebRtc:
+          peer.remoteListenPort = peer.extensions.remoteListenPort
         await peer.emitEvent(PeerEvent(kind: pekExtHandshake,
                                        extRegistry: peer.extensions))
       else:
@@ -1615,6 +1625,28 @@ proc run*(peer: PeerConn): CpsVoidFuture {.cps.} =
     if not peer.yieldedToIncoming:
       await peer.emitEvent(PeerEvent(kind: pekError, errMsg: e.msg))
 
+  peer.closeStream()
+  await peer.emitEvent(PeerEvent(kind: pekDisconnected))
+
+proc runWebTorrent*(peer: PeerConn, stream: AsyncStream,
+                    expectedPeerId: array[20, byte]): CpsVoidFuture {.cps.} =
+  ## Both WebTorrent roles can greet immediately. The data channel has
+  ## already authenticated the DTLS fingerprint and provides encryption.
+  ## Never redial its ephemeral ICE endpoint over TCP or uTP.
+  try:
+    peer.stream = stream
+    peer.checkDialOpen()
+    peer.transport = ptWebRtc
+    peer.reader = newBufferedReader(stream, ReadQuantum)
+    peer.state = psHandshaking
+    let reason = await peer.performHandshake(expectedPeerId = expectedPeerId)
+    if reason.len > 0: raise newException(AsyncIoError, reason)
+    peer.checkDialOpen()
+    await peer.emitEvent(PeerEvent(kind: pekConnected))
+    await raceCancel(readLoop(peer), writeLoop(peer), keepAliveLoop(peer))
+  except CatchableError as err:
+    peer.closeStream()
+    await peer.emitEvent(PeerEvent(kind: pekError, errMsg: err.msg))
   peer.closeStream()
   await peer.emitEvent(PeerEvent(kind: pekDisconnected))
 

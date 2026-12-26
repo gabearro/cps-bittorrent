@@ -1,0 +1,4 @@
+nimTitle	verified_https	cps/bittorrent/private/verified_https.html	module cps/bittorrent/private/verified_https		0
+nim	SupportsVerifiedHttps	cps/bittorrent/private/verified_https.html#SupportsVerifiedHttps	const SupportsVerifiedHttps		6
+nim	requireVerifiedHttps	cps/bittorrent/private/verified_https.html#requireVerifiedHttps	proc requireVerifiedHttps()		9
+nim	verifiedHttpsStream	cps/bittorrent/private/verified_https.html#verifiedHttpsStream,TcpStream,string	proc verifiedHttpsStream(socket: TcpStream; origin: string): TlsStream		15

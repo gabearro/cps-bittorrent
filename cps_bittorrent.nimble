@@ -1,4 +1,4 @@
-version = "1.0.1"
+version = "1.1.0"
 author = "Gabriel Arrouye"
 description = "BitTorrent client with DHT, uTP, trackers and disk storage for the CPS Nim runtime."
 license = "MIT"
@@ -6,8 +6,9 @@ srcDir = "src"
 skipDirs = @["tests", "examples", "benchmarks", ".github", "scripts"]
 
 requires "nim >= 2.0.0"
-requires "https://github.com/gabearro/cps-runtime == 2.0.2"
-requires "https://github.com/gabearro/cps-tls == 2.0.2"
+requires "https://github.com/gabearro/cps-runtime == 2.1.0"
+requires "https://github.com/gabearro/cps-tls == 2.1.0"
+requires "https://github.com/gabearro/cps-http == 2.1.0"
 
 task checkDocs, "Verify developer documentation coverage":
   exec "python3 scripts/check_dev_docs.py"
@@ -22,7 +23,7 @@ const offlineSuites = [
   "transfer", "lifecycle", "optimistic_verify", "optimistic_client", "scheduler", "unchoke", "tracker_timing", "tracker_addresses",
   "tracker_protocol", "scrape", "ipv6_canonical", "extract_ip_port", "udp_dualstack",
   "peer_priority", "peer_queue_filtering", "peer_filter", "peer_controls",
-  "magnet_peers", "httpseed", "network_route", "seeding", "tracker_control",
+  "magnet_peers", "magnet_fetch", "magnet_sources", "httpseed", "network_route", "seeding", "tracker_control",
   "tracker_exchange_interop", "protocol_preferences", "dht_sampling", "trackerless_pex", "lsd_interop",
   "peer_scheduling", "resource_scheduling", "dht_items", "dht_extensions",
   "pex_ipv6", "pex_utp_flag", "peer_race_loops", "peer_close", "holepunch", "holepunch_validation", "holepunch_client",
@@ -41,6 +42,12 @@ task test, "Run deterministic and loopback BitTorrent tests":
   for suite in offlineSuites:
     exec "nim c -r tests/bittorrent/test_" & suite & ".nim"
 
+task testWebTorrent, "Exercise WebSocket signaling and WebRTC BitTorrent on loopback":
+  let flags = " --threads:on --mm:atomicArc -d:cpsWebTorrent --nimcache:.nimcache/webtorrent --outdir:.nimcache/webtorrent"
+  for suite in ["websocket_tracker", "webtorrent", "webtorrent_client"]:
+    exec "nim c -r" & flags & " tests/bittorrent/test_" & suite & ".nim"
+  exec "nim c -r" & flags & " -d:testWebRtcMt tests/bittorrent/test_webtorrent_client.nim"
+
 task testMms, "Run BitTorrent under ARC, ORC, and AtomicARC":
   const managers = ["arc", "orc", "atomicArc"]
   let selected = getEnv("CPS_TEST_MM")
@@ -58,6 +65,7 @@ task testMms, "Run BitTorrent under ARC, ORC, and AtomicARC":
 task testMt, "Exercise client lifecycle and discovery on the worker pool":
   for (suite, flag) in [("transfer", "testTransferMt"), ("lifecycle", "testLifecycleMt"),
                         ("httpseed", "testHttpSeedMt"), ("magnet_peers", "testMagnetMt"),
+                        ("magnet_fetch", "testMagnetMt"),
                         ("network_route", "testRoutesMt"), ("resource_scheduling", "testDiskMt"),
                         ("dht_extensions", "testDhtMt"),
                         ("dht_sampling", "testDhtMt"),

@@ -1,21 +1,29 @@
 nimTitle	webseed	cps/bittorrent/webseed.html	module cps/bittorrent/webseed		0
-nim	WebSeedError	cps/bittorrent/webseed.html#WebSeedError	object WebSeedError		20
-nim	wssIdle	cps/bittorrent/webseed.html#wssIdle	WebSeedState.wssIdle		22
-nim	wssDownloading	cps/bittorrent/webseed.html#wssDownloading	WebSeedState.wssDownloading		22
-nim	wssFailed	cps/bittorrent/webseed.html#wssFailed	WebSeedState.wssFailed		22
-nim	WebSeedState	cps/bittorrent/webseed.html#WebSeedState	enum WebSeedState		22
-nim	WebSeed	cps/bittorrent/webseed.html#WebSeed	type WebSeed		27
-nim	WebSeedRange	cps/bittorrent/webseed.html#WebSeedRange	object WebSeedRange		34
-nim	WebSeedConn	cps/bittorrent/webseed.html#WebSeedConn	type WebSeedConn		41
-nim	newWebSeed	cps/bittorrent/webseed.html#newWebSeed,string	proc newWebSeed(url: string): WebSeed		52
-nim	recordFailure	cps/bittorrent/webseed.html#recordFailure,WebSeed,string	proc recordFailure(seed: WebSeed; reason: string)		56
-nim	retryDelayMs	cps/bittorrent/webseed.html#retryDelayMs,WebSeed	proc retryDelayMs(seed: WebSeed): int		64
-nim	recordSuccess	cps/bittorrent/webseed.html#recordSuccess,WebSeed	proc recordSuccess(seed: WebSeed)		70
-nim	buildRangeUrl	cps/bittorrent/webseed.html#buildRangeUrl,string,TorrentInfo,int,int,int	proc buildRangeUrl(baseUrl: string; info: TorrentInfo; pieceIdx, offset, length: int): WebSeedRange		108
-nim	buildPieceRanges	cps/bittorrent/webseed.html#buildPieceRanges,string,TorrentInfo,int,int,int	proc buildPieceRanges(baseUrl: string; info: TorrentInfo; pieceIdx, pieceLength: int;\n                 maxChunk: int = 16384): seq[WebSeedRange]		136
-nim	close	cps/bittorrent/webseed.html#close,WebSeedConn	proc close(conn: WebSeedConn)		185
-nim	canReuse	cps/bittorrent/webseed.html#canReuse,WebSeedConn	proc canReuse(conn: WebSeedConn): bool		199
-nim	openWebSeedConn	cps/bittorrent/webseed.html#openWebSeedConn,string	proc openWebSeedConn(url: string): CpsFuture[WebSeedConn]		244
-nim	fetchRange	cps/bittorrent/webseed.html#fetchRange,WebSeedConn,string,int64,int64	proc fetchRange(conn: WebSeedConn; url: string; rangeStart, rangeEnd: int64): CpsFuture[\n    string]		354
-nim	httpRangeRequest	cps/bittorrent/webseed.html#httpRangeRequest,string,int64,int64	proc httpRangeRequest(url: string; rangeStart, rangeEnd: int64): CpsFuture[string]		2881
-nim	parseWebSeeds	cps/bittorrent/webseed.html#parseWebSeeds,TorrentMetainfo	proc parseWebSeeds(metainfo: TorrentMetainfo): seq[string]		390
+nim	WebSeedError	cps/bittorrent/webseed.html#WebSeedError	object WebSeedError		25
+nim	wskUrlList	cps/bittorrent/webseed.html#wskUrlList	WebSeedKind.wskUrlList		28
+nim	wskHttpSeed	cps/bittorrent/webseed.html#wskHttpSeed	WebSeedKind.wskHttpSeed		28
+nim	WebSeedKind	cps/bittorrent/webseed.html#WebSeedKind	enum WebSeedKind		28
+nim	wssIdle	cps/bittorrent/webseed.html#wssIdle	WebSeedState.wssIdle		32
+nim	wssDownloading	cps/bittorrent/webseed.html#wssDownloading	WebSeedState.wssDownloading		32
+nim	wssFailed	cps/bittorrent/webseed.html#wssFailed	WebSeedState.wssFailed		32
+nim	WebSeedState	cps/bittorrent/webseed.html#WebSeedState	enum WebSeedState		32
+nim	WebSeed	cps/bittorrent/webseed.html#WebSeed	type WebSeed		37
+nim	WebSeedRange	cps/bittorrent/webseed.html#WebSeedRange	object WebSeedRange		46
+nim	WebSeedConn	cps/bittorrent/webseed.html#WebSeedConn	type WebSeedConn		55
+nim	newWebSeed	cps/bittorrent/webseed.html#newWebSeed,string	proc newWebSeed(url: string; kind = wskUrlList): WebSeed		70
+nim	recordFailure	cps/bittorrent/webseed.html#recordFailure,WebSeed,string,int	proc recordFailure(seed: WebSeed; reason: string; retryAfterSeconds = 0)		74
+nim	retryDelayMs	cps/bittorrent/webseed.html#retryDelayMs,WebSeed	proc retryDelayMs(seed: WebSeed): int		86
+nim	recordSuccess	cps/bittorrent/webseed.html#recordSuccess,WebSeed	proc recordSuccess(seed: WebSeed)		92
+nim	webSeedSources	cps/bittorrent/webseed.html#webSeedSources,TorrentMetainfo	proc webSeedSources(meta: TorrentMetainfo; kinds = {wskUrlList, wskHttpSeed}): seq[\n    WebSeed]		120
+nim	buildRangeUrl	cps/bittorrent/webseed.html#buildRangeUrl,string,TorrentInfo,int,int,int	proc buildRangeUrl(baseUrl: string; info: TorrentInfo; pieceIdx, offset, length: int): WebSeedRange		159
+nim	buildRangeUrl	cps/bittorrent/webseed.html#buildRangeUrl,WebSeed,TorrentInfo,int,int,int	proc buildRangeUrl(seed: WebSeed; info: TorrentInfo; pieceIdx, offset, length: int): WebSeedRange		188
+nim	nextHttpSeedRange	cps/bittorrent/webseed.html#nextHttpSeedRange,TorrentInfo,int,seq[WebSeedRange],int,int	proc nextHttpSeedRange(info: TorrentInfo; piece: int; ranges: var seq[WebSeedRange];\n                  index: var int; quantum: int): WebSeedRange		197
+nim	copyRange	cps/bittorrent/webseed.html#copyRange,WebSeedRange,string,string	proc copyRange(request: WebSeedRange; data: var string; body: string)		238
+nim	buildPieceRanges	cps/bittorrent/webseed.html#buildPieceRanges,string,TorrentInfo,int,int,int	proc buildPieceRanges(baseUrl: string; info: TorrentInfo; pieceIdx, pieceLength: int;\n                 maxChunk: int = 16384): seq[WebSeedRange]		252
+nim	close	cps/bittorrent/webseed.html#close,WebSeedConn	proc close(conn: WebSeedConn)		307
+nim	canReuse	cps/bittorrent/webseed.html#canReuse,WebSeedConn	proc canReuse(conn: WebSeedConn): bool		321
+nim	openWebSeedConn	cps/bittorrent/webseed.html#openWebSeedConn,string,NetworkRoute,PeerIpFilter	proc openWebSeedConn(url: string; route: NetworkRoute = NetworkRoute();\n                publicOnly = false; filter: PeerIpFilter = nil): CpsFuture[\n    WebSeedConn]		383
+nim	fetchRange	cps/bittorrent/webseed.html#fetchRange,WebSeedConn,string,int64,int64	proc fetchRange(conn: WebSeedConn; url: string; rangeStart, rangeEnd: int64;\n           kind = wskUrlList): CpsFuture[string]		592
+nim	httpRangeRequest	cps/bittorrent/webseed.html#httpRangeRequest,string,int64,int64,NetworkRoute	proc httpRangeRequest(url: string; rangeStart, rangeEnd: int64;\n                 route: NetworkRoute = NetworkRoute()): CpsFuture[string]		612
+nim	parseWebSeeds	cps/bittorrent/webseed.html#parseWebSeeds,TorrentMetainfo	proc parseWebSeeds(metainfo: TorrentMetainfo): seq[string]		629
+nimgrp	buildrangeurl	cps/bittorrent/webseed.html#buildRangeUrl-procs-all	proc		159

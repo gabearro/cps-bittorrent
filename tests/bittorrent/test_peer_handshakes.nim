@@ -67,7 +67,7 @@ proc fixture(utp: bool): TorrentClient =
     files: @[FileEntry(path: "demo", length: 4)], pieces: repeat('x', 20))
   localClient(TorrentMetainfo(info: info), holepunch = false, utp = utp, pex = false)
 
-proc fragmented(utp: bool): CpsVoidFuture {.cps.} =
+proc fragmented(utp, extended: bool): CpsVoidFuture {.cps.} =
   let tc = fixture(utp)
   var stream: AsyncStream
   var remote: UtpManager
@@ -92,8 +92,9 @@ proc fragmented(utp: bool): CpsVoidFuture {.cps.} =
   let local = await readExactRaw(stream, HandshakeLength)
   let hello = decodeHandshake(local)
   doAssert hello.infoHash == tc.metainfo.info.infoHash
+  doAssert hello.peerId == tc.peerId and peerIdToString(hello.peerId).startsWith("-NC")
   let id = generatePeerId()
-  let response = encodeHandshake(hello.infoHash, id, supportExtensions = false)
+  let response = encodeHandshake(hello.infoHash, id, supportExtensions = extended)
   await stream.write(response[0 ..< 1])
   await cpsSleep(2)
   await stream.write(response[1 ..< 20])
@@ -101,6 +102,16 @@ proc fragmented(utp: bool): CpsVoidFuture {.cps.} =
   await stream.write(response[20 .. ^1] & encodeMessage(bitfieldMsg(@[0x80'u8])))
   let seen = await tc.peerEvents.recv()
   doAssert seen.kind == pekHandshake and seen.hsPeerId == id
+  if extended:
+    let lengthBytes = await readExactRaw(stream, 4)
+    let size = int(readUint32BE(lengthBytes, 0))
+    doAssert size in 2..65536
+    let frame = await readExactRaw(stream, size)
+    let message = decodeMessage(frame)
+    doAssert message.id == msgExtended and message.extId == ExtHandshakeId
+    var remoteExtensions = newExtensionRegistry()
+    remoteExtensions.decodeExtHandshake(message.extPayload)
+    doAssert remoteExtensions.clientName == ClientIdentification
   let connected = await tc.peerEvents.recv()
   doAssert connected.kind == pekConnected
   let first = await tc.peerEvents.recv()
@@ -369,8 +380,9 @@ for encrypted in [true, false]:
     runTest(coalesced(encrypted, split))
   echo "PASS: MSE negotiation preserves the handshake and following frame, encrypted=", encrypted
 for utp in [false, true]:
-  runTest(fragmented(utp))
-  echo "PASS: fragmented handshake followed by a bitfield, uTP=", utp
+  for extended in [false, true]:
+    runTest(fragmented(utp, extended))
+  echo "PASS: fragmented handshake, peer ID, ", ClientIdentification, " and bitfield, uTP=", utp
 for wrongLength in [true, false]:
   runTest(malformed(wrongLength))
 echo "PASS: invalid handshakes produce one safe peer diagnostic, ordinary backoff and no torrent error"

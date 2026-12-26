@@ -17,6 +17,7 @@ import metainfo
 import network_route
 import utils
 import tracker_exchange
+from peerid import ClientIdentification
 import ./private/http_redirect
 import ./private/verified_https
 
@@ -125,7 +126,7 @@ proc buildHttpGetRequest(requestTarget, host: string, port, defaultPort: int): s
   var authority = if ':' in host: "[" & host & "]" else: host
   if port != defaultPort: authority.add(":" & $port)
   "GET " & requestTarget & " HTTP/1.1\r\nHost: " & authority &
-    "\r\nConnection: close\r\n\r\n"
+    "\r\nUser-Agent: " & ClientIdentification & "\r\nConnection: close\r\n\r\n"
 
 proc forEndpoint(params: AnnounceParams, ip: string): AnnounceParams =
   # Resolve after address selection, including redirects and family fallback.

@@ -28,7 +28,9 @@ block test_parse_azureus_nimcps:
   let info = parsePeerId(id)
   assert info.style == pisAzureus
   assert info.clientName == "NimCPS"
-  assert info.version == "0100"
+  doAssert info.version == "1100"
+  const manifestVersion = staticRead("../../cps_bittorrent.nimble").splitLines()[0].split('"')[1]
+  doAssert ClientIdentification == "NimCPS/" & manifestVersion
   echo "PASS: parsePeerId NimCPS"
 
 block test_parse_azureus_utorrent:

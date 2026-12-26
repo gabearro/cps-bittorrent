@@ -63,6 +63,10 @@
   length*: int64             ## File size in bytes
   padLength*: int64          ## Alignment gap after this file, never written to disk
   piecesRoot*: Hash256       ## BEP 52 root for a non-empty file">FileEntry</a></li>
+<li><a class="reference" href="#MagnetSourceHints" title="MagnetSourceHints = object
+  sourceKey*: string
+  trackerTiers*: seq[seq[string]]
+  webSeeds*: seq[string]">MagnetSourceHints</a></li>
 <li><a class="reference" href="#MetainfoError" title="MetainfoError = object of CatchableError">MetainfoError</a></li>
 <li><a class="reference" href="#TorrentInfo" title="TorrentInfo = object
   infoHash*: array[20, byte] ## Routing key (v1 hash, or truncated v2)
@@ -74,11 +78,14 @@
   pieces*: string            ## Concatenated SHA1 hashes (20 bytes each)
   totalLength*: int64        ## Total size of all files
   files*: seq[FileEntry]     ## File list (single file = 1 entry)
+  multiFile*: bool           ## Directory layout, even for one v1 files entry
   isPrivate*: bool           ## Private tracker flag">TorrentInfo</a></li>
 <li><a class="reference" href="#TorrentMetainfo" title="TorrentMetainfo = object
   info*: TorrentInfo
   announce*: string          ## Primary tracker URL
   announceList*: seq[seq[string]] ## BEP 12 multi-tracker tiers
+  trackersFromMagnet*: bool  ## Magnet hints need a successful announce before tracker exchange.
+  magnetHints*: MagnetSourceHints ## Only entries supplied by a verified xs response
   comment*: string
   createdBy*: string
   creationDate*: int64
@@ -237,6 +244,17 @@
 
   </dd>
 </div>
+<div id="MagnetSourceHints">
+  <dt><pre><a href="metainfo.html#MagnetSourceHints"><span class="Identifier">MagnetSourceHints</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">sourceKey</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">trackerTiers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span><span class="Other">]</span>
+  <span class="Identifier">webSeeds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span></pre></dt>
+  <dd>
+
+    Untrusted suggestions outside the authenticated info dictionary. The source digest prevents reusing them for a different magnet.
+
+  </dd>
+</div>
 <div id="MetainfoError">
   <dt><pre><a href="metainfo.html#MetainfoError"><span class="Identifier">MetainfoError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
   <dd>
@@ -256,6 +274,7 @@
   <span class="Identifier">pieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>            <span class="Comment">## Concatenated SHA1 hashes (20 bytes each)</span>
   <span class="Identifier">totalLength</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>        <span class="Comment">## Total size of all files</span>
   <span class="Identifier">files</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="metainfo.html#FileEntry"><span class="Identifier">FileEntry</span></a><span class="Other">]</span>     <span class="Comment">## File list (single file = 1 entry)</span>
+  <span class="Identifier">multiFile</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>           <span class="Comment">## Directory layout, even for one v1 files entry</span>
   <span class="Identifier">isPrivate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>           <span class="Comment">## Private tracker flag</span></pre></dt>
   <dd>
 
@@ -268,6 +287,8 @@
   <span class="Identifier">info</span><span class="Operator">*</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a>
   <span class="Identifier">announce</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>          <span class="Comment">## Primary tracker URL</span>
   <span class="Identifier">announceList</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span><span class="Other">]</span> <span class="Comment">## BEP 12 multi-tracker tiers</span>
+  <span class="Identifier">trackersFromMagnet</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>  <span class="Comment">## Magnet hints need a successful announce before tracker exchange.</span>
+  <span class="Identifier">magnetHints</span><span class="Operator">*</span><span class="Other">:</span> <a href="metainfo.html#MagnetSourceHints"><span class="Identifier">MagnetSourceHints</span></a> <span class="Comment">## Only entries supplied by a verified xs response</span>
   <span class="Identifier">comment</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">createdBy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">creationDate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>

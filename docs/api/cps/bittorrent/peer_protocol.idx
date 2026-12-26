@@ -22,34 +22,37 @@ nim	msgHashes	cps/bittorrent/peer_protocol.html#msgHashes	MessageId.msgHashes		1
 nim	msgHashReject	cps/bittorrent/peer_protocol.html#msgHashReject	MessageId.msgHashReject		13
 nim	MessageId	cps/bittorrent/peer_protocol.html#MessageId	enum MessageId		13
 nim	PeerMessage	cps/bittorrent/peer_protocol.html#PeerMessage	object PeerMessage		34
-nim	Handshake	cps/bittorrent/peer_protocol.html#Handshake	object Handshake		64
-nim	encodeHandshake	cps/bittorrent/peer_protocol.html#encodeHandshake,array[,byte],array[,byte],bool	proc encodeHandshake(infoHash: array[20, byte]; peerId: array[20, byte];\n                supportExtensions: bool = true; upgradeV2 = false): string		70
-nim	decodeHandshake	cps/bittorrent/peer_protocol.html#decodeHandshake,string	proc decodeHandshake(data: string): Handshake		87
-nim	supportsExtensions	cps/bittorrent/peer_protocol.html#supportsExtensions,Handshake	proc supportsExtensions(h: Handshake): bool		101
-nim	supportsUpgrade	cps/bittorrent/peer_protocol.html#supportsUpgrade,Handshake	proc supportsUpgrade(h: Handshake): bool		105
-nim	encodeMessage	cps/bittorrent/peer_protocol.html#encodeMessage,PeerMessage	proc encodeMessage(msg: PeerMessage): string		123
-nim	wireSize	cps/bittorrent/peer_protocol.html#wireSize,PeerMessage	proc wireSize(msg: PeerMessage): int		165
-nim	encodeKeepAlive	cps/bittorrent/peer_protocol.html#encodeKeepAlive	proc encodeKeepAlive(): string		170
-nim	decodeMessage	cps/bittorrent/peer_protocol.html#decodeMessage,string	proc decodeMessage(data: string): PeerMessage		175
-nim	hasPiece	cps/bittorrent/peer_protocol.html#hasPiece,seq[byte],int	proc hasPiece(bitfield: seq[byte]; index: int): bool		267
-nim	setPiece	cps/bittorrent/peer_protocol.html#setPiece,seq[byte],int	proc setPiece(bitfield: var seq[byte]; index: int)		273
-nim	clearPiece	cps/bittorrent/peer_protocol.html#clearPiece,seq[byte],int	proc clearPiece(bitfield: var seq[byte]; index: int)		279
-nim	newBitfield	cps/bittorrent/peer_protocol.html#newBitfield,int	proc newBitfield(numPieces: int): seq[byte]		285
-nim	countPieces	cps/bittorrent/peer_protocol.html#countPieces,seq[byte],int	proc countPieces(bitfield: seq[byte]; total: int): int		289
-nim	keepAliveMsg	cps/bittorrent/peer_protocol.html#keepAliveMsg	proc keepAliveMsg(): PeerMessage		294
-nim	chokeMsg	cps/bittorrent/peer_protocol.html#chokeMsg	proc chokeMsg(): PeerMessage		299
-nim	unchokeMsg	cps/bittorrent/peer_protocol.html#unchokeMsg	proc unchokeMsg(): PeerMessage		301
-nim	interestedMsg	cps/bittorrent/peer_protocol.html#interestedMsg	proc interestedMsg(): PeerMessage		303
-nim	notInterestedMsg	cps/bittorrent/peer_protocol.html#notInterestedMsg	proc notInterestedMsg(): PeerMessage		305
-nim	haveMsg	cps/bittorrent/peer_protocol.html#haveMsg,uint32	proc haveMsg(index: uint32): PeerMessage		307
-nim	bitfieldMsg	cps/bittorrent/peer_protocol.html#bitfieldMsg,seq[byte]	proc bitfieldMsg(bf: seq[byte]): PeerMessage		311
-nim	requestMsg	cps/bittorrent/peer_protocol.html#requestMsg,uint32,uint32,uint32	proc requestMsg(index, begin, length: uint32): PeerMessage		315
-nim	cancelMsg	cps/bittorrent/peer_protocol.html#cancelMsg,uint32,uint32,uint32	proc cancelMsg(index, begin, length: uint32): PeerMessage		319
-nim	pieceMsg	cps/bittorrent/peer_protocol.html#pieceMsg,uint32,uint32,string	proc pieceMsg(index, begin: uint32; data: string): PeerMessage		323
-nim	suggestPieceMsg	cps/bittorrent/peer_protocol.html#suggestPieceMsg,uint32	proc suggestPieceMsg(index: uint32): PeerMessage		327
-nim	haveAllMsg	cps/bittorrent/peer_protocol.html#haveAllMsg	proc haveAllMsg(): PeerMessage		332
-nim	haveNoneMsg	cps/bittorrent/peer_protocol.html#haveNoneMsg	proc haveNoneMsg(): PeerMessage		334
-nim	rejectRequestMsg	cps/bittorrent/peer_protocol.html#rejectRequestMsg,uint32,uint32,uint32	proc rejectRequestMsg(index, begin, length: uint32): PeerMessage		336
-nim	allowedFastMsg	cps/bittorrent/peer_protocol.html#allowedFastMsg,uint32	proc allowedFastMsg(index: uint32): PeerMessage		340
-nim	portMsg	cps/bittorrent/peer_protocol.html#portMsg,uint16	proc portMsg(port: uint16): PeerMessage		344
-nim	extendedMsg	cps/bittorrent/peer_protocol.html#extendedMsg,uint8,string	proc extendedMsg(extId: uint8; payload: string): PeerMessage		348
+nim	PeerHandshakeError	cps/bittorrent/peer_protocol.html#PeerHandshakeError	object PeerHandshakeError		66
+nim	Handshake	cps/bittorrent/peer_protocol.html#Handshake	object Handshake		69
+nim	encodeHandshake	cps/bittorrent/peer_protocol.html#encodeHandshake,array[,byte],array[,byte],bool	proc encodeHandshake(infoHash: array[20, byte]; peerId: array[20, byte];\n                supportExtensions: bool = true; upgradeV2 = false;\n                supportDht = false): string		75
+nim	decodeHandshake	cps/bittorrent/peer_protocol.html#decodeHandshake,string	proc decodeHandshake(data: string): Handshake		94
+nim	supportsExtensions	cps/bittorrent/peer_protocol.html#supportsExtensions,Handshake	proc supportsExtensions(h: Handshake): bool		109
+nim	supportsUpgrade	cps/bittorrent/peer_protocol.html#supportsUpgrade,Handshake	proc supportsUpgrade(h: Handshake): bool		113
+nim	supportsDht	cps/bittorrent/peer_protocol.html#supportsDht,Handshake	proc supportsDht(h: Handshake): bool		117
+nim	appendMessage	cps/bittorrent/peer_protocol.html#appendMessage,string,PeerMessage	proc appendMessage(dst: var string; msg: PeerMessage)		174
+nim	encodeMessage	cps/bittorrent/peer_protocol.html#encodeMessage,PeerMessage	proc encodeMessage(msg: PeerMessage): string		178
+nim	wireSize	cps/bittorrent/peer_protocol.html#wireSize,PeerMessage	proc wireSize(msg: PeerMessage): int		184
+nim	encodeKeepAlive	cps/bittorrent/peer_protocol.html#encodeKeepAlive	proc encodeKeepAlive(): string		189
+nim	decodeMessage	cps/bittorrent/peer_protocol.html#decodeMessage,string	proc decodeMessage(data: string): PeerMessage		194
+nim	hasPiece	cps/bittorrent/peer_protocol.html#hasPiece,seq[byte],int	proc hasPiece(bitfield: seq[byte]; index: int): bool		286
+nim	setPiece	cps/bittorrent/peer_protocol.html#setPiece,seq[byte],int	proc setPiece(bitfield: var seq[byte]; index: int)		292
+nim	clearPiece	cps/bittorrent/peer_protocol.html#clearPiece,seq[byte],int	proc clearPiece(bitfield: var seq[byte]; index: int)		298
+nim	newBitfield	cps/bittorrent/peer_protocol.html#newBitfield,int	proc newBitfield(numPieces: int): seq[byte]		304
+nim	countPieces	cps/bittorrent/peer_protocol.html#countPieces,seq[byte],int	proc countPieces(bitfield: seq[byte]; total: int): int		308
+nim	keepAliveMsg	cps/bittorrent/peer_protocol.html#keepAliveMsg	proc keepAliveMsg(): PeerMessage		313
+nim	chokeMsg	cps/bittorrent/peer_protocol.html#chokeMsg	proc chokeMsg(): PeerMessage		318
+nim	unchokeMsg	cps/bittorrent/peer_protocol.html#unchokeMsg	proc unchokeMsg(): PeerMessage		320
+nim	interestedMsg	cps/bittorrent/peer_protocol.html#interestedMsg	proc interestedMsg(): PeerMessage		322
+nim	notInterestedMsg	cps/bittorrent/peer_protocol.html#notInterestedMsg	proc notInterestedMsg(): PeerMessage		324
+nim	haveMsg	cps/bittorrent/peer_protocol.html#haveMsg,uint32	proc haveMsg(index: uint32): PeerMessage		326
+nim	bitfieldMsg	cps/bittorrent/peer_protocol.html#bitfieldMsg,seq[byte]	proc bitfieldMsg(bf: seq[byte]): PeerMessage		330
+nim	requestMsg	cps/bittorrent/peer_protocol.html#requestMsg,uint32,uint32,uint32	proc requestMsg(index, begin, length: uint32): PeerMessage		334
+nim	cancelMsg	cps/bittorrent/peer_protocol.html#cancelMsg,uint32,uint32,uint32	proc cancelMsg(index, begin, length: uint32): PeerMessage		338
+nim	pieceMsg	cps/bittorrent/peer_protocol.html#pieceMsg,uint32,uint32,string	proc pieceMsg(index, begin: uint32; data: string): PeerMessage		342
+nim	suggestPieceMsg	cps/bittorrent/peer_protocol.html#suggestPieceMsg,uint32	proc suggestPieceMsg(index: uint32): PeerMessage		346
+nim	haveAllMsg	cps/bittorrent/peer_protocol.html#haveAllMsg	proc haveAllMsg(): PeerMessage		351
+nim	haveNoneMsg	cps/bittorrent/peer_protocol.html#haveNoneMsg	proc haveNoneMsg(): PeerMessage		353
+nim	rejectRequestMsg	cps/bittorrent/peer_protocol.html#rejectRequestMsg,uint32,uint32,uint32	proc rejectRequestMsg(index, begin, length: uint32): PeerMessage		355
+nim	allowedFastMsg	cps/bittorrent/peer_protocol.html#allowedFastMsg,uint32	proc allowedFastMsg(index: uint32): PeerMessage		359
+nim	portMsg	cps/bittorrent/peer_protocol.html#portMsg,uint16	proc portMsg(port: uint16): PeerMessage		363
+nim	extendedMsg	cps/bittorrent/peer_protocol.html#extendedMsg,uint8,string	proc extendedMsg(extId: uint8; payload: string): PeerMessage		367

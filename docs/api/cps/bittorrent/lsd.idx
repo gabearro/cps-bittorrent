@@ -3,6 +3,8 @@ nim	LsdMulticastAddr	cps/bittorrent/lsd.html#LsdMulticastAddr	const LsdMulticast
 nim	LsdPort	cps/bittorrent/lsd.html#LsdPort	const LsdPort		12
 nim	LsdAnnounceInterval	cps/bittorrent/lsd.html#LsdAnnounceInterval	const LsdAnnounceInterval		13
 nim	LsdMaxAnnounceRate	cps/bittorrent/lsd.html#LsdMaxAnnounceRate	const LsdMaxAnnounceRate		14
-nim	LsdAnnounce	cps/bittorrent/lsd.html#LsdAnnounce	object LsdAnnounce		17
-nim	encodeLsdAnnounce	cps/bittorrent/lsd.html#encodeLsdAnnounce,array[,byte],uint16,string	proc encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = "";\n                  alternate = default(array[20, byte])): string		28
-nim	decodeLsdAnnounce	cps/bittorrent/lsd.html#decodeLsdAnnounce,string	proc decodeLsdAnnounce(data: string): seq[LsdAnnounce]		52
+nim	LsdBatchHashes	cps/bittorrent/lsd.html#LsdBatchHashes	const LsdBatchHashes		15
+nim	LsdAnnounce	cps/bittorrent/lsd.html#LsdAnnounce	object LsdAnnounce		18
+nim	encodeLsdBatch	cps/bittorrent/lsd.html#encodeLsdBatch,openArray[array[,byte]],uint16,string	proc encodeLsdBatch(hashes: openArray[array[20, byte]]; port: uint16; cookie = "";\n               groupPort = LsdPort): string		29
+nim	encodeLsdAnnounce	cps/bittorrent/lsd.html#encodeLsdAnnounce,array[,byte],uint16,string	proc encodeLsdAnnounce(infoHash: array[20, byte]; port: uint16; cookie: string = "";\n                  alternate = default(array[20, byte])): string		51
+nim	decodeLsdAnnounce	cps/bittorrent/lsd.html#decodeLsdAnnounce,string	proc decodeLsdAnnounce(data: string): seq[LsdAnnounce]		61

@@ -1,30 +1,31 @@
 nimTitle	metainfo	cps/bittorrent/metainfo.html	module cps/bittorrent/metainfo		0
 nim	FileEntry	cps/bittorrent/metainfo.html#FileEntry	object FileEntry		23
 nim	TorrentInfo	cps/bittorrent/metainfo.html#TorrentInfo	object TorrentInfo		39
-nim	TorrentMetainfo	cps/bittorrent/metainfo.html#TorrentMetainfo	object TorrentMetainfo		54
-nim	MetainfoError	cps/bittorrent/metainfo.html#MetainfoError	object MetainfoError		66
-nim	pieceCount	cps/bittorrent/metainfo.html#pieceCount,TorrentInfo	proc pieceCount(info: TorrentInfo): int		68
-nim	hasV1	cps/bittorrent/metainfo.html#hasV1,TorrentInfo	proc hasV1(info: TorrentInfo): bool		72
-nim	hasShortTails	cps/bittorrent/metainfo.html#hasShortTails,TorrentInfo	proc hasShortTails(info: TorrentInfo): bool		76
-nim	fileOffset	cps/bittorrent/metainfo.html#fileOffset,TorrentInfo,int	proc fileOffset(info: TorrentInfo; fileIndex: int): int64		80
-nim	fileForPiece	cps/bittorrent/metainfo.html#fileForPiece,TorrentInfo,int	proc fileForPiece(info: TorrentInfo; index: int): int		94
-nim	fileForRoot	cps/bittorrent/metainfo.html#fileForRoot,TorrentInfo,Hash256	proc fileForRoot(info: TorrentInfo; root: Hash256): int		99
-nim	layersComplete	cps/bittorrent/metainfo.html#layersComplete,TorrentInfo	proc layersComplete(info: TorrentInfo): bool		103
-nim	usesV1Fallback	cps/bittorrent/metainfo.html#usesV1Fallback,TorrentInfo	proc usesV1Fallback(info: TorrentInfo): bool		107
-nim	alternateInfoHash	cps/bittorrent/metainfo.html#alternateInfoHash,TorrentInfo	proc alternateInfoHash(info: TorrentInfo): array[20, byte]		112
-nim	hasLayer	cps/bittorrent/metainfo.html#hasLayer,TorrentInfo,Hash256	proc hasLayer(info: TorrentInfo; root: Hash256): bool		120
-nim	pieceHash	cps/bittorrent/metainfo.html#pieceHash,TorrentInfo,int	proc pieceHash(info: TorrentInfo; index: int): array[20, byte]		124
-nim	pieceSize	cps/bittorrent/metainfo.html#pieceSize,TorrentInfo,int	proc pieceSize(info: TorrentInfo; index: int): int		138
-nim	lastPieceLength	cps/bittorrent/metainfo.html#lastPieceLength,TorrentInfo	proc lastPieceLength(info: TorrentInfo): int		156
-nim	pieceSpanSize	cps/bittorrent/metainfo.html#pieceSpanSize,TorrentInfo,int	proc pieceSpanSize(info: TorrentInfo; index: int): int		160
-nim	pieceCheck	cps/bittorrent/metainfo.html#pieceCheck,TorrentInfo,int	proc pieceCheck(info: TorrentInfo; index: int): PieceCheck		167
-nim	infoHashHex	cps/bittorrent/metainfo.html#infoHashHex,TorrentInfo	proc infoHashHex(info: TorrentInfo): string		192
-nim	infoHashUrlEncoded	cps/bittorrent/metainfo.html#infoHashUrlEncoded,TorrentInfo	proc infoHashUrlEncoded(info: TorrentInfo): string		199
-nim	payloadPathKey	cps/bittorrent/metainfo.html#payloadPathKey,string,bool	proc payloadPathKey(path: string; ignoreCase: bool): string		216
-nim	validatePayloadPaths	cps/bittorrent/metainfo.html#validatePayloadPaths,openArray[FileEntry]	proc validatePayloadPaths(files: openArray[FileEntry]; ignoreCase = false;\n                     forStorage = false)		229
-nim	pieceNode	cps/bittorrent/metainfo.html#pieceNode,TorrentInfo,int,int,int	proc pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256		434
-nim	installPieceLayer	cps/bittorrent/metainfo.html#installPieceLayer,TorrentInfo,Hash256,sinkstring	proc installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)		449
-nim	encodePieceLayers	cps/bittorrent/metainfo.html#encodePieceLayers,TorrentInfo	proc encodePieceLayers(info: TorrentInfo): string		465
-nim	parseTorrent	cps/bittorrent/metainfo.html#parseTorrent,string	proc parseTorrent(data: string): TorrentMetainfo		518
-nim	parseRawInfoDict	cps/bittorrent/metainfo.html#parseRawInfoDict,string,array[,byte]	proc parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];\n                 allowV1Fallback = false): TorrentInfo		553
-nim	parseTorrentFile	cps/bittorrent/metainfo.html#parseTorrentFile,string	proc parseTorrentFile(path: string): TorrentMetainfo		574
+nim	MagnetSourceHints	cps/bittorrent/metainfo.html#MagnetSourceHints	object MagnetSourceHints		55
+nim	TorrentMetainfo	cps/bittorrent/metainfo.html#TorrentMetainfo	object TorrentMetainfo		62
+nim	MetainfoError	cps/bittorrent/metainfo.html#MetainfoError	object MetainfoError		76
+nim	pieceCount	cps/bittorrent/metainfo.html#pieceCount,TorrentInfo	proc pieceCount(info: TorrentInfo): int		78
+nim	hasV1	cps/bittorrent/metainfo.html#hasV1,TorrentInfo	proc hasV1(info: TorrentInfo): bool		82
+nim	hasShortTails	cps/bittorrent/metainfo.html#hasShortTails,TorrentInfo	proc hasShortTails(info: TorrentInfo): bool		86
+nim	fileOffset	cps/bittorrent/metainfo.html#fileOffset,TorrentInfo,int	proc fileOffset(info: TorrentInfo; fileIndex: int): int64		90
+nim	fileForPiece	cps/bittorrent/metainfo.html#fileForPiece,TorrentInfo,int	proc fileForPiece(info: TorrentInfo; index: int): int		104
+nim	fileForRoot	cps/bittorrent/metainfo.html#fileForRoot,TorrentInfo,Hash256	proc fileForRoot(info: TorrentInfo; root: Hash256): int		109
+nim	layersComplete	cps/bittorrent/metainfo.html#layersComplete,TorrentInfo	proc layersComplete(info: TorrentInfo): bool		113
+nim	usesV1Fallback	cps/bittorrent/metainfo.html#usesV1Fallback,TorrentInfo	proc usesV1Fallback(info: TorrentInfo): bool		117
+nim	alternateInfoHash	cps/bittorrent/metainfo.html#alternateInfoHash,TorrentInfo	proc alternateInfoHash(info: TorrentInfo): array[20, byte]		122
+nim	hasLayer	cps/bittorrent/metainfo.html#hasLayer,TorrentInfo,Hash256	proc hasLayer(info: TorrentInfo; root: Hash256): bool		130
+nim	pieceHash	cps/bittorrent/metainfo.html#pieceHash,TorrentInfo,int	proc pieceHash(info: TorrentInfo; index: int): array[20, byte]		134
+nim	pieceSize	cps/bittorrent/metainfo.html#pieceSize,TorrentInfo,int	proc pieceSize(info: TorrentInfo; index: int): int		148
+nim	lastPieceLength	cps/bittorrent/metainfo.html#lastPieceLength,TorrentInfo	proc lastPieceLength(info: TorrentInfo): int		166
+nim	pieceSpanSize	cps/bittorrent/metainfo.html#pieceSpanSize,TorrentInfo,int	proc pieceSpanSize(info: TorrentInfo; index: int): int		170
+nim	pieceCheck	cps/bittorrent/metainfo.html#pieceCheck,TorrentInfo,int	proc pieceCheck(info: TorrentInfo; index: int): PieceCheck		177
+nim	infoHashHex	cps/bittorrent/metainfo.html#infoHashHex,TorrentInfo	proc infoHashHex(info: TorrentInfo): string		202
+nim	infoHashUrlEncoded	cps/bittorrent/metainfo.html#infoHashUrlEncoded,TorrentInfo	proc infoHashUrlEncoded(info: TorrentInfo): string		209
+nim	payloadPathKey	cps/bittorrent/metainfo.html#payloadPathKey,string,bool	proc payloadPathKey(path: string; ignoreCase: bool): string		226
+nim	validatePayloadPaths	cps/bittorrent/metainfo.html#validatePayloadPaths,openArray[FileEntry]	proc validatePayloadPaths(files: openArray[FileEntry]; ignoreCase = false;\n                     forStorage = false)		239
+nim	pieceNode	cps/bittorrent/metainfo.html#pieceNode,TorrentInfo,int,int,int	proc pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256		446
+nim	installPieceLayer	cps/bittorrent/metainfo.html#installPieceLayer,TorrentInfo,Hash256,sinkstring	proc installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)		461
+nim	encodePieceLayers	cps/bittorrent/metainfo.html#encodePieceLayers,TorrentInfo	proc encodePieceLayers(info: TorrentInfo): string		477
+nim	parseTorrent	cps/bittorrent/metainfo.html#parseTorrent,string	proc parseTorrent(data: string): TorrentMetainfo		530
+nim	parseRawInfoDict	cps/bittorrent/metainfo.html#parseRawInfoDict,string,array[,byte]	proc parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];\n                 allowV1Fallback = false): TorrentInfo		565
+nim	parseTorrentFile	cps/bittorrent/metainfo.html#parseTorrentFile,string	proc parseTorrentFile(path: string): TorrentMetainfo		586

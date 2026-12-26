@@ -1,0 +1,5 @@
+nimTitle	magnet_sources	cps/bittorrent/magnet_sources.html	module cps/bittorrent/magnet_sources		0
+nim	sanitizeMagnetHints	cps/bittorrent/magnet_sources.html#sanitizeMagnetHints,MagnetSourceHints	proc sanitizeMagnetHints(hints: MagnetSourceHints): MagnetSourceHints		15
+nim	applyMagnetHints	cps/bittorrent/magnet_sources.html#applyMagnetHints,TorrentMetainfo,MagnetLink,MagnetSourceHints	proc applyMagnetHints(meta: var TorrentMetainfo; magnet: MagnetLink;\n                 hints: MagnetSourceHints = MagnetSourceHints())		34
+nim	parseMagnetSource	cps/bittorrent/magnet_sources.html#parseMagnetSource,MagnetLink,string,string	proc parseMagnetSource(magnet: MagnetLink; source, data: string): TorrentMetainfo		68
+nim	sourceTrackerOnly	cps/bittorrent/magnet_sources.html#sourceTrackerOnly,TorrentMetainfo,string	proc sourceTrackerOnly(meta: TorrentMetainfo; url: string): bool		92

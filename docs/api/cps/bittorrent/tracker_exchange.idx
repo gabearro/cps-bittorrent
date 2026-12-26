@@ -1,0 +1,15 @@
+nimTitle	tracker_exchange	cps/bittorrent/tracker_exchange.html	module cps/bittorrent/tracker_exchange		0
+nim	TexInterval	cps/bittorrent/tracker_exchange.html#TexInterval	const TexInterval		8
+nim	TexLimit	cps/bittorrent/tracker_exchange.html#TexLimit	const TexLimit		9
+nim	MaxTexBytes	cps/bittorrent/tracker_exchange.html#MaxTexBytes	const MaxTexBytes		10
+nim	MaxTrackerUrls	cps/bittorrent/tracker_exchange.html#MaxTrackerUrls	const MaxTrackerUrls		11
+nim	publicTrackerAddress	cps/bittorrent/tracker_exchange.html#publicTrackerAddress,string	proc publicTrackerAddress(ip: string): bool		13
+nim	normalizedTrackerUrl	cps/bittorrent/tracker_exchange.html#normalizedTrackerUrl,string	proc normalizedTrackerUrl(url: string): string		34
+nim	isWebSocketTracker	cps/bittorrent/tracker_exchange.html#isWebSocketTracker,string	proc isWebSocketTracker(url: string): bool		60
+nim	validTrackerUrl	cps/bittorrent/tracker_exchange.html#validTrackerUrl,string	proc validTrackerUrl(url: string; exchange = false): bool		64
+nim	trackerListHash	cps/bittorrent/tracker_exchange.html#trackerListHash,openArray[string]	proc trackerListHash(urls: openArray[string]): string		106
+nim	encodeTrackerExchange	cps/bittorrent/tracker_exchange.html#encodeTrackerExchange,openArray[string]	proc encodeTrackerExchange(urls: openArray[string]): string		115
+nim	TrackerExchangeReport	cps/bittorrent/tracker_exchange.html#TrackerExchangeReport	object TrackerExchangeReport		128
+nim	decodeTrackerExchange	cps/bittorrent/tracker_exchange.html#decodeTrackerExchange,string,TrackerExchangeReport	proc decodeTrackerExchange(payload: string; report: var TrackerExchangeReport;\n                      countOnly = false): seq[string]		133
+nim	decodeTrackerExchange	cps/bittorrent/tracker_exchange.html#decodeTrackerExchange,string	proc decodeTrackerExchange(payload: string): seq[string]		165
+nimgrp	decodetrackerexchange	cps/bittorrent/tracker_exchange.html#decodeTrackerExchange-procs-all	proc		133

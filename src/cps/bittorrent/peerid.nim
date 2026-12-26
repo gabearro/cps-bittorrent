@@ -4,21 +4,39 @@
 ## - Azureus-style: -XX0000-xxxxxxxxxxxx (8 prefix + 12 random)
 ## - Shadow-style: Xnnn--xxxxxxxxxxxx (less common)
 ##
-## Our client uses Azureus-style: -NC0100-xxxxxxxxxxxx
-## NC = NimCPS, 01.00 = version 0.1.0
+## The NC family shares one peer ID format. Products identify themselves
+## by name in the BEP 10 handshake, never by guessing from a remote NC ID.
 
+import std/strutils
 import utils
 
 const
-  ClientId* = "NC"          ## NimCPS client identifier
-  VersionMajor* = 0
-  VersionMinor* = 1
-  VersionPatch* = 0
-  PeerIdPrefix: array[8, byte] = [
-    byte('-'), byte('N'), byte('C'),
-    byte('0'), byte('1'), byte('0'), byte('0'),
-    byte('-')
-  ]
+  ClientId* = "NC"
+  cpsBtProduct {.strdefine.} = "NimCPS"
+  cpsBtVersion {.strdefine.} = "1.1.0"
+  ClientIdentification* = cpsBtProduct & "/" & cpsBtVersion
+
+func releaseNumbers(version: string): array[3, int] {.compileTime.} =
+  let parts = version.split('.')
+  doAssert parts.len == 3, "Expected major.minor.patch for cpsBtVersion"
+  for i, part in parts:
+    doAssert part.len > 0 and part.allCharsInSet(Digits)
+    result[i] = parseInt(part)
+    doAssert result[i] < 36, "NC version components must each fit one base-36 digit"
+
+static:
+  # This is also the tracker User-Agent. Allow only a single product token.
+  doAssert cpsBtProduct.len in 1..64 and
+    cpsBtProduct.allCharsInSet(Letters + Digits + {'-', '.', '_'})
+
+const
+  VersionNumbers = releaseNumbers(cpsBtVersion)
+  VersionMajor* = VersionNumbers[0]
+  VersionMinor* = VersionNumbers[1]
+  VersionPatch* = VersionNumbers[2]
+  VersionDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  PeerIdPrefix = "-" & ClientId & VersionDigits[VersionMajor] &
+    VersionDigits[VersionMinor] & VersionDigits[VersionPatch] & "0-"
 
 type
   PeerIdStyle* = enum
@@ -32,8 +50,9 @@ type
     style*: PeerIdStyle
 
 proc generatePeerId*(): array[20, byte] =
-  ## Generate an Azureus-style peer ID: -NC0100-<12 random bytes>
-  copyMem(addr result[0], unsafeAddr PeerIdPrefix[0], 8)
+  ## Generate an Azureus-style NC peer ID with a fresh 12-byte random suffix.
+  for i, c in PeerIdPrefix:
+    result[i] = byte(c)
   for i in 8 ..< 20:
     result[i] = byte(btRandU32())
 

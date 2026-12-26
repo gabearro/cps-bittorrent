@@ -1,0 +1,11 @@
+{
+  "name": "cps-test-google-webrtc",
+  "description": "Use Google WebRTC instead of libdatachannel for the independent peer",
+  "private": true,
+  "type": "module",
+  "version": "1.2.2",
+  "dependencies": {
+    "@roamhq/wrtc": "0.10.0"
+  },
+  "exports": "./index.js"
+}

@@ -57,12 +57,17 @@ proc normalizedTrackerUrl*(url: string): string =
       result.add(url[i])
       inc i
 
+proc isWebSocketTracker*(url: string): bool {.inline.} =
+  ## WebTorrent trackers negotiate WebRTC rather than returning IP lists.
+  url.startsWith("wss://") or url.startsWith("ws://")
+
 proc validTrackerUrl*(url: string, exchange = false): bool =
   ## Local tracker edits may use LAN addresses and private paths. TEX uses
   ## only conventional public announce URLs without passkeys or arguments.
   if url.len notin 8..2048 or url.find({'\0'..' ', '\127', '\\', '#'}) >= 0: return
   let split = url.find("://")
-  if split < 0 or url[0 ..< split] notin ["http", "https", "udp"]: return
+  if split < 0 or url[0 ..< split] notin ["http", "https", "udp", "ws", "wss"]: return
+  if exchange and url.isWebSocketTracker: return
   let start = split + 3
   let tail = url.find({'/', '?'}, start)
   let authority = if tail < 0: url[start .. ^1] else: url[start ..< tail]

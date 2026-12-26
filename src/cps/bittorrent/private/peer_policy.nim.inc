@@ -62,7 +62,11 @@ proc recordPeer(client: TorrentClient, key, detail: string, generation: uint32,
     entry.transport = case peer.connectionStep
       of stepTcpConnect: "TCP"
       of stepUtpConnect: "uTP"
-      else: (if peer.transport == ptUtp: "uTP" else: "TCP")
+      else:
+        case peer.transport
+        of ptTcp: "TCP"
+        of ptUtp: "uTP"
+        of ptWebRtc: "WebRTC"
     entry.phase = case peer.connectionStep
       of stepTcpConnect, stepUtpConnect: "Connecting"
       of stepNegotiation: "Encryption negotiation"

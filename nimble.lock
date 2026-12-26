@@ -1,26 +1,75 @@
 {
   "version": 2,
   "packages": {
+    "checksums": {
+      "version": "0.2.2",
+      "vcsRevision": "0845c735a9746188b2257ee2cff672eb6ec26e8a",
+      "url": "https://github.com/nim-lang/checksums",
+      "downloadMethod": "git",
+      "dependencies": [],
+      "checksums": {
+        "sha1": "6357ab195ec23e0e0a54d4d8b5e0212456bf899e"
+      }
+    },
     "cps_runtime": {
-      "version": "2.0.2",
-      "vcsRevision": "1dbb32504ea5b18bf0981fad76506b8a6a56fd8e",
+      "version": "2.1.0",
+      "vcsRevision": "94836ceab415cb2a17e5f88ce1d78de461ddcb64",
       "url": "https://github.com/gabearro/cps-runtime",
       "downloadMethod": "git",
       "dependencies": [],
       "checksums": {
-        "sha1": "1fae2938e13f02d5f3e1f25a3fb3ed4e444d1cf1"
+        "sha1": "ee81d01b0968803b7cb731c6f1d5b7c8a60827de"
       }
     },
     "cps_tls": {
-      "version": "2.0.2",
-      "vcsRevision": "23a92cf2c963c4cb62ae33a2c5fd1fcd51e44c73",
+      "version": "2.1.0",
+      "vcsRevision": "555533a8d108d11a7648413dcbf474b024a6c435",
       "url": "https://github.com/gabearro/cps-tls",
       "downloadMethod": "git",
       "dependencies": [
         "cps_runtime"
       ],
       "checksums": {
-        "sha1": "fb51d7619fa923c4250e4d9d7f752de44c4be2fa"
+        "sha1": "405e927a867bd805ac245a81c935ddceb9eae9ca"
+      }
+    },
+    "cps_quic": {
+      "version": "2.1.0",
+      "vcsRevision": "4f7aad7071b179f0cb652d230d7aef5ed87e9a47",
+      "url": "https://github.com/gabearro/cps-quic",
+      "downloadMethod": "git",
+      "dependencies": [
+        "cps_runtime",
+        "cps_tls"
+      ],
+      "checksums": {
+        "sha1": "f57793f99efed9d053bde7c04386900128575c12"
+      }
+    },
+    "zippy": {
+      "version": "0.10.20",
+      "vcsRevision": "cd562ba43ae8904a4d1ba55611b8a521ef4a179e",
+      "url": "https://github.com/guzba/zippy",
+      "downloadMethod": "git",
+      "dependencies": [],
+      "checksums": {
+        "sha1": "fae5430d597432ea2916a6d45dee53542784d51e"
+      }
+    },
+    "cps_http": {
+      "version": "2.1.0",
+      "vcsRevision": "a12344fdeb821ab66c20e81d67bcdd5530314625",
+      "url": "https://github.com/gabearro/cps-http",
+      "downloadMethod": "git",
+      "dependencies": [
+        "cps_runtime",
+        "cps_tls",
+        "cps_quic",
+        "checksums",
+        "zippy"
+      ],
+      "checksums": {
+        "sha1": "342a565ca8befd7a6154c188a6d88afe5d9f2c60"
       }
     }
   },

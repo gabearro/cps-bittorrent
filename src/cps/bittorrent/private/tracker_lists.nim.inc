@@ -3,15 +3,31 @@
 
 proc collectTrackerUrls(metainfo: TorrentMetainfo): seq[string]
 
+const MaxWebTrackerSessions* = 8  ## Persistent WebSocket limit per torrent.
+
 proc trackerAllowed(client: TorrentClient, url: string): bool {.inline.} =
+  if url.isWebSocketTracker: return client.webTorrentEnabled()
+  if client.config.route.isProxied and client.metainfo.sourceTrackerOnly(url): return false
   not client.config.disableTrackerUrlData or not requiresTrackerUrlData(url)
 
 proc permittedTrackers(client: TorrentClient, urls: seq[string]): seq[string] =
   # Apply this before private failover picks its first URL. Keep all source
   # tiers intact so edits and exports preserve the original tracker identity.
-  if not client.config.disableTrackerUrlData: return urls
+  var webTrackers = 0
   for url in urls:
-    if client.trackerAllowed(url): result.add(url)
+    if not client.trackerAllowed(url): continue
+    # Announce permits protect connection setup. WebSockets outlive the
+    # permits, so bound the resident set separately in original tier order.
+    if url.isWebSocketTracker:
+      if webTrackers >= MaxWebTrackerSessions: continue
+      inc webTrackers
+    result.add(url)
+
+proc webTrackerStandby*(client: TorrentClient, url: string): bool =
+  ## True for an enabled WebSocket tracker waiting outside the resident set.
+  ## Inspect on the torrent's executor, like trackerTiers.
+  client.webTorrentEnabled and url.isWebSocketTracker and
+    client.trackers != nil and url notin client.trackers.urls
 
 proc validateTrackerTiers*(tiers: seq[seq[string]]): bool =
   ## Check an explicit public tracker edit, without resolving any host.
@@ -34,6 +50,11 @@ proc trackerTiers*(client: TorrentClient): seq[seq[string]] =
     for tier in result:
       if first in tier: return
     result.insert(@[first], 0)
+
+proc originalTrackerTiers*(client: TorrentClient): seq[seq[string]] =
+  ## Baseline tiers for restoring a manual override, never TEX suggestions.
+  if client != nil and client.hasTrackerOriginal: return client.originalAnnounceList
+  client.trackerTiers()
 
 proc canExchangeTrackers(client: TorrentClient): bool {.inline.} =
   client.config.enableTrackerExchange and not client.config.route.isProxied and not client.isPrivate and
@@ -168,6 +189,12 @@ proc configureTrackerList(client: TorrentClient, embedded = true) =
   if client.isPrivate:
     client.config.overrideTrackers = false
     client.config.trackerTiers.setLen(0)
+    if client.trackers != nil:
+      let safe = client.permittedTrackers(client.trackers.urls)
+      if safe.len != client.trackers.urls.len:
+        client.trackers.urls = safe
+        client.trackers.privateIndex = 0
+        client.trackers.changed.set()
     if client.trackers != nil and client.trackers.urls.len > 1:
       client.trackers.switchPrivate = true
       client.trackers.changed.set()

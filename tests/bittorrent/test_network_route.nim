@@ -251,12 +251,16 @@ proc readGet(sock: TcpStream, prefix: string, range: string = ""): CpsVoidFuture
   doAssert line.startsWith("GET " & prefix), line
   doAssert line.count("info_hash=") <= 1 and line.count("port=") <= 1
   var foundRange = ""
+  var clients: seq[string]
   while true:
     let header = await reader.readLine("\r\n")
     if header.len == 0: break
     doAssert "Proxy-Authorization" notin header
     if header.startsWith("Range: "): foundRange = header[7..^1]
+    if header.startsWith("User-Agent: "): clients.add(header[12..^1])
   doAssert foundRange == range
+  if "info_hash=" in line:
+    doAssert clients == @[ClientIdentification]
 
 proc redirect(sock: TcpStream, location: string): CpsVoidFuture {.cps.} =
   await sock.write("HTTP/1.1 308 Permanent Redirect\r\nLocation: " & location &

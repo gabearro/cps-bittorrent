@@ -58,12 +58,23 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#PeerConn" title="PeerConn = ref object
+      <li><a class="reference" href="#ConnectionStep" title="ConnectionStep = enum
+  stepUnknown, stepTcpConnect, stepUtpConnect, stepNegotiation, stepHandshake,
+  stepExtensions, stepSession">ConnectionStep</a></li>
+<li><a class="reference" href="#PeerConn" title="PeerConn = ref object
+  route*: NetworkRoute
   ip*: string
   port*: uint16
   cachedAddr*: string        ## Formatted &quot;ip:port&quot; — computed once, reused everywhere
   state*: PeerState
-  wasConnected*: bool        ## Set to true once handshake succeeds (pekConnected fired)
+  handshakeComplete*: bool   ## Wire handshake succeeded, even if pekConnected is still queued
+  handshakeAt*: float        ## Accepted peer greeting, before any extension or inbox waits
+  transportClosedAt*: float  ## First close of this transport, even if cleanup repeats
+  routeAccounted*: bool      ## Processed pekConnected, including a buffered EOF
+  wasConnected*: bool        ## Client moved this slot from half-open to active
+  slotRotated*: bool         ## Local replacement of a stale peer is not an IP failure
+  slotDraining*: bool        ## Finish outstanding payloads before yielding a reduced connection slot
+  closedByPolicy*: bool      ## A later unban must not turn a local close into a failed dial
   inbound*: bool             ## Accepted this transport locally, including via BEP 55
   transport*: TransportKind
   events*: AsyncChannel[PeerEvent]
@@ -80,14 +91,21 @@
   interestCandidate*: int    ## One offered, wanted piece plus one. 0 unknown, -1 exhausted.
   peerChoking*: bool         ## Peer is choking us
   peerInterested*: bool      ## Peer is interested in us
-  peerBitfield*: seq[byte]
+  peerBitfield*: seq[byte]   ## Call recountPeerPieces after direct edits to a managed peer.
+  pieceInventory*: tuple[total, have: int] ## Zero total means the count is untracked.
+  requestCandidates*: PieceCandidates ## Unclaimed choices for ordinary queue refills
+  deferredHaves*: seq[uint32] ## Verified pieces the remote already has, owned by the client
   pendingHaveAll*: bool      ## Received HAVE_ALL while the magnet piece count was unknown
   requestProgressAt*: float  ## Last progress in this peer's request clock
   inboxBlocks*: int          ## Complete frames awaiting TorrentClient dispatch
   trackInboxBlocks*: bool    ## Only the managed inbox acknowledges each frame
   requestRetryAt*: float     ## Pause refills until this time after a reject or timeout
   requestDepth*: int         ## Learned pipeline depth before reqq and storage caps
+  pacedDepth*: int           ## Temporary per-peer ceiling under download contention, 0 if idle
   playbackBurst*: int        ## Consecutive playback requests since background service
+  unchokedAt*: float         ## Latest transition to unchoked, on this peer's request clock
+  lastUploadGrant*: uint64   ## Regular round-robin grant order on this connection
+  uploadHistory*: UploadHistory
   pendingRequests*: int
   activeRequests*: seq[tuple[pieceIdx: int, offset: int]] ## Blocks currently in-flight to this peer
   lastActivity*: float
@@ -101,7 +119,17 @@
   localUtpPort*: uint16      ## BEP 10 &quot;p&quot; is the TCP listen port. Legacy field name.
   peerSupportsExtensions*: bool
   handledExtHandshake*: bool ## Only the first BEP 10 event may trigger a transport change
+  peerShareMode*: bool       ## A selective uploader is not a potential full download.
+  availabilityKnown*: bool   ## Received a bitfield, availability shorthand or HAVE.
+  superSeedHidden*: bool     ## This connection started with an empty availability map.
+  superSeedOffer*: int       ## The one advertised piece plus one, or zero when waiting.
+  sentShareModeId*: uint8    ## Last negotiated share_mode ID acknowledged on this connection.
+  sentTrackers*: seq[string] ## Bounded BEP 28 history for this peer.
+  lastTexSent*, lastTexReceived*: float ## Per-peer tracker exchange clocks.
+  texTraffic*: TrackerExchangeTraffic
   peerSupportsFastExt*: bool
+  localDhtPort*: uint16      ## Zero until the public DHT socket is bound
+  peerSupportsDht*, receivedDhtPort*: bool
   localMetadataSize*: int    ## Size of our raw info dict (for BEP 9/10)
   allowedFastSet*: seq[uint32] ## Pieces we can request while choked (inbound: remote told us)
   outboundAllowedFast*: seq[uint32] ## Pieces remote can request while choked (outbound: we told them)
@@ -116,8 +144,20 @@
   pexHasHolepunch*: bool
   suggestedPieces*: seq[int]
   source*: PeerSource        ## How this peer was discovered
+  connectionStep*: ConnectionStep
+  pendingDhtDial*: bool      ## Count the first successful handshake on this dial once
+  pendingDhtAlternate*: bool ## Wire identity inherited by an incoming simultaneous open
+  duringRendezvous*: bool    ## Ordinary dial started during a local BEP 55 request
+  matchedConnect*: bool      ## The requested relay's CONNECT joined this dial
+  pendingIntroductions*: seq[HolepunchRoute] ## At most one per hybrid wire swarm, owned by this connection
+  requireIntroduction*: bool ## Only reply to the wire swarm confirmed by a relay.
+  relayedConnections*: int   ## Successful introductions made on this control connection
+  introducedBy*: string      ## Control endpoint for a confirmed BEP 55 connection
+  closeReason*: string       ## Bounded diagnostic, set before retiring the connection
   isSuperSeeder*: bool       ## Detected super seeder (HAVE without prior BITFIELD)
   connectedAt*: float        ## Timestamp when connection was established
+  incomingSynAt*: float      ## Original uTP SYN arrival, independent of handshake routing time
+  reconnectedAt*: float      ## Start of the replacement transport after a TCP upgrade
   markedSeedAt*: float       ## When peer was marked as seeder for eviction (0 = not marked)
   pexCountAtMark*: int       ## PEX peers received at time of marking (for conditional eviction)
   connGeneration*: uint32    ## Monotonic generation counter to distinguish replaced peers
@@ -147,6 +187,8 @@
   of pekBlock:
     blockIndex*: uint32
     blockBegin*: uint32
+    blockRequestClock*: float ## Arrival before waiting for the client inbox or disk queue
+    blockBudgetWait*: float  ## Time waiting for this frame's download grants only
     blockData*: string
   of pekRequest, pekCancel, pekRejectRequest:
     reqIndex*: uint32
@@ -159,6 +201,8 @@
   of pekExtMessage:
     extName*: string         ## Extension name (e.g., &quot;ut_metadata&quot;, &quot;ut_pex&quot;)
     extPayload*: string      ## Raw extension message payload
+    hpReceivedAt*: float     ## Negotiated BEP 55 frame arrival, before inbox backpressure
+    hpLocalId*: ExtensionId  ## Local mapping at receipt, only set for negotiated BEP 55 frames
   of pekPort:
     dhtPort*: uint16
   of pekHashRequest, pekHashes, pekHashReject:
@@ -177,6 +221,13 @@
   pekAllowedFast,           ## BEP 6: piece requestable while choked
   pekHashRequest,           ## BEP 52 file tree request
   pekHashes, pekHashReject, pekPort ## BEP 5: DHT port">PeerEventKind</a></li>
+<li><a class="reference" href="#PeerSchedulingStats" title="PeerSchedulingStats = object
+  score*: int                ## 0..100. A new source starts at 50.
+  responseMs*: int           ## Smoothed response including queue time, zero until sampled
+  bytesPerSecond*: int64     ## Useful payload rate of the last active delivery train
+  completed*, rejected*, timedOut*: int
+  reliability*: float        ## Recent success fraction, from zero to one
+  pending*, target*: int     ## Actual depth and effective ceiling after local caps">PeerSchedulingStats</a></li>
 <li><a class="reference" href="#PeerSource" title="PeerSource = enum
   srcUnknown,               ## Source not tracked
   srcTracker,               ## Discovered via HTTP/UDP tracker announce
@@ -184,12 +235,27 @@
   srcPex,                   ## Discovered via PEX (Peer Exchange, BEP 11)
   srcLsd,                   ## Discovered via LSD (Local Service Discovery, BEP 14)
   srcIncoming,              ## Peer connected to us (accept loop)
-  srcHolepunch               ## Connected via BEP 55 holepunch">PeerSource</a></li>
+  srcHolepunch,             ## Connected via BEP 55 holepunch
+  srcManual,                ## User-specified numeric endpoint
+  srcMagnet                  ## Explicit BEP 9 x.pe hint">PeerSource</a></li>
 <li><a class="reference" href="#PeerState" title="PeerState = enum
   psConnecting, psHandshaking, psActive, psDisconnected">PeerState</a></li>
+<li><a class="reference" href="#PeerTrackerExchangeStats" title="PeerTrackerExchangeStats = object
+  advertised*, negotiated*: bool
+  messagesSent*, messagesReceived*: int
+  urlsSent*, urlsReceived*, urlsAccepted*, urlsRejected*: int
+  lastActivity*: float">PeerTrackerExchangeStats</a></li>
+<li><a class="reference" href="#TrackerExchangeTraffic" title="TrackerExchangeTraffic = ref object
+  stats*: PeerTrackerExchangeStats
+  didSend*: proc (peer: PeerConn; count: int; now: float) {.closure, gcsafe.}">TrackerExchangeTraffic</a></li>
 <li><a class="reference" href="#TransportKind" title="TransportKind = enum
-  ptTcp, ptUtp">TransportKind</a></li>
+  ptTcp, ptUtp, ptWebRtc     ## Reliable, ordered WebRTC data channel over DTLS.">TransportKind</a></li>
 <li><a class="reference" href="#UploadBudget" title="UploadBudget = ref object">UploadBudget</a></li>
+<li><a class="reference" href="#UploadHistory" title="UploadHistory = object
+  offered*, chosen*: uint64
+  contributed*: int64
+  sentRate*, receivedRate*: float
+  dryRounds*: int">UploadHistory</a></li>
 
     </ul>
   </details>
@@ -219,6 +285,10 @@
   <li><a class="reference" href="#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32" title="cancelUpload(peer: PeerConn; index, offset, length: uint32)">cancelUpload(peer: PeerConn; index, offset, length: uint32)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">canonicalPeerAddress
+  <li><a class="reference" href="#canonicalPeerAddress%2Cstring%2Cuint16" title="canonicalPeerAddress(ip: string; port: uint16): tuple[host, key: string]">canonicalPeerAddress(ip: string; port: uint16): tuple[host, key: string]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">canQueueHashes
   <li><a class="reference" href="#canQueueHashes%2CPeerConn%2Cint" title="canQueueHashes(peer: PeerConn; length: int): bool">canQueueHashes(peer: PeerConn; length: int): bool</a></li>
 
@@ -231,12 +301,48 @@
   <li><a class="reference" href="#closeStream%2CPeerConn" title="closeStream(peer: PeerConn)">closeStream(peer: PeerConn)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">contributedBytes
+  <li><a class="reference" href="#contributedBytes%2CPeerConn" title="contributedBytes(peer: PeerConn): int64">contributedBytes(peer: PeerConn): int64</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">deliveryEstimate
+  <li><a class="reference" href="#deliveryEstimate%2CPeerConn" title="deliveryEstimate(peer: PeerConn): float">deliveryEstimate(peer: PeerConn): float</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">deliveryStats
+  <li><a class="reference" href="#deliveryStats%2CPeerConn%2Cint" title="deliveryStats(peer: PeerConn; target: int): PeerSchedulingStats">deliveryStats(peer: PeerConn; target: int): PeerSchedulingStats</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">dialingUtp
+  <li><a class="reference" href="#dialingUtp%2CPeerConn" title="dialingUtp(peer: PeerConn): bool">dialingUtp(peer: PeerConn): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">dropRequestAt
+  <li><a class="reference" href="#dropRequestAt%2CPeerConn%2Cint%2Cfloat" title="dropRequestAt(peer: PeerConn; i: int; received = 0.0)">dropRequestAt(peer: PeerConn; i: int; received = 0.0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">finishingDepth
+  <li><a class="reference" href="#finishingDepth%2CPeerConn%2Cint" title="finishingDepth(peer: PeerConn; target: int): int">finishingDepth(peer: PeerConn; target: int): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">forgetRequests
+  <li><a class="reference" href="#forgetRequests%2CPeerConn" title="forgetRequests(peer: PeerConn)">forgetRequests(peer: PeerConn)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">formatPeerAddr
   <li><a class="reference" href="#formatPeerAddr%2Cstring%2Cuint16" title="formatPeerAddr(ip: string; port: uint16): string">formatPeerAddr(ip: string; port: uint16): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">hasPendingUpload
+  <li><a class="reference" href="#hasPendingUpload%2CPeerConn" title="hasPendingUpload(peer: PeerConn): bool">hasPendingUpload(peer: PeerConn): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">invalidateUploads
   <li><a class="reference" href="#invalidateUploads%2CPeerConn" title="invalidateUploads(peer: PeerConn)">invalidateUploads(peer: PeerConn)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">localReadPaused
+  <li><a class="reference" href="#localReadPaused%2CPeerConn" title="localReadPaused(peer: PeerConn): bool">localReadPaused(peer: PeerConn): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">newPeerConn
@@ -247,16 +353,60 @@
             localExtensions: ExtensionRegistry = newExtensionRegistry()): PeerConn</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">outstandingBytes
+  <li><a class="reference" href="#outstandingBytes%2CPeerConn" title="outstandingBytes(peer: PeerConn): int">outstandingBytes(peer: PeerConn): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">peerPieceCount
+  <li><a class="reference" href="#peerPieceCount%2CPeerConn%2Cint" title="peerPieceCount(peer: PeerConn; total: int): int">peerPieceCount(peer: PeerConn; total: int): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">queuedBytes
+  <li><a class="reference" href="#queuedBytes%2CUploadBudget" title="queuedBytes(budget: UploadBudget): int">queuedBytes(budget: UploadBudget): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">queuedUploadBlocks
+  <li><a class="reference" href="#queuedUploadBlocks%2CPeerConn" title="queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]">queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">recordDelivery
-  <li><a class="reference" href="#recordDelivery%2CPeerConn%2Cfloat" title="recordDelivery(peer: PeerConn; now: float)">recordDelivery(peer: PeerConn; now: float)</a></li>
+  <li><a class="reference" href="#recordDelivery%2CPeerConn%2Cfloat" title="recordDelivery(peer: PeerConn; now: float; payloadBytes = BlockSize)">recordDelivery(peer: PeerConn; now: float; payloadBytes = BlockSize)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recordDownloadWait
+  <li><a class="reference" href="#recordDownloadWait%2CPeerConn%2Cfloat" title="recordDownloadWait(peer: PeerConn; seconds: float)">recordDownloadWait(peer: PeerConn; seconds: float)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recordRequestFailure
+  <li><a class="reference" href="#recordRequestFailure%2CPeerConn%2Cint" title="recordRequestFailure(peer: PeerConn; timeout = false; expired = 0)">recordRequestFailure(peer: PeerConn; timeout = false; expired = 0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recountPeerPieces
+  <li><a class="reference" href="#recountPeerPieces%2CPeerConn%2Cint" title="recountPeerPieces(peer: PeerConn; total: int): int">recountPeerPieces(peer: PeerConn; total: int): int</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">reduceRequestDepth
   <li><a class="reference" href="#reduceRequestDepth%2CPeerConn%2Cint" title="reduceRequestDepth(peer: PeerConn; previous: int)">reduceRequestDepth(peer: PeerConn; previous: int)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">refillDue
+  <li><a class="reference" href="#refillDue%2CPeerConn%2Cint" title="refillDue(peer: PeerConn; target: int): bool">refillDue(peer: PeerConn; target: int): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">requestAge
+  <li><a class="reference" href="#requestAge%2CPeerConn%2Cint%2Cfloat" title="requestAge(peer: PeerConn; index: int; now: float): float">requestAge(peer: PeerConn; index: int; now: float): float</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">requestClock
   <li><a class="reference" href="#requestClock%2CPeerConn%2Cfloat" title="requestClock(peer: PeerConn; now: float): float">requestClock(peer: PeerConn; now: float): float</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">requestedSwarm
+  <li><a class="reference" href="#requestedSwarm%2CPeerConn" title="requestedSwarm(peer: PeerConn): array[20, byte]">requestedSwarm(peer: PeerConn): array[20, byte]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">roundTripMs
+  <li><a class="reference" href="#roundTripMs%2CPeerConn" title="roundTripMs(peer: PeerConn): float">roundTripMs(peer: PeerConn): float</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">run
@@ -265,6 +415,12 @@
 </ul>
 <ul class="simple nested-toc-section">runIncoming
   <li><a class="reference" href="#runIncoming%2CPeerConn%2CAsyncStream%2Cuint32" title="runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture">runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">runWebTorrent
+  <li><a class="reference" href="#runWebTorrent%2CPeerConn%2CAsyncStream%2Carray%5B%2Cbyte%5D" title="runWebTorrent(peer: PeerConn; stream: AsyncStream;
+              expectedPeerId: array[20, byte]): CpsVoidFuture">runWebTorrent(peer: PeerConn; stream: AsyncStream;
+              expectedPeerId: array[20, byte]): CpsVoidFuture</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">sendAllowedFast
@@ -323,12 +479,40 @@
   <li><a class="reference" href="#sendUnchoke%2CPeerConn" title="sendUnchoke(peer: PeerConn): CpsVoidFuture">sendUnchoke(peer: PeerConn): CpsVoidFuture</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">skippedRequest
+  <li><a class="reference" href="#skippedRequest%2CPeerConn%2Cfloat%2Cfloat" title="skippedRequest(peer: PeerConn; now, timeout: float): int">skippedRequest(peer: PeerConn; now, timeout: float): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">startDeliveryWindow
   <li><a class="reference" href="#startDeliveryWindow%2CPeerConn%2Cfloat" title="startDeliveryWindow(peer: PeerConn; now: float)">startDeliveryWindow(peer: PeerConn; now: float)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">streamRate
+  <li><a class="reference" href="#streamRate%2CPeerConn%2Cfloat" title="streamRate(peer: PeerConn; now: float): float">streamRate(peer: PeerConn; now: float): float</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">trackRequest
+  <li><a class="reference" href="#trackRequest%2CPeerConn%2Cint%2Cint%2Cfloat" title="trackRequest(peer: PeerConn; pi, offset: int; sent: float; length = BlockSize)">trackRequest(peer: PeerConn; pi, offset: int; sent: float; length = BlockSize)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">trackStreamProgress
+  <li><a class="reference" href="#trackStreamProgress%2CPeerConn%2Cbool" title="trackStreamProgress(peer: PeerConn; active: bool)">trackStreamProgress(peer: PeerConn; active: bool)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">transportStartedAt
+  <li><a class="reference" href="#transportStartedAt%2CPeerConn" title="transportStartedAt(peer: PeerConn): float">transportStartedAt(peer: PeerConn): float</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">tryQueueHashes
   <li><a class="reference" href="#tryQueueHashes%2CPeerConn%2CHashRequest%2Csinkstring" title="tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool">tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">waitingForReadCapacity
+  <li><a class="reference" href="#waitingForReadCapacity%2CPeerConn" title="waitingForReadCapacity(peer: PeerConn): bool">waitingForReadCapacity(peer: PeerConn): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">yieldedToIncoming
+  <li><a class="reference" href="#yieldedToIncoming%2CPeerConn" title="yieldedToIncoming(peer: PeerConn): bool">yieldedToIncoming(peer: PeerConn): bool</a></li>
 
 </ul>
 
@@ -345,23 +529,41 @@
 
     <p class="module-desc"><p>BitTorrent peer connection.</p>
 <p>Handles async communication with a single peer using the CPS runtime. Each peer runs as an independent CPS task with its own read/write loops.</p>
-</p>
+Keep the last TCP file reference off the macOS reactor. The ordinary stream close still removes both watches, fails pending I/O and sends FIN. Only the extra descriptor crosses threads. The runtime joins its blocking pool before the application can unload the transfer library.</p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="merkle.html">merkle</a>, <a class="reference external" href="pieces.html">pieces</a>, <a class="reference external" href="extensions.html">extensions</a>, <a class="reference external" href="utp_stream.html">utp_stream</a>, <a class="reference external" href="mse.html">mse</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>, <a class="reference external" href="utils.html">utils</a>
+    <a class="reference external" href="peer_protocol.html">peer_protocol</a>, <a class="reference external" href="peerid.html">peerid</a>, <a class="reference external" href="merkle.html">merkle</a>, <a class="reference external" href="pieces.html">pieces</a>, <a class="reference external" href="extensions.html">extensions</a>, <a class="reference external" href="holepunch.html">holepunch</a>, <a class="reference external" href="utp_stream.html">utp_stream</a>, <a class="reference external" href="network_route.html">network_route</a>, <a class="reference external" href="mse.html">mse</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>, <a class="reference external" href="utils.html">utils</a>
   </dl>
 </div>
 <div class="section" id="7">
   <h1><a class="toc-backref" href="#7">Types</a></h1>
   <dl class="item">
-    <div id="PeerConn">
+    <div id="ConnectionStep">
+  <dt><pre><a href="peer.html#ConnectionStep"><span class="Identifier">ConnectionStep</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
+  <span class="Identifier">stepUnknown</span><span class="Other">,</span> <span class="Identifier">stepTcpConnect</span><span class="Other">,</span> <span class="Identifier">stepUtpConnect</span><span class="Other">,</span> <span class="Identifier">stepNegotiation</span><span class="Other">,</span> <span class="Identifier">stepHandshake</span><span class="Other">,</span>
+  <span class="Identifier">stepExtensions</span><span class="Other">,</span> <span class="Identifier">stepSession</span></pre></dt>
+  <dd>
+
+    Retain the last operation after the transport itself is gone.
+
+  </dd>
+</div>
+<div id="PeerConn">
   <dt><pre><a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
+  <span class="Identifier">route</span><span class="Operator">*</span><span class="Other">:</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a>
   <span class="Identifier">ip</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">port</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">cachedAddr</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>        <span class="Comment">## Formatted &quot;ip:port&quot; — computed once, reused everywhere</span>
   <span class="Identifier">state</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#PeerState"><span class="Identifier">PeerState</span></a>
-  <span class="Identifier">wasConnected</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Set to true once handshake succeeds (pekConnected fired)</span>
+  <span class="Identifier">handshakeComplete</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>   <span class="Comment">## Wire handshake succeeded, even if pekConnected is still queued</span>
+  <span class="Identifier">handshakeAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>        <span class="Comment">## Accepted peer greeting, before any extension or inbox waits</span>
+  <span class="Identifier">transportClosedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>  <span class="Comment">## First close of this transport, even if cleanup repeats</span>
+  <span class="Identifier">routeAccounted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Processed pekConnected, including a buffered EOF</span>
+  <span class="Identifier">wasConnected</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Client moved this slot from half-open to active</span>
+  <span class="Identifier">slotRotated</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>         <span class="Comment">## Local replacement of a stale peer is not an IP failure</span>
+  <span class="Identifier">slotDraining</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Finish outstanding payloads before yielding a reduced connection slot</span>
+  <span class="Identifier">closedByPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## A later unban must not turn a local close into a failed dial</span>
   <span class="Identifier">inbound</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>             <span class="Comment">## Accepted this transport locally, including via BEP 55</span>
   <span class="Identifier">transport</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#TransportKind"><span class="Identifier">TransportKind</span></a>
   <span class="Identifier">events</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">AsyncChannel</span><span class="Other">[</span><a href="peer.html#PeerEvent"><span class="Identifier">PeerEvent</span></a><span class="Other">]</span>
@@ -378,14 +580,21 @@
   <span class="Identifier">interestCandidate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>    <span class="Comment">## One offered, wanted piece plus one. 0 unknown, -1 exhausted.</span>
   <span class="Identifier">peerChoking</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>         <span class="Comment">## Peer is choking us</span>
   <span class="Identifier">peerInterested</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Peer is interested in us</span>
-  <span class="Identifier">peerBitfield</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span>
+  <span class="Identifier">peerBitfield</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">byte</span><span class="Other">]</span>   <span class="Comment">## Call recountPeerPieces after direct edits to a managed peer.</span>
+  <span class="Identifier">pieceInventory</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">total</span><span class="Other">,</span> <span class="Identifier">have</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> <span class="Comment">## Zero total means the count is untracked.</span>
+  <span class="Identifier">requestCandidates</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceCandidates"><span class="Identifier">PieceCandidates</span></a> <span class="Comment">## Unclaimed choices for ordinary queue refills</span>
+  <span class="Identifier">deferredHaves</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> <span class="Comment">## Verified pieces the remote already has, owned by the client</span>
   <span class="Identifier">pendingHaveAll</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Received HAVE_ALL while the magnet piece count was unknown</span>
   <span class="Identifier">requestProgressAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>  <span class="Comment">## Last progress in this peer's request clock</span>
   <span class="Identifier">inboxBlocks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>          <span class="Comment">## Complete frames awaiting TorrentClient dispatch</span>
   <span class="Identifier">trackInboxBlocks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>    <span class="Comment">## Only the managed inbox acknowledges each frame</span>
   <span class="Identifier">requestRetryAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>     <span class="Comment">## Pause refills until this time after a reject or timeout</span>
   <span class="Identifier">requestDepth</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>         <span class="Comment">## Learned pipeline depth before reqq and storage caps</span>
+  <span class="Identifier">pacedDepth</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Temporary per-peer ceiling under download contention, 0 if idle</span>
   <span class="Identifier">playbackBurst</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>        <span class="Comment">## Consecutive playback requests since background service</span>
+  <span class="Identifier">unchokedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>         <span class="Comment">## Latest transition to unchoked, on this peer's request clock</span>
+  <span class="Identifier">lastUploadGrant</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>   <span class="Comment">## Regular round-robin grant order on this connection</span>
+  <span class="Identifier">uploadHistory</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#UploadHistory"><span class="Identifier">UploadHistory</span></a>
   <span class="Identifier">pendingRequests</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">activeRequests</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> <span class="Comment">## Blocks currently in-flight to this peer</span>
   <span class="Identifier">lastActivity</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
@@ -399,7 +608,17 @@
   <span class="Identifier">localUtpPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>      <span class="Comment">## BEP 10 &quot;p&quot; is the TCP listen port. Legacy field name.</span>
   <span class="Identifier">peerSupportsExtensions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">handledExtHandshake</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Only the first BEP 10 event may trigger a transport change</span>
+  <span class="Identifier">peerShareMode</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## A selective uploader is not a potential full download.</span>
+  <span class="Identifier">availabilityKnown</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>   <span class="Comment">## Received a bitfield, availability shorthand or HAVE.</span>
+  <span class="Identifier">superSeedHidden</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>     <span class="Comment">## This connection started with an empty availability map.</span>
+  <span class="Identifier">superSeedOffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## The one advertised piece plus one, or zero when waiting.</span>
+  <span class="Identifier">sentShareModeId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>    <span class="Comment">## Last negotiated share_mode ID acknowledged on this connection.</span>
+  <span class="Identifier">sentTrackers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## Bounded BEP 28 history for this peer.</span>
+  <span class="Identifier">lastTexSent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">lastTexReceived</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span> <span class="Comment">## Per-peer tracker exchange clocks.</span>
+  <span class="Identifier">texTraffic</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#TrackerExchangeTraffic"><span class="Identifier">TrackerExchangeTraffic</span></a>
   <span class="Identifier">peerSupportsFastExt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">localDhtPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>      <span class="Comment">## Zero until the public DHT socket is bound</span>
+  <span class="Identifier">peerSupportsDht</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">receivedDhtPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">localMetadataSize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>    <span class="Comment">## Size of our raw info dict (for BEP 9/10)</span>
   <span class="Identifier">allowedFastSet</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> <span class="Comment">## Pieces we can request while choked (inbound: remote told us)</span>
   <span class="Identifier">outboundAllowedFast</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> <span class="Comment">## Pieces remote can request while choked (outbound: we told them)</span>
@@ -414,8 +633,20 @@
   <span class="Identifier">pexHasHolepunch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">suggestedPieces</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
   <span class="Identifier">source</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#PeerSource"><span class="Identifier">PeerSource</span></a>        <span class="Comment">## How this peer was discovered</span>
+  <span class="Identifier">connectionStep</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#ConnectionStep"><span class="Identifier">ConnectionStep</span></a>
+  <span class="Identifier">pendingDhtDial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Count the first successful handshake on this dial once</span>
+  <span class="Identifier">pendingDhtAlternate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Wire identity inherited by an incoming simultaneous open</span>
+  <span class="Identifier">duringRendezvous</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>    <span class="Comment">## Ordinary dial started during a local BEP 55 request</span>
+  <span class="Identifier">matchedConnect</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## The requested relay's CONNECT joined this dial</span>
+  <span class="Identifier">pendingIntroductions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="holepunch.html#HolepunchRoute"><span class="Identifier">HolepunchRoute</span></a><span class="Other">]</span> <span class="Comment">## At most one per hybrid wire swarm, owned by this connection</span>
+  <span class="Identifier">requireIntroduction</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Only reply to the wire swarm confirmed by a relay.</span>
+  <span class="Identifier">relayedConnections</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## Successful introductions made on this control connection</span>
+  <span class="Identifier">introducedBy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>      <span class="Comment">## Control endpoint for a confirmed BEP 55 connection</span>
+  <span class="Identifier">closeReason</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Bounded diagnostic, set before retiring the connection</span>
   <span class="Identifier">isSuperSeeder</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## Detected super seeder (HAVE without prior BITFIELD)</span>
   <span class="Identifier">connectedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>        <span class="Comment">## Timestamp when connection was established</span>
+  <span class="Identifier">incomingSynAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>      <span class="Comment">## Original uTP SYN arrival, independent of handshake routing time</span>
+  <span class="Identifier">reconnectedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>      <span class="Comment">## Start of the replacement transport after a TCP upgrade</span>
   <span class="Identifier">markedSeedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>       <span class="Comment">## When peer was marked as seeder for eviction (0 = not marked)</span>
   <span class="Identifier">pexCountAtMark</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## PEX peers received at time of marking (for conditional eviction)</span>
   <span class="Identifier">connGeneration</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>    <span class="Comment">## Monotonic generation counter to distinguish replaced peers</span>
@@ -452,6 +683,8 @@
   <span class="Keyword">of</span> <span class="Identifier">pekBlock</span><span class="Other">:</span>
     <span class="Identifier">blockIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
     <span class="Identifier">blockBegin</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
+    <span class="Identifier">blockRequestClock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span> <span class="Comment">## Arrival before waiting for the client inbox or disk queue</span>
+    <span class="Identifier">blockBudgetWait</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>  <span class="Comment">## Time waiting for this frame's download grants only</span>
     <span class="Identifier">blockData</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Keyword">of</span> <span class="Identifier">pekRequest</span><span class="Other">,</span> <span class="Identifier">pekCancel</span><span class="Other">,</span> <span class="Identifier">pekRejectRequest</span><span class="Other">:</span>
     <span class="Identifier">reqIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
@@ -464,6 +697,8 @@
   <span class="Keyword">of</span> <span class="Identifier">pekExtMessage</span><span class="Other">:</span>
     <span class="Identifier">extName</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>         <span class="Comment">## Extension name (e.g., &quot;ut_metadata&quot;, &quot;ut_pex&quot;)</span>
     <span class="Identifier">extPayload</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>      <span class="Comment">## Raw extension message payload</span>
+    <span class="Identifier">hpReceivedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>     <span class="Comment">## Negotiated BEP 55 frame arrival, before inbox backpressure</span>
+    <span class="Identifier">hpLocalId</span><span class="Operator">*</span><span class="Other">:</span> <a href="extensions.html#ExtensionId"><span class="Identifier">ExtensionId</span></a>  <span class="Comment">## Local mapping at receipt, only set for negotiated BEP 55 frames</span>
   <span class="Keyword">of</span> <span class="Identifier">pekPort</span><span class="Other">:</span>
     <span class="Identifier">dhtPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Keyword">of</span> <span class="Identifier">pekHashRequest</span><span class="Other">,</span> <span class="Identifier">pekHashes</span><span class="Other">,</span> <span class="Identifier">pekHashReject</span><span class="Other">:</span>
@@ -495,6 +730,20 @@
 
   </dd>
 </div>
+<div id="PeerSchedulingStats">
+  <dt><pre><a href="peer.html#PeerSchedulingStats"><span class="Identifier">PeerSchedulingStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">score</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                <span class="Comment">## 0..100. A new source starts at 50.</span>
+  <span class="Identifier">responseMs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Smoothed response including queue time, zero until sampled</span>
+  <span class="Identifier">bytesPerSecond</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>     <span class="Comment">## Useful payload rate of the last active delivery train</span>
+  <span class="Identifier">completed</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">rejected</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">timedOut</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">reliability</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>        <span class="Comment">## Recent success fraction, from zero to one</span>
+  <span class="Identifier">pending</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">target</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>     <span class="Comment">## Actual depth and effective ceiling after local caps</span></pre></dt>
+  <dd>
+
+    Owned snapshot for a peer connection. Counters reflect matched block requests only. Local cancellations and unsolicited frames are neutral.
+
+  </dd>
+</div>
 <div id="PeerSource">
   <dt><pre><a href="peer.html#PeerSource"><span class="Identifier">PeerSource</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">srcUnknown</span><span class="Other">,</span>               <span class="Comment">## Source not tracked</span>
@@ -503,7 +752,9 @@
   <span class="Identifier">srcPex</span><span class="Other">,</span>                   <span class="Comment">## Discovered via PEX (Peer Exchange, BEP 11)</span>
   <span class="Identifier">srcLsd</span><span class="Other">,</span>                   <span class="Comment">## Discovered via LSD (Local Service Discovery, BEP 14)</span>
   <span class="Identifier">srcIncoming</span><span class="Other">,</span>              <span class="Comment">## Peer connected to us (accept loop)</span>
-  <span class="Identifier">srcHolepunch</span>               <span class="Comment">## Connected via BEP 55 holepunch</span></pre></dt>
+  <span class="Identifier">srcHolepunch</span><span class="Other">,</span>             <span class="Comment">## Connected via BEP 55 holepunch</span>
+  <span class="Identifier">srcManual</span><span class="Other">,</span>                <span class="Comment">## User-specified numeric endpoint</span>
+  <span class="Identifier">srcMagnet</span>                  <span class="Comment">## Explicit BEP 9 x.pe hint</span></pre></dt>
   <dd>
 
 
@@ -519,9 +770,31 @@
 
   </dd>
 </div>
+<div id="PeerTrackerExchangeStats">
+  <dt><pre><a href="peer.html#PeerTrackerExchangeStats"><span class="Identifier">PeerTrackerExchangeStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">advertised</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">negotiated</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">messagesSent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">messagesReceived</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">urlsSent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">urlsReceived</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">urlsAccepted</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">urlsRejected</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">lastActivity</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span></pre></dt>
+  <dd>
+
+    One connection. Advertisement alone does not imply mutual support.
+
+  </dd>
+</div>
+<div id="TrackerExchangeTraffic">
+  <dt><pre><a href="peer.html#TrackerExchangeTraffic"><span class="Identifier">TrackerExchangeTraffic</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
+  <span class="Identifier">stats</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#PeerTrackerExchangeStats"><span class="Identifier">PeerTrackerExchangeStats</span></a>
+  <span class="Identifier">didSend</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">count</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span class="Identifier">closure</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+
+    Allocated only for peers exchanging tracker messages. The callback retains the bounded activity log, never a peer or a torrent client.
+
+  </dd>
+</div>
 <div id="TransportKind">
   <dt><pre><a href="peer.html#TransportKind"><span class="Identifier">TransportKind</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
-  <span class="Identifier">ptTcp</span><span class="Other">,</span> <span class="Identifier">ptUtp</span></pre></dt>
+  <span class="Identifier">ptTcp</span><span class="Other">,</span> <span class="Identifier">ptUtp</span><span class="Other">,</span> <span class="Identifier">ptWebRtc</span>     <span class="Comment">## Reliable, ordered WebRTC data channel over DTLS.</span></pre></dt>
   <dd>
 
 
@@ -533,6 +806,18 @@
   <dd>
 
     Shared by a torrent's writers, including choked peers using allowed-fast.
+
+  </dd>
+</div>
+<div id="UploadHistory">
+  <dt><pre><a href="peer.html#UploadHistory"><span class="Identifier">UploadHistory</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">offered</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">chosen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">contributed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
+  <span class="Identifier">sentRate</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">receivedRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">dryRounds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <dd>
+
+    Owned by the torrent's unchoke loop, never touched by the writer.
 
   </dd>
 </div>
@@ -633,6 +918,18 @@
 </div>
 
 </div>
+<div id="canonicalPeerAddress-procs-all">
+  <div id="canonicalPeerAddress,string,uint16">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canonicalPeerAddress%2Cstring%2Cuint16"><span class="Identifier">canonicalPeerAddress</span></a><span class="Other">(</span><span class="Identifier">ip</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">uint16</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">host</span><span class="Other">,</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Use the same IP spelling for per-host limits and endpoint lookups.
+
+  </dd>
+</div>
+
+</div>
 <div id="canQueueHashes-procs-all">
   <div id="canQueueHashes,PeerConn,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#canQueueHashes%2CPeerConn%2Cint"><span class="Identifier">canQueueHashes</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -660,10 +957,92 @@
 <div id="closeStream-procs-all">
   <div id="closeStream,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#closeStream%2CPeerConn"><span class="Identifier">closeStream</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span>
-                                   <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                                   <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Close the peer's underlying stream safely. Non-CPS.
+
+  </dd>
+</div>
+
+</div>
+<div id="contributedBytes-procs-all">
+  <div id="contributedBytes,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#contributedBytes%2CPeerConn"><span class="Identifier">contributedBytes</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Matched deliveries, excluding duplicate endgame blocks and unsolicited data.
+
+  </dd>
+</div>
+
+</div>
+<div id="deliveryEstimate-procs-all">
+  <div id="deliveryEstimate,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#deliveryEstimate%2CPeerConn"><span class="Identifier">deliveryEstimate</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Seconds to receive another queued block, including the estimated time to drain work ahead of it. Unknown sources get a bounded trial estimate.
+
+  </dd>
+</div>
+
+</div>
+<div id="deliveryStats-procs-all">
+  <div id="deliveryStats,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#deliveryStats%2CPeerConn%2Cint"><span class="Identifier">deliveryStats</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <a href="peer.html#PeerSchedulingStats"><span class="Identifier">PeerSchedulingStats</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Snapshot the delivery model on the scheduler executor. Use the client's peerScheduling helper to include disk pressure and remote queue limits.
+
+  </dd>
+</div>
+
+</div>
+<div id="dialingUtp-procs-all">
+  <div id="dialingUtp,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#dialingUtp%2CPeerConn"><span class="Identifier">dialingUtp</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    The uTP SYN is still outstanding or just yielded to the incoming stream. Transport alone is initially TCP until the dial returns a stream.
+
+  </dd>
+</div>
+
+</div>
+<div id="dropRequestAt-procs-all">
+  <div id="dropRequestAt,PeerConn,int,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#dropRequestAt%2CPeerConn%2Cint%2Cfloat"><span class="Identifier">dropRequestAt</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">i</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">received</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Retire one request. Only a matching, correctly sized response supplies a nonzero request clock. Cancellation never lowers delivery reliability.
+
+  </dd>
+</div>
+
+</div>
+<div id="finishingDepth-procs-all">
+  <div id="finishingDepth,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#finishingDepth%2CPeerConn%2Cint"><span class="Identifier">finishingDepth</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Trim refill headroom as a busy swarm runs out of unique work. Keep the measured flight and jitter allowance. The latency floor alone still covers a round trip after a quarter of the queue drains.
+
+  </dd>
+</div>
+
+</div>
+<div id="forgetRequests-procs-all">
+  <div id="forgetRequests,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#forgetRequests%2CPeerConn"><span class="Identifier">forgetRequests</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Invalidate the queue atomically for a disk recheck.
 
   </dd>
 </div>
@@ -681,6 +1060,17 @@
 </div>
 
 </div>
+<div id="hasPendingUpload-procs-all">
+  <div id="hasPendingUpload,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasPendingUpload%2CPeerConn"><span class="Identifier">hasPendingUpload</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A choked connection can still have outstanding allowed-fast or hash replies while the writer waits for the transfer's upload budget.
+
+  </dd>
+</div>
+
+</div>
 <div id="invalidateUploads-procs-all">
   <div id="invalidateUploads,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#invalidateUploads%2CPeerConn"><span class="Identifier">invalidateUploads</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span> {.
@@ -689,6 +1079,18 @@
   <dd>
 
     Suppress outstanding reads of the previous disk snapshot before a recheck.
+
+  </dd>
+</div>
+
+</div>
+<div id="localReadPaused-procs-all">
+  <div id="localReadPaused,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#localReadPaused%2CPeerConn"><span class="Identifier">localReadPaused</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Budget and inbox waits are local pressure, not evidence of remote delay.
 
   </dd>
 </div>
@@ -708,13 +1110,96 @@
 </div>
 
 </div>
-<div id="recordDelivery-procs-all">
-  <div id="recordDelivery,PeerConn,float">
-  <dt><pre><span class="Keyword">proc</span> <a href="#recordDelivery%2CPeerConn%2Cfloat"><span class="Identifier">recordDelivery</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+<div id="outstandingBytes-procs-all">
+  <div id="outstandingBytes,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#outstandingBytes%2CPeerConn"><span class="Identifier">outstandingBytes</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Bytes not yet delivered. Called by the scheduler on its own executor. A partial frame only counts if its header matches an outstanding request.
+
+  </dd>
+</div>
+
+</div>
+<div id="peerPieceCount-procs-all">
+  <div id="peerPieceCount,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#peerPieceCount%2CPeerConn%2Cint"><span class="Identifier">peerPieceCount</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">total</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Engine-managed peers maintain a count as announcements arrive. Directly built bitfields remain readable without a priming call.
+
+  </dd>
+</div>
+
+</div>
+<div id="queuedBytes-procs-all">
+  <div id="queuedBytes,UploadBudget">
+  <dt><pre><span class="Keyword">proc</span> <a href="#queuedBytes%2CUploadBudget"><span class="Identifier">queuedBytes</span></a><span class="Other">(</span><span class="Identifier">budget</span><span class="Other">:</span> <a href="peer.html#UploadBudget"><span class="Identifier">UploadBudget</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Estimate useful blocks per second. Target half a second of work plus two first-response delays to cover refills and network jitter.
+    Snapshot the bytes reserved for queued piece and hash replies across a torrent.
+
+  </dd>
+</div>
+
+</div>
+<div id="queuedUploadBlocks-procs-all">
+  <div id="queuedUploadBlocks,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#queuedUploadBlocks%2CPeerConn"><span class="Identifier">queuedUploadBlocks</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Bounded copy. Do no formatting or JSON construction under the writer lock.
+
+  </dd>
+</div>
+
+</div>
+<div id="recordDelivery-procs-all">
+  <div id="recordDelivery,PeerConn,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordDelivery%2CPeerConn%2Cfloat"><span class="Identifier">recordDelivery</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span> <span class="Identifier">payloadBytes</span> <span class="Other">=</span> <span class="Identifier">BlockSize</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Estimate useful throughput, including short tails. Size the queue from measured flight time and jitter once matched request samples exist.
+
+  </dd>
+</div>
+
+</div>
+<div id="recordDownloadWait-procs-all">
+  <div id="recordDownloadWait,PeerConn,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordDownloadWait%2CPeerConn%2Cfloat"><span class="Identifier">recordDownloadWait</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">seconds</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Bound requests by the bandwidth this peer actually receives under contention. The configured shared rate is not the peer's allocation. The network estimate stays intact when the local budget changes.
+
+  </dd>
+</div>
+
+</div>
+<div id="recordRequestFailure-procs-all">
+  <div id="recordRequestFailure,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recordRequestFailure%2CPeerConn%2Cint"><span class="Identifier">recordRequestFailure</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">timeout</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">expired</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Count each failed request, but apply only one reliability penalty to a batch that expired together or to a burst of simultaneous rejects.
+
+  </dd>
+</div>
+
+</div>
+<div id="recountPeerPieces-procs-all">
+  <div id="recountPeerPieces,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recountPeerPieces%2CPeerConn%2Cint"><span class="Identifier">recountPeerPieces</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">total</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span class="Identifier">discardable</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Refresh after replacing the bitfield or finishing magnet metadata.
 
   </dd>
 </div>
@@ -732,6 +1217,30 @@
 </div>
 
 </div>
+<div id="refillDue-procs-all">
+  <div id="refillDue,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#refillDue%2CPeerConn%2Cint"><span class="Identifier">refillDue</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Batch ordinary refills. When a hard request ceiling leaves less than a third of the window spare, refill after an eighth drains. Do not increase the ceiling or counteract disk and rate limits.
+
+  </dd>
+</div>
+
+</div>
+<div id="requestAge-procs-all">
+  <div id="requestAge,PeerConn,int,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestAge%2CPeerConn%2Cint%2Cfloat"><span class="Identifier">requestAge</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Seconds on the peer clock, excluding local rate and inbox waits.
+
+  </dd>
+</div>
+
+</div>
 <div id="requestClock-procs-all">
   <div id="requestClock,PeerConn,float">
   <dt><pre><span class="Keyword">proc</span> <a href="#requestClock%2CPeerConn%2Cfloat"><span class="Identifier">requestClock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -744,10 +1253,33 @@
 </div>
 
 </div>
+<div id="requestedSwarm-procs-all">
+  <div id="requestedSwarm,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestedSwarm%2CPeerConn"><span class="Identifier">requestedSwarm</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A v1 introduction can negotiate v2, unlike a separate dial to v2.
+
+  </dd>
+</div>
+
+</div>
+<div id="roundTripMs-procs-all">
+  <div id="roundTripMs,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#roundTripMs%2CPeerConn"><span class="Identifier">roundTripMs</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Inspect on the socket executor only, outside the transfer hot path. For a proxied stream this measures only the local leg to the proxy. Zero represents a missing sample or an unsupported operating system.
+
+  </dd>
+</div>
+
+</div>
 <div id="run-procs-all">
   <div id="run,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#run%2CPeerConn"><span class="Identifier">run</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
 
@@ -760,7 +1292,20 @@
   <div id="runIncoming,PeerConn,AsyncStream,uint32">
   <dt><pre><span class="Keyword">proc</span> <a href="#runIncoming%2CPeerConn%2CAsyncStream%2Cuint32"><span class="Identifier">runIncoming</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span>
                  <span class="Identifier">negotiatedCrypto</span><span class="Other">:</span> <span class="Identifier">uint32</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+
+</div>
+<div id="runWebTorrent-procs-all">
+  <div id="runWebTorrent,PeerConn,AsyncStream,array[,byte]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#runWebTorrent%2CPeerConn%2CAsyncStream%2Carray%5B%2Cbyte%5D"><span class="Identifier">runWebTorrent</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <span class="Identifier">AsyncStream</span><span class="Other">;</span>
+                   <span class="Identifier">expectedPeerId</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
 
@@ -938,6 +1483,18 @@
 </div>
 
 </div>
+<div id="skippedRequest-procs-all">
+  <div id="skippedRequest,PeerConn,float,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#skippedRequest%2CPeerConn%2Cfloat%2Cfloat"><span class="Identifier">skippedRequest</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">,</span> <span class="Identifier">timeout</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Oldest overdue block demonstrably passed by later requests, or -1. Silence is handled separately. A slow FIFO can spend many timeouts draining the requests that were already ahead of a block.
+
+  </dd>
+</div>
+
+</div>
 <div id="startDeliveryWindow-procs-all">
   <div id="startDeliveryWindow,PeerConn,float">
   <dt><pre><span class="Keyword">proc</span> <a href="#startDeliveryWindow%2CPeerConn%2Cfloat"><span class="Identifier">startDeliveryWindow</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -950,6 +1507,54 @@
 </div>
 
 </div>
+<div id="streamRate-procs-all">
+  <div id="streamRate,PeerConn,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#streamRate%2CPeerConn%2Cfloat"><span class="Identifier">streamRate</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    No current estimate for a newly unchoked source. The scheduler uses the active swarm's average for these peers, including a new connection.
+
+  </dd>
+</div>
+
+</div>
+<div id="trackRequest-procs-all">
+  <div id="trackRequest,PeerConn,int,int,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#trackRequest%2CPeerConn%2Cint%2Cint%2Cfloat"><span class="Identifier">trackRequest</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">pi</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">sent</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">;</span>
+                  <span class="Identifier">length</span> <span class="Other">=</span> <span class="Identifier">BlockSize</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Record only a successfully enqueued request and its queue position.
+
+  </dd>
+</div>
+
+</div>
+<div id="trackStreamProgress-procs-all">
+  <div id="trackStreamProgress,PeerConn,bool">
+  <dt><pre><span class="Keyword">proc</span> <a href="#trackStreamProgress%2CPeerConn%2Cbool"><span class="Identifier">trackStreamProgress</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">active</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Enable partial PIECE measurements only while a stream needs them.
+
+  </dd>
+</div>
+
+</div>
+<div id="transportStartedAt-procs-all">
+  <div id="transportStartedAt,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#transportStartedAt%2CPeerConn"><span class="Identifier">transportStartedAt</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Return the current transport start while retaining the original session age.
+
+  </dd>
+</div>
+
+</div>
 <div id="tryQueueHashes-procs-all">
   <div id="tryQueueHashes,PeerConn,HashRequest,sinkstring">
   <dt><pre><span class="Keyword">proc</span> <a href="#tryQueueHashes%2CPeerConn%2CHashRequest%2Csinkstring"><span class="Identifier">tryQueueHashes</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">request</span><span class="Other">:</span> <a href="merkle.html#HashRequest"><span class="Identifier">HashRequest</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
@@ -957,6 +1562,29 @@
   <dd>
 
     Reserve space until the writer has obtained bandwidth or disconnected.
+
+  </dd>
+</div>
+
+</div>
+<div id="waitingForReadCapacity-procs-all">
+  <div id="waitingForReadCapacity,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#waitingForReadCapacity%2CPeerConn"><span class="Identifier">waitingForReadCapacity</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True only while the reader is parked on its budget or a full inbox.
+
+  </dd>
+</div>
+
+</div>
+<div id="yieldedToIncoming-procs-all">
+  <div id="yieldedToIncoming,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#yieldedToIncoming%2CPeerConn"><span class="Identifier">yieldedToIncoming</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True only after uTP selected an inbound stream in a simultaneous open.
 
   </dd>
 </div>

@@ -1,0 +1,4 @@
+nimTitle	http_redirect	cps/bittorrent/private/http_redirect.html	module cps/bittorrent/private/http_redirect		0
+nim	RedirectCodes	cps/bittorrent/private/http_redirect.html#RedirectCodes	const RedirectCodes		6
+nim	MaxHttpRedirects	cps/bittorrent/private/http_redirect.html#MaxHttpRedirects	const MaxHttpRedirects		7
+nim	redirectTarget	cps/bittorrent/private/http_redirect.html#redirectTarget,string,string,int	proc redirectTarget(base, location: string; count: int): Uri		9

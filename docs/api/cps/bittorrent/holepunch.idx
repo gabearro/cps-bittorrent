@@ -21,28 +21,59 @@ nim	DefaultErrorBackoffSec	cps/bittorrent/holepunch.html#DefaultErrorBackoffSec	
 nim	BackoffMultiplier	cps/bittorrent/holepunch.html#BackoffMultiplier	const BackoffMultiplier		158
 nim	MaxBackoffSec	cps/bittorrent/holepunch.html#MaxBackoffSec	const MaxBackoffSec		159
 nim	DefaultExpectedSec	cps/bittorrent/holepunch.html#DefaultExpectedSec	const DefaultExpectedSec		160
-nim	MaxCandidatesPerCycle	cps/bittorrent/holepunch.html#MaxCandidatesPerCycle	const MaxCandidatesPerCycle		161
-nim	MaxRelaysPerTarget	cps/bittorrent/holepunch.html#MaxRelaysPerTarget	const MaxRelaysPerTarget		162
-nim	HolepunchState	cps/bittorrent/holepunch.html#HolepunchState	object HolepunchState		166
-nim	removeTarget	cps/bittorrent/holepunch.html#removeTarget,HolepunchState,string	proc removeTarget(hp: var HolepunchState; targetKey: string)		178
-nim	initHolepunchState	cps/bittorrent/holepunch.html#initHolepunchState	proc initHolepunchState(): HolepunchState		180
-nim	isBackedOff	cps/bittorrent/holepunch.html#isBackedOff,HolepunchState,string	proc isBackedOff(hp: HolepunchState; key: string): bool		191
-nim	clearPending	cps/bittorrent/holepunch.html#clearPending,HolepunchState	proc clearPending(hp: var HolepunchState)		196
-nim	isBackedOff	cps/bittorrent/holepunch.html#isBackedOff,HolepunchState,string,float	proc isBackedOff(hp: HolepunchState; key: string; nowTs: float): bool		205
-nim	isInFlight	cps/bittorrent/holepunch.html#isInFlight,HolepunchState,string	proc isInFlight(hp: HolepunchState; key: string): bool		210
-nim	isExpected	cps/bittorrent/holepunch.html#isExpected,HolepunchState,string	proc isExpected(hp: HolepunchState; key: string): bool		214
-nim	clearInFlight	cps/bittorrent/holepunch.html#clearInFlight,HolepunchState,string	proc clearInFlight(hp: var HolepunchState; key: string)		219
-nim	clearExpected	cps/bittorrent/holepunch.html#clearExpected,HolepunchState,string	proc clearExpected(hp: var HolepunchState; key: string)		223
-nim	markInFlight	cps/bittorrent/holepunch.html#markInFlight,HolepunchState,string	proc markInFlight(hp: var HolepunchState; key: string)		227
-nim	recordSuccess	cps/bittorrent/holepunch.html#recordSuccess,HolepunchState,string	proc recordSuccess(hp: var HolepunchState; key: string)		235
-nim	recordError	cps/bittorrent/holepunch.html#recordError,HolepunchState,string,uint32	proc recordError(hp: var HolepunchState; key: string; errCode: uint32)		246
-nim	recordAttempt	cps/bittorrent/holepunch.html#recordAttempt,HolepunchState,string,string	proc recordAttempt(hp: var HolepunchState; key: string; relayKey = "")		258
-nim	forgetRelay	cps/bittorrent/holepunch.html#forgetRelay,HolepunchState,string	proc forgetRelay(hp: var HolepunchState; key: string)		277
-nim	recordDisconnect	cps/bittorrent/holepunch.html#recordDisconnect,HolepunchState,string	proc recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false)		290
-nim	removeRelay	cps/bittorrent/holepunch.html#removeRelay,HolepunchState,string,string	proc removeRelay(hp: var HolepunchState; targetKey, relayKey: string)		299
-nim	hasRelay	cps/bittorrent/holepunch.html#hasRelay,HolepunchState,string	proc hasRelay(hp: HolepunchState; targetKey: string): bool		309
-nim	relayError	cps/bittorrent/holepunch.html#relayError,HolepunchState,string,string,uint32	proc relayError(hp: var HolepunchState; key, relay: string; code: uint32)		313
-nim	recordRelay	cps/bittorrent/holepunch.html#recordRelay,HolepunchState,string,string	proc recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string)		322
-nim	cleanupExpired	cps/bittorrent/holepunch.html#cleanupExpired,HolepunchState	proc cleanupExpired(hp: var HolepunchState)		351
-nim	relaysFor	cps/bittorrent/holepunch.html#relaysFor.i,HolepunchState,string	iterator relaysFor(hp: HolepunchState; targetKey: string): string		373
-nimgrp	isbackedoff	cps/bittorrent/holepunch.html#isBackedOff-procs-all	proc		191
+nim	RelayResponseSec	cps/bittorrent/holepunch.html#RelayResponseSec	const RelayResponseSec		161
+nim	MaxCandidatesPerCycle	cps/bittorrent/holepunch.html#MaxCandidatesPerCycle	const MaxCandidatesPerCycle		162
+nim	MaxRelaysPerTarget	cps/bittorrent/holepunch.html#MaxRelaysPerTarget	const MaxRelaysPerTarget		163
+nim	IncomingConnectGraceSec	cps/bittorrent/holepunch.html#IncomingConnectGraceSec	const IncomingConnectGraceSec		166
+nim	RelayRef	cps/bittorrent/holepunch.html#RelayRef	tuple RelayRef		174
+nim	HolepunchRoute	cps/bittorrent/holepunch.html#HolepunchRoute	tuple HolepunchRoute		178
+nim	HolepunchExchange	cps/bittorrent/holepunch.html#HolepunchExchange	object HolepunchExchange		202
+nim	HolepunchState	cps/bittorrent/holepunch.html#HolepunchState	object HolepunchState		209
+nim	removeTarget	cps/bittorrent/holepunch.html#removeTarget,HolepunchState,string	proc removeTarget(hp: var HolepunchState; targetKey: string)		233
+nim	initHolepunchState	cps/bittorrent/holepunch.html#initHolepunchState	proc initHolepunchState(): HolepunchState		235
+nim	isBackedOff	cps/bittorrent/holepunch.html#isBackedOff,HolepunchState,string	proc isBackedOff(hp: HolepunchState; key: string): bool		246
+nim	clearPending	cps/bittorrent/holepunch.html#clearPending,HolepunchState	proc clearPending(hp: var HolepunchState)		251
+nim	mayRequest	cps/bittorrent/holepunch.html#mayRequest,HolepunchState,string,string,float	proc mayRequest(hp: HolepunchState; target, relay: string; now: float; blind = false): bool		270
+nim	isBackedOff	cps/bittorrent/holepunch.html#isBackedOff,HolepunchState,string,float	proc isBackedOff(hp: HolepunchState; key: string; nowTs: float): bool		314
+nim	isInFlight	cps/bittorrent/holepunch.html#isInFlight,HolepunchState,string	proc isInFlight(hp: HolepunchState; key: string): bool		319
+nim	isExpected	cps/bittorrent/holepunch.html#isExpected,HolepunchState,string	proc isExpected(hp: HolepunchState; key: string; nowTs = epochTime()): bool		323
+nim	expectedIncoming	cps/bittorrent/holepunch.html#expectedIncoming,HolepunchState,string,float	proc expectedIncoming(hp: HolepunchState; key: string; syn: float; now = epochTime()): bool		328
+nim	expectedFrom	cps/bittorrent/holepunch.html#expectedFrom,HolepunchState,string,string	proc expectedFrom(hp: HolepunchState; key, relay: string; nowTs = epochTime()): bool		332
+nim	expectedFrom	cps/bittorrent/holepunch.html#expectedFrom,HolepunchState,string,RelayRef	proc expectedFrom(hp: HolepunchState; key: string; via: RelayRef; nowTs = epochTime()): bool		337
+nim	solicitedConnect	cps/bittorrent/holepunch.html#solicitedConnect,HolepunchState,string,RelayRef,SwarmHash,float,float	proc solicitedConnect(hp: HolepunchState; key: string; via: RelayRef;\n                 swarm: SwarmHash; received, now: float): bool		341
+nim	activeIntroduction	cps/bittorrent/holepunch.html#activeIntroduction,HolepunchState,string	proc activeIntroduction(hp: HolepunchState; key: string): HolepunchRoute		347
+nim	introducer	cps/bittorrent/holepunch.html#introducer,HolepunchState,string	proc introducer(hp: HolepunchState; key: string): RelayRef		351
+nim	introducedOn	cps/bittorrent/holepunch.html#introducedOn,HolepunchState,string,SwarmHash	proc introducedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool		355
+nim	expectedOn	cps/bittorrent/holepunch.html#expectedOn,HolepunchState,string,SwarmHash	proc expectedOn(hp: HolepunchState; key: string; swarm: SwarmHash): bool		359
+nim	handoffDial	cps/bittorrent/holepunch.html#handoffDial,HolepunchState,string,SwarmHash,uint32,bool	proc handoffDial(hp: var HolepunchState; key: string; swarm: SwarmHash;\n            generation: uint32; dht: bool)		363
+nim	retireTransport	cps/bittorrent/holepunch.html#retireTransport,HolepunchState,string,uint32,float	proc retireTransport(hp: var HolepunchState; key: string; generation: uint32;\n                now = epochTime(); closedAt = 0.0)		375
+nim	reusedEndpoint	cps/bittorrent/holepunch.html#reusedEndpoint,HolepunchState,string,float	proc reusedEndpoint(hp: HolepunchState; key: string; received: float;\n               now = epochTime()): bool		387
+nim	claimDhtDial	cps/bittorrent/holepunch.html#claimDhtDial,HolepunchState,string,SwarmHash	proc claimDhtDial(hp: var HolepunchState; key: string; swarm: SwarmHash): bool		398
+nim	needsConfirmation	cps/bittorrent/holepunch.html#needsConfirmation,HolepunchState,string	proc needsConfirmation(hp: HolepunchState; key: string): bool		405
+nim	introductionWindow	cps/bittorrent/holepunch.html#introductionWindow,HolepunchState,string,SwarmHash	proc introductionWindow(hp: HolepunchState; key: string; swarm: SwarmHash;\n                   now = epochTime()): tuple[since, until: float]		410
+nim	confirmedIntroductions	cps/bittorrent/holepunch.html#confirmedIntroductions.i,HolepunchState,float	iterator confirmedIntroductions(hp: HolepunchState; now: float): tuple[key: string,\n    swarm: SwarmHash]		426
+nim	hasRelayWork	cps/bittorrent/holepunch.html#hasRelayWork,HolepunchState,string,float	proc hasRelayWork(hp: HolepunchState; relay: string; nowTs: float): bool		438
+nim	clearInFlight	cps/bittorrent/holepunch.html#clearInFlight,HolepunchState,string	proc clearInFlight(hp: var HolepunchState; key: string)		446
+nim	clearExpected	cps/bittorrent/holepunch.html#clearExpected,HolepunchState,string	proc clearExpected(hp: var HolepunchState; key: string)		450
+nim	dropDeferredConnect	cps/bittorrent/holepunch.html#dropDeferredConnect,HolepunchState,string	proc dropDeferredConnect(hp: var HolepunchState; key: string)		454
+nim	rememberConnect	cps/bittorrent/holepunch.html#rememberConnect,HolepunchState,string,RelayRef,SwarmHash,float,float	proc rememberConnect(hp: var HolepunchState; key: string; via: RelayRef;\n                swarm: SwarmHash; received: float; now = epochTime();\n                relayStarted = 0.0)		474
+nim	markInFlight	cps/bittorrent/holepunch.html#markInFlight,HolepunchState,string,float	proc markInFlight(hp: var HolepunchState; key: string; nowTs = epochTime();\n             via = default(RelayRef); swarm = default(SwarmHash); since = 0.0)		503
+nim	takeDeferredConnects	cps/bittorrent/holepunch.html#takeDeferredConnects,HolepunchState,string,float	proc takeDeferredConnects(hp: var HolepunchState; key: string; now = epochTime();\n                     acceptedAt = 0.0): seq[HolepunchRoute]		528
+nim	claimDeferredConnect	cps/bittorrent/holepunch.html#claimDeferredConnect,HolepunchState,string,float	proc claimDeferredConnect(hp: var HolepunchState; key: string; now = epochTime();\n                     acceptedAt = 0.0): bool		546
+nim	recordSuccess	cps/bittorrent/holepunch.html#recordSuccess,HolepunchState,string,bool	proc recordSuccess(hp: var HolepunchState; key: string; fromProbe: bool)		551
+nim	recordSuccess	cps/bittorrent/holepunch.html#recordSuccess,HolepunchState,string	proc recordSuccess(hp: var HolepunchState; key: string)		559
+nim	recordError	cps/bittorrent/holepunch.html#recordError,HolepunchState,string,uint32	proc recordError(hp: var HolepunchState; key: string; errCode: uint32;\n            nowTs = epochTime())		563
+nim	recordAttempt	cps/bittorrent/holepunch.html#recordAttempt,HolepunchState,string,string,uint32	proc recordAttempt(hp: var HolepunchState; key: string; relayKey = "";\n              nowTs = epochTime(); generation = 0'u32;\n              swarm = default(SwarmHash); unconfirmed = false)		593
+nim	forgetRelay	cps/bittorrent/holepunch.html#forgetRelay,HolepunchState,string	proc forgetRelay(hp: var HolepunchState; key: string)		645
+nim	recordDisconnect	cps/bittorrent/holepunch.html#recordDisconnect,HolepunchState,string,string	proc recordDisconnect(hp: var HolepunchState; key: string; preserveAttempt = false;\n                 introducedBy = ""; nowTs = epochTime())		659
+nim	removeRelay	cps/bittorrent/holepunch.html#removeRelay,HolepunchState,string,string	proc removeRelay(hp: var HolepunchState; targetKey, relayKey: string)		671
+nim	hasRoute	cps/bittorrent/holepunch.html#hasRoute,HolepunchState,string,string	proc hasRoute(hp: HolepunchState; targetKey, relayKey: string): bool		678
+nim	hasRelay	cps/bittorrent/holepunch.html#hasRelay,HolepunchState,string	proc hasRelay(hp: HolepunchState; targetKey: string): bool		684
+nim	relayError	cps/bittorrent/holepunch.html#relayError,HolepunchState,string,string,uint32	proc relayError(hp: var HolepunchState; key, relay: string; code: uint32;\n           nowTs = epochTime())		690
+nim	recordRelay	cps/bittorrent/holepunch.html#recordRelay,HolepunchState,string,string	proc recordRelay(hp: var HolepunchState; targetKey: string; relayKey: string;\n            nowTs = epochTime())		710
+nim	cleanupExpired	cps/bittorrent/holepunch.html#cleanupExpired,HolepunchState	proc cleanupExpired(hp: var HolepunchState; now = epochTime())		749
+nim	relayTargets	cps/bittorrent/holepunch.html#relayTargets.i,HolepunchState	iterator relayTargets(hp: var HolepunchState): string		786
+nim	relaysFor	cps/bittorrent/holepunch.html#relaysFor.i,HolepunchState,string	iterator relaysFor(hp: HolepunchState; targetKey: string; nowTs = Inf): string		794
+nimgrp	isbackedoff	cps/bittorrent/holepunch.html#isBackedOff-procs-all	proc		246
+nimgrp	recordsuccess	cps/bittorrent/holepunch.html#recordSuccess-procs-all	proc		551
+nimgrp	expectedfrom	cps/bittorrent/holepunch.html#expectedFrom-procs-all	proc		332

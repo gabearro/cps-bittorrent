@@ -1,0 +1,10 @@
+nimTitle	websocket_tracker	cps/bittorrent/websocket_tracker.html	module cps/bittorrent/websocket_tracker		0
+nim	MaxTrackerMessageBytes	cps/bittorrent/websocket_tracker.html#MaxTrackerMessageBytes	const MaxTrackerMessageBytes		12
+nim	TrackerWebSocketError	cps/bittorrent/websocket_tracker.html#TrackerWebSocketError	object TrackerWebSocketError		16
+nim	TrackerWebSocket	cps/bittorrent/websocket_tracker.html#TrackerWebSocket	type TrackerWebSocket		18
+nim	validTrackerWebSocketUrl	cps/bittorrent/websocket_tracker.html#validTrackerWebSocketUrl,string	proc validTrackerWebSocketUrl(url: string; publicEndpointsOnly = false): bool		25
+nim	newTrackerWebSocket	cps/bittorrent/websocket_tracker.html#newTrackerWebSocket	proc newTrackerWebSocket(): TrackerWebSocket		32
+nim	close	cps/bittorrent/websocket_tracker.html#close,TrackerWebSocket	proc close(socket: TrackerWebSocket)		38
+nim	open	cps/bittorrent/websocket_tracker.html#open,TrackerWebSocket,string,PeerIpFilter	proc open(socket: TrackerWebSocket; url: string; route = NetworkRoute();\n     filter: PeerIpFilter = nil; publicEndpointsOnly = false;\n     allowPublicWs = false): CpsVoidFuture		118
+nim	sendText	cps/bittorrent/websocket_tracker.html#sendText,TrackerWebSocket,string	proc sendText(socket: TrackerWebSocket; value: string): CpsVoidFuture		139
+nim	receiveText	cps/bittorrent/websocket_tracker.html#receiveText,TrackerWebSocket	proc receiveText(socket: TrackerWebSocket): CpsFuture[string]		168

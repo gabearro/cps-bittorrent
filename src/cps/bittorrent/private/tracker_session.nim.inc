@@ -62,11 +62,11 @@ proc removeTrackerRoute(client: TorrentClient, route: TrackerRoute): CpsVoidFutu
       client.publishTracker(other, client.trackerSwarms[other][url])
     else:
       client.trackerRuntime.del(url)
-  if old.announced:
+  if old.announced and not url.isWebSocketTracker:
     var finalParams = client.stopParams()
     finalParams.infoHash = old.infoHash
     finalParams.trackerId = old.trackerId
-    finalParams.publicEndpointsOnly = old.exchanged
+    finalParams.publicEndpointsOnly = old.exchanged or client.metainfo.sourceTrackerOnly(url)
     let completed = client.trackerCompleted != nil and client.trackerCompleted.finished
     await closeTracker(url, finalParams, completed and not old.completionSent,
       client.shutdownSignal)
@@ -110,6 +110,8 @@ proc launchTrackerRoutes(client: TorrentClient, group: TrackerGroup, urls: seq[s
   for url in urls:
     for swarm in SwarmRoute:
       if swarm == srAlternate and not client.hasAlternate: continue
+      if url.isWebSocketTracker and (not client.webTorrentEnabled or
+          client.swarmHash(swarm) != client.metainfo.info.infoHashV1): continue
       var route = group.routes[swarm].getOrDefault(url)
       if route == nil:
         route = TrackerRoute(url: url, swarm: swarm, exchanged: url in client.texCandidates,
@@ -117,9 +119,15 @@ proc launchTrackerRoutes(client: TorrentClient, group: TrackerGroup, urls: seq[s
         route.interrupted.ensureShared()
         group.routes[swarm][url] = route
       if route.closing != nil: continue
+      if url.isWebSocketTracker:
+        when defined(cpsWebTorrent):
+          if group.announcing and route.announce == nil:
+            route.announce = client.webTorrentTracker(route, group.announceSlots)
+        continue
       if group.announcing and route.announce == nil:
         route.announce = client.announceTracker(route, group.ipv6, group.announceSlots)
-      if group.scraping and not route.exchanged and route.scrape == nil:
+      if group.scraping and not route.exchanged and not url.isWebSocketTracker and
+          not client.metainfo.sourceTrackerOnly(url) and route.scrape == nil:
         route.scrape = client.scrapeTracker(route, group.scrapeSlots, group.scrapeDelay)
 
 proc joinTrackerRoutes(group: TrackerGroup): seq[CpsVoidFuture] =

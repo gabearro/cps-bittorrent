@@ -1,0 +1,21 @@
+nimTitle	network_route	cps/bittorrent/network_route.html	module cps/bittorrent/network_route		0
+nim	pkDirect	cps/bittorrent/network_route.html#pkDirect	ProxyKind.pkDirect		10
+nim	pkHttpConnect	cps/bittorrent/network_route.html#pkHttpConnect	ProxyKind.pkHttpConnect		10
+nim	pkSocks5	cps/bittorrent/network_route.html#pkSocks5	ProxyKind.pkSocks5		10
+nim	ProxyKind	cps/bittorrent/network_route.html#ProxyKind	enum ProxyKind		10
+nim	NetworkBinding	cps/bittorrent/network_route.html#NetworkBinding	object NetworkBinding		11
+nim	NetworkRoute	cps/bittorrent/network_route.html#NetworkRoute	object NetworkRoute		13
+nim	RouteError	cps/bittorrent/network_route.html#RouteError	object RouteError		20
+nim	isBound	cps/bittorrent/network_route.html#isBound,NetworkRoute	proc isBound(route: NetworkRoute): bool		22
+nim	isProxied	cps/bittorrent/network_route.html#isProxied,NetworkRoute	proc isProxied(route: NetworkRoute): bool		26
+nim	constrained	cps/bittorrent/network_route.html#constrained,NetworkRoute	proc constrained(route: NetworkRoute): bool		30
+nim	availableBindings	cps/bittorrent/network_route.html#availableBindings	proc availableBindings(): seq[NetworkBinding]		50
+nim	listenerAddress	cps/bittorrent/network_route.html#listenerAddress,NetworkRoute	proc listenerAddress(route: NetworkRoute): string		88
+nim	family	cps/bittorrent/network_route.html#family,NetworkBinding	proc family(binding: NetworkBinding): Domain		93
+nim	validateRoute	cps/bittorrent/network_route.html#validateRoute,NetworkRoute	proc validateRoute(route: NetworkRoute)		143
+nim	prepareRoute	cps/bittorrent/network_route.html#prepareRoute,NetworkRoute	proc prepareRoute(route: NetworkRoute): NetworkRoute		149
+nim	checkListener	cps/bittorrent/network_route.html#checkListener,NetworkRoute,TcpListener	proc checkListener(route: NetworkRoute; listener: TcpListener)		165
+nim	openRouteListener	cps/bittorrent/network_route.html#openRouteListener,NetworkRoute,int	proc openRouteListener(route: NetworkRoute; port: int): TcpListener		176
+nim	bindDatagram	cps/bittorrent/network_route.html#bindDatagram,NetworkRoute,UdpSocket,Domain,int	proc bindDatagram(route: NetworkRoute; sock: UdpSocket; family: Domain; port = 0)		196
+nim	resolveRouted	cps/bittorrent/network_route.html#resolveRouted,NetworkRoute,string,Domain	proc resolveRouted(route: NetworkRoute; host: string; family: Domain): CpsFuture[\n    seq[string]]		206
+nim	routedTcpConnect	cps/bittorrent/network_route.html#routedTcpConnect,NetworkRoute,string,int	proc routedTcpConnect(route: NetworkRoute; host: string; port: int): CpsFuture[\n    TcpStream]		407

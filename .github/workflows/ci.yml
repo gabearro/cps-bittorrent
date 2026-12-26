@@ -42,6 +42,33 @@ jobs:
         if: matrix.mode == 'workers'
         run: nimble testMt -y
 
+  webtorrent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: stable
+      - name: Install locked dependencies
+        run: |
+          nimble install -d -y
+          nimble setup -y
+      - name: Exercise WebSocket trackers and WebTorrent transfers on loopback
+        run: nimble testWebTorrent -y
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Exchange metadata and files with the independent WebTorrent client
+        run: |
+          cp -R tests/webtorrent "$RUNNER_TEMP/peer"
+          npm ci --prefix "$RUNNER_TEMP/peer" --ignore-scripts --no-audit --no-fund
+          nim c --threads:on --mm:atomicArc -d:cpsWebTorrent -d:testWebRtcMt \
+            --nimcache:.nimcache/webtorrent --out:"$RUNNER_TEMP/client" tests/bittorrent/webtorrent_interop.nim
+          node "$RUNNER_TEMP/peer/interop.mjs" "$RUNNER_TEMP/client"
+
   macos-peer-close:
     runs-on: macos-latest
     steps:

@@ -1,0 +1,8 @@
+nimTitle	magnet_fetch	cps/bittorrent/magnet_fetch.html	module cps/bittorrent/magnet_fetch		0
+nim	MagnetSourceError	cps/bittorrent/magnet_fetch.html#MagnetSourceError	object MagnetSourceError		17
+nim	publicSourceAddress	cps/bittorrent/magnet_fetch.html#publicSourceAddress,string	proc publicSourceAddress(ip: string): bool		26
+nim	validPublicHost	cps/bittorrent/magnet_fetch.html#validPublicHost,string	proc validPublicHost(host: string): bool		55
+nim	validMagnetSourceUrl	cps/bittorrent/magnet_fetch.html#validMagnetSourceUrl,string	proc validMagnetSourceUrl(url: string): bool		59
+nim	openPublicStream	cps/bittorrent/magnet_fetch.html#openPublicStream,string,int,bool,NetworkRoute,PeerIpFilter,CpsVoidFuture	proc openPublicStream(host: string; port: int; secure: bool;\n                 route: NetworkRoute = NetworkRoute();\n                 filter: PeerIpFilter = nil; cancelled: CpsVoidFuture = nil): CpsFuture[\n    AsyncStream]		238
+nim	openTrackerStream	cps/bittorrent/magnet_fetch.html#openTrackerStream,string,int,bool,NetworkRoute,PeerIpFilter,CpsVoidFuture	proc openTrackerStream(host: string; port: int; secure: bool;\n                  route: NetworkRoute = NetworkRoute();\n                  filter: PeerIpFilter = nil; cancelled: CpsVoidFuture = nil): CpsFuture[\n    AsyncStream]		246
+nim	fetchMagnetSource	cps/bittorrent/magnet_fetch.html#fetchMagnetSource,string,NetworkRoute,PeerIpFilter,CpsVoidFuture,int	proc fetchMagnetSource(url: string; route: NetworkRoute = NetworkRoute();\n                  filter: PeerIpFilter = nil; cancelled: CpsVoidFuture = nil;\n                  timeoutMs: int = SourceTimeoutMs): CpsFuture[string]		294

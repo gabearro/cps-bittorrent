@@ -1,0 +1,12 @@
+nimTitle	peer_cache	cps/bittorrent/peer_cache.html	module cps/bittorrent/peer_cache		0
+nim	MaxPeerHistory	cps/bittorrent/peer_cache.html#MaxPeerHistory	const MaxPeerHistory		9
+nim	PeerHistoryLifetime	cps/bittorrent/peer_cache.html#PeerHistoryLifetime	const PeerHistoryLifetime		10
+nim	PeerHint	cps/bittorrent/peer_cache.html#PeerHint	object PeerHint		15
+nim	PeerSnapshot	cps/bittorrent/peer_cache.html#PeerSnapshot	object PeerSnapshot		21
+nim	peerCacheKey	cps/bittorrent/peer_cache.html#peerCacheKey,TorrentInfo	proc peerCacheKey(info: TorrentInfo): string		25
+nim	current	cps/bittorrent/peer_cache.html#current,PeerHint,int64	proc current(hint: PeerHint; now: int64): bool		31
+nim	peerCachePath	cps/bittorrent/peer_cache.html#peerCachePath,string,string	proc peerCachePath(directory, key: string): string		37
+nim	encodePeerHistory	cps/bittorrent/peer_cache.html#encodePeerHistory,string,openArray[PeerHint]	proc encodePeerHistory(key: string; peers: openArray[PeerHint];\n                  now = getTime().toUnix): string		42
+nim	decodePeerHistory	cps/bittorrent/peer_cache.html#decodePeerHistory,string,string	proc decodePeerHistory(key, raw: string; now = getTime().toUnix): PeerSnapshot		66
+nim	readPeerHistory	cps/bittorrent/peer_cache.html#readPeerHistory,string,string	proc readPeerHistory(directory, key: string): PeerSnapshot		99
+nim	writePeerHistory	cps/bittorrent/peer_cache.html#writePeerHistory,string,string,seq[PeerHint]	proc writePeerHistory(directory, key: string; peers: seq[PeerHint])		118

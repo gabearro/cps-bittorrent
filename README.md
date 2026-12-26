@@ -32,19 +32,19 @@ nimble setup -y
 ```
 
 [nimble.lock](nimble.lock) selects the exact revisions of
-[cps-runtime](https://github.com/gabearro/cps-runtime) and
-[cps-tls](https://github.com/gabearro/cps-tls). Setup writes
+[cps-runtime](https://github.com/gabearro/cps-runtime),
+[cps-tls](https://github.com/gabearro/cps-tls) and
+[cps-http](https://github.com/gabearro/cps-http). Setup writes
 `nimble.paths` locally. Sibling repositories are optional.
-[config.nims](config.nims) gives source trees in `../cps-runtime` and
-`../cps-tls` priority when their modules exist. Use a parent directory
+[config.nims](config.nims) gives source trees in `../cps-runtime`,
+`../cps-tls` and `../cps-http` priority when their modules exist. Use a parent directory
 without those checkouts to reproduce the locked build.
 
 On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
-[config.nims](config.nims). The older
-[v1.0.1 tag](https://github.com/gabearro/cps-bittorrent/tree/v1.0.1)
-predates features described here.
+[config.nims](config.nims). For a versioned dependency, use
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.0"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -208,6 +208,18 @@ schedule, transfer accounting and stopped event. Padding contributes zeroes
 to the piece stream and never creates a payload file. The v2 implementation
 accepts power-of-two piece sizes from 16 KiB through 128 MiB.
 
+Magnet `tr` entries name trackers. A `ws` entry supplies a web seed for file
+bytes. An `xs` entry can point to an exact copy of the torrent metadata.
+The client tries up to four public HTTPS sources within one eight-second
+network budget. Each response is limited to 8 MiB. All supplied hashes must
+match before the client imports filtered tracker tiers and web seeds. Manual
+tracker overrides take precedence. A failed fetch falls back to peer discovery.
+
+The source host sees the request, including during a metadata preview.
+Set `config.disableMagnetSources = true` to skip automatic fetches. Known
+private torrents and proxied sessions skip them. To refresh older cached
+magnet metadata, call `client.setMagnetSources(magnet)` before starting.
+
 Magnet `x.pe` entries supply up to 32 initial peer hints. Set
 `allowLocalMagnetPeers` only for links allowed to name loopback or LAN peers.
 For cached authenticated metainfo, call `client.setMagnetPeers(magnet.peerHints)`
@@ -215,8 +227,8 @@ before starting. Set `metadataOnly` to receive `cekMetadataReady` and stop
 before opening payload storage. A magnet can contact discovery services
 before its privacy flag is known. To restrict automatic peer discovery to
 the supplied trackers, disable DHT, PEX, LSD, hole punching and tracker
-exchange, leave `peerCacheDir` empty and set `disableMagnetPeers = true`
-before constructing the client.
+exchange, leave `peerCacheDir` empty and set `disableMagnetPeers` and
+`disableMagnetSources` before constructing the client.
 
 For several clients on one executor, make a single `newDhtService(statePath)`
 and assign it to each `config.sharedDht`. The first eligible transfer or
@@ -771,6 +783,39 @@ out-of-order piece near the end can still allocate the intervening space.
 Set `CPS_TORRENT_TEST_VOLUME` to a writable test directory to include the
 optional external-volume sizing and reopen checks in `test_storage`.
 
+## Client identification
+
+The engine identifies itself as `NimCPS/1.1.0` in the BEP 10 handshake and
+the HTTP and WebSocket tracker User-Agent. An embedding application can
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.0` at build time. The
+version is three decimal components, each encoded in one base-36 digit
+in the shared `NC` peer ID. The last 12 bytes are random. For example,
+`1.1.0` produces the prefix `-NC1100-`. The prefix alone cannot distinguish
+Swell from another application using the library.
+
+## WebTorrent
+
+Compile with `-d:cpsWebTorrent` to use WebSocket trackers and reliable
+WebRTC data channels. With this build, `defaultConfig()` enables WebTorrent
+for public v1 torrents and the v1 swarm of hybrids with `ws://` or `wss://`
+trackers. The tracker introduces peers. BitTorrent handshakes, metadata,
+blocks and uploads travel directly between peers over encrypted channels.
+Use `ptWebRtc` to identify this transport. Each torrent opens at most eight
+persistent WebSocket trackers and negotiates at most eight channels at once.
+
+Use `config.enableWebTorrent = false` to opt out. Private torrents, v2-only
+swarms, proxies, bound interfaces, IP filters and forced RC4 disable this
+transport. Disabling incoming peers leaves outgoing offers available.
+Prefer `wss://` for authenticated signaling. Trackers and peers can learn
+your public addresses. The default `webTorrentIceServers` list contains
+`stun:stun.l.google.com:19302`. Set it to an empty list to avoid STUN
+server requests. This can prevent connections behind NAT.
+
+The [CPS HTTP WebRTC implementation](https://github.com/gabearro/cps-http/blob/master/docs/webrtc.md)
+uses Nim for ICE, SCTP, DCEP and signaling, with OpenSSL 3 for DTLS.
+It gathers candidates before signaling and requires a direct UDP path.
+TURN, trickle ICE and media streams are unsupported.
+
 ## Trackers and web seeds
 
 Tracker announces and scrapes have separate queues. A client runs at most
@@ -901,6 +946,8 @@ metainfo, pieces, storage and several protocol modules. Import
 | --- | --- |
 | `bencode` | Bencoding parser and encoder |
 | `metainfo` / `metadata` | Torrent files, magnets and metadata exchange |
+| `magnet_fetch` / `magnet_sources` | HTTPS metadata fetching and validated source hints |
+| `webtorrent` / `websocket_tracker` | WebTorrent messages and WebSocket tracker sessions |
 | `merkle` / `hash_exchange` | v2 roots, piece layers and peer proofs |
 | `peer` / `peer_protocol` / `peerid` | Connection lifecycle, wire messages, handshake and client identification |
 | `pieces` | Piece/block state and scheduling |
@@ -927,7 +974,7 @@ After [setup](#install), run the deterministic and loopback suite with
 `nimble test -y`. No public swarm is required.
 
 The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
-and logs the Nim and Nimble versions. Four Ubuntu jobs run the checks below.
+and logs the Nim and Nimble versions. Five Ubuntu jobs run the checks below.
 ARC also checks documentation coverage. A macOS job checks TCP shutdown,
 peer handshakes and the effect of a slow close on transfer timers.
 
@@ -937,7 +984,12 @@ CPS_TEST_MM=arc nimble testMms -y
 CPS_TEST_MM=orc nimble testMms -y
 CPS_TEST_MM=atomicArc nimble testMms -y
 nimble testMt -y
+nimble testWebTorrent -y
 ```
+
+The WebTorrent job also runs the [independent WebTorrent peer test](tests/webtorrent/README.md)
+in both directions. Node.js and the reference client's native WebRTC
+package are test dependencies only. The library and Swell do not link them.
 
 With `CPS_TEST_MM` unset, `nimble testMms -y` compiles the public API and
 runs the offline suite under all three memory managers. `nimble testMt -y`

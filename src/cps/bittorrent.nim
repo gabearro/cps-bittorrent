@@ -18,6 +18,8 @@ import cps/bittorrent/peerid
 import cps/bittorrent/dht
 import cps/bittorrent/extensions
 import cps/bittorrent/metadata
+import cps/bittorrent/magnet_fetch
+import cps/bittorrent/magnet_sources
 import cps/bittorrent/pex
 import cps/bittorrent/lsd
 import cps/bittorrent/mse
@@ -25,4 +27,8 @@ import cps/bittorrent/peer_priority
 
 export utils, metainfo, client, pieces, storage, tracker, peer_protocol
 export bencode, peerid, dht, extensions, metadata, pex, lsd
+export magnet_fetch, magnet_sources
+when defined(cpsWebTorrent):
+  import cps/bittorrent/[webtorrent, websocket_tracker]
+  export webtorrent, websocket_tracker
 export mse, peer_priority

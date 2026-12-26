@@ -64,8 +64,12 @@
   metadataSize*: int         ## From remote handshake (BEP 9)
   yourip*: string            ## Our external IP (from remote)
   remoteListenPort*: uint16  ## Remote peer's listening port from &quot;p&quot; (BEP 10)
-  reqq*: int                 ## Request queue size (from remote)
-  uploadOnly*: bool          ## BEP 21: remote is a partial seed (upload only)">ExtensionRegistry</a></li>
+  reqq*: int                 ## Effective request queue size
+  reqqAdvertised*: bool      ## Distinguish an explicit limit from our fallback
+  uploadOnly*: bool          ## BEP 21: remote is a partial seed (upload only)
+  shareMode*: bool           ## Remote peer's libtorrent share-mode flag.
+  trackerHash*: string       ## Remote BEP 28 digest, empty when absent.
+  localTrackerHash*: string  ## Our digest of verified, shareable URLs.">ExtensionRegistry</a></li>
 
     </ul>
   </details>
@@ -76,6 +80,8 @@
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#ExtHandshakeId" title="ExtHandshakeId = 0'u8">ExtHandshakeId</a></li>
 <li><a class="reference" href="#ExtLtDontHave" title="ExtLtDontHave = &quot;lt_donthave&quot;">ExtLtDontHave</a></li>
+<li><a class="reference" href="#ExtLtTrackers" title="ExtLtTrackers = &quot;lt_tex&quot;">ExtLtTrackers</a></li>
+<li><a class="reference" href="#ExtShareMode" title="ExtShareMode = &quot;share_mode&quot;">ExtShareMode</a></li>
 <li><a class="reference" href="#ExtUploadOnly" title="ExtUploadOnly = &quot;upload_only&quot;">ExtUploadOnly</a></li>
 
     </ul>
@@ -179,8 +185,12 @@
   <span class="Identifier">metadataSize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>         <span class="Comment">## From remote handshake (BEP 9)</span>
   <span class="Identifier">yourip</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>            <span class="Comment">## Our external IP (from remote)</span>
   <span class="Identifier">remoteListenPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>  <span class="Comment">## Remote peer's listening port from &quot;p&quot; (BEP 10)</span>
-  <span class="Identifier">reqq</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                 <span class="Comment">## Request queue size (from remote)</span>
-  <span class="Identifier">uploadOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>          <span class="Comment">## BEP 21: remote is a partial seed (upload only)</span></pre></dt>
+  <span class="Identifier">reqq</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                 <span class="Comment">## Effective request queue size</span>
+  <span class="Identifier">reqqAdvertised</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Distinguish an explicit limit from our fallback</span>
+  <span class="Identifier">uploadOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>          <span class="Comment">## BEP 21: remote is a partial seed (upload only)</span>
+  <span class="Identifier">shareMode</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>           <span class="Comment">## Remote peer's libtorrent share-mode flag.</span>
+  <span class="Identifier">trackerHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Remote BEP 28 digest, empty when absent.</span>
+  <span class="Identifier">localTrackerHash</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>  <span class="Comment">## Our digest of verified, shareable URLs.</span></pre></dt>
   <dd>
 
     Tracks local and remote extension ID mappings.
@@ -206,6 +216,22 @@
   <dd>
 
     BEP 54
+
+  </dd>
+</div>
+<div id="ExtLtTrackers">
+  <dt><pre><a href="extensions.html#ExtLtTrackers"><span class="Identifier">ExtLtTrackers</span></a> <span class="Other">=</span> <span class="StringLit">&quot;lt_tex&quot;</span></pre></dt>
+  <dd>
+
+    BEP 28 tracker exchange
+
+  </dd>
+</div>
+<div id="ExtShareMode">
+  <dt><pre><a href="extensions.html#ExtShareMode"><span class="Identifier">ExtShareMode</span></a> <span class="Other">=</span> <span class="StringLit">&quot;share_mode&quot;</span></pre></dt>
+  <dd>
+
+    libtorrent share-mode updates
 
   </dd>
 </div>

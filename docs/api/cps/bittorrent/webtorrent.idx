@@ -1,0 +1,18 @@
+nimTitle	webtorrent	cps/bittorrent/webtorrent.html	module cps/bittorrent/webtorrent		0
+nim	MaxWebOffers	cps/bittorrent/webtorrent.html#MaxWebOffers	const MaxWebOffers		10
+nim	MaxWebSdpBytes	cps/bittorrent/webtorrent.html#MaxWebSdpBytes	const MaxWebSdpBytes		11
+nim	MaxWebSignalBytes	cps/bittorrent/webtorrent.html#MaxWebSignalBytes	const MaxWebSignalBytes		12
+nim	WebTorrentId	cps/bittorrent/webtorrent.html#WebTorrentId	type WebTorrentId		15
+nim	WebTorrentOffer	cps/bittorrent/webtorrent.html#WebTorrentOffer	object WebTorrentOffer		16
+nim	wtIgnore	cps/bittorrent/webtorrent.html#wtIgnore	WebTorrentSignalKind.wtIgnore		19
+nim	wtAnnounce	cps/bittorrent/webtorrent.html#wtAnnounce	WebTorrentSignalKind.wtAnnounce		19
+nim	wtOffer	cps/bittorrent/webtorrent.html#wtOffer	WebTorrentSignalKind.wtOffer		19
+nim	wtAnswer	cps/bittorrent/webtorrent.html#wtAnswer	WebTorrentSignalKind.wtAnswer		19
+nim	wtFailure	cps/bittorrent/webtorrent.html#wtFailure	WebTorrentSignalKind.wtFailure		19
+nim	WebTorrentSignalKind	cps/bittorrent/webtorrent.html#WebTorrentSignalKind	enum WebTorrentSignalKind		19
+nim	WebTorrentSignal	cps/bittorrent/webtorrent.html#WebTorrentSignal	object WebTorrentSignal		21
+nim	newWebTorrentOfferId	cps/bittorrent/webtorrent.html#newWebTorrentOfferId	proc newWebTorrentOfferId(): WebTorrentId		27
+nim	binaryString	cps/bittorrent/webtorrent.html#binaryString,WebTorrentId	proc binaryString(id: WebTorrentId): string		31
+nim	webTorrentAnnounce	cps/bittorrent/webtorrent.html#webTorrentAnnounce,AnnounceParams,openArray[WebTorrentOffer]	proc webTorrentAnnounce(params: AnnounceParams; offers: openArray[WebTorrentOffer]): string		60
+nim	webTorrentAnswer	cps/bittorrent/webtorrent.html#webTorrentAnswer,AnnounceParams,WebTorrentId,WebTorrentId,string	proc webTorrentAnswer(params: AnnounceParams; peerId, offerId: WebTorrentId;\n                 sdp: string): string		75
+nim	decodeWebTorrentSignal	cps/bittorrent/webtorrent.html#decodeWebTorrentSignal,string,WebTorrentId,WebTorrentId	proc decodeWebTorrentSignal(text: string; infoHash, ourId: WebTorrentId): WebTorrentSignal		107

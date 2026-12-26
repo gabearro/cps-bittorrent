@@ -74,7 +74,8 @@ proc rememberContributor(client: TorrentClient, key: string) =
   # ephemeral ports, LAN contacts, failed dials and relay-only transports.
   if not client.peerHistoryEnabled() or key.len == 0: return
   let peer = client.peers.getOrDefault(key)
-  if peer == nil or peer.inbound or not peer.wasConnected or peer.bytesDownloaded <= 0 or
+  if peer == nil or peer.inbound or peer.transport == ptWebRtc or
+     not peer.wasConnected or peer.bytesDownloaded <= 0 or
      peer.source in {srcIncoming, srcLsd, srcHolepunch}: return
   let address = historyAddress(peer.ip, peer.port)
   if not client.allowedHistory(address): return
