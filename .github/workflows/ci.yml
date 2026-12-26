@@ -28,8 +28,7 @@ jobs:
           nimble --version
       - name: Install locked dependencies
         run: |
-          nimble install -d -y
-          nimble setup -y
+          bash .github/install-locked.sh
       - name: Check public API documentation
         if: matrix.mode == 'arc'
         run: nimble checkDocs -y
@@ -53,8 +52,7 @@ jobs:
           nim-version: stable
       - name: Install locked dependencies
         run: |
-          nimble install -d -y
-          nimble setup -y
+          bash .github/install-locked.sh
       - name: Exercise WebSocket trackers and WebTorrent transfers on loopback
         run: nimble testWebTorrent -y
       - uses: actions/setup-node@v6
@@ -85,8 +83,7 @@ jobs:
           if [[ ! -f /opt/homebrew/opt/openssl@3/lib/libssl.dylib ]]; then
             brew install openssl@3
           fi
-          nimble install -d -y
-          nimble setup -y
+          bash .github/install-locked.sh
       - name: Exercise macOS peer teardown and fallback with and without a worker
         run: |
           nim c -r --mm:atomicArc tests/bittorrent/test_peer_close.nim
