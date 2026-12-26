@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,9 +17,15 @@ jobs:
         mode: [arc, orc, atomicArc, workers]
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: jiro4989/setup-nim-action@v2
         with:
-          nim-version: "2.2.6"
+          nim-version: stable
+      - name: Show stable toolchain
+        run: |
+          nim --version
+          nimble --version
       - name: Install locked dependencies
         run: |
           nimble install -d -y
