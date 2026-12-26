@@ -708,6 +708,7 @@ type
       pieceIndex*: int
       pieceState*: PieceState  ## psVerified, emitted only after the hash and disk write succeed
     of cekProgress:
+      progressSampledAt*: MonoTime  ## Capture time of these rates, before event delivery or UI batching.
       completedPieces*: int
       totalPieces*: int
       downloadRate*: float  ## Wire bytes/sec, including protocol overhead
@@ -4639,6 +4640,7 @@ proc finishMetainfo(client: TorrentClient): CpsVoidFuture {.cps.} =
   if streaming: client.scheduleStream(epochTime())
   if client.config.shareMode: client.refreshShare(epochTime())
   await client.events.send(ClientEvent(kind: cekProgress,
+    progressSampledAt: getMonoTime(),
     completedPieces: client.pieceMgr.verifiedCount,
     totalPieces: client.pieceMgr.totalPieces,
     downloadRate: 0.0, uploadRate: 0.0,
@@ -5919,13 +5921,18 @@ proc enforcePeerLimit(client: TorrentClient) =
 proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
   ## Periodically drain the pending peers queue, connecting to new peers
   ## as slots open up. Runs frequently when starving for peers, slower when healthy.
+  var more = false
   while client.state in {csDownloading, csSeeding}:
-    # Poll faster when we need peers, slower when we have enough
-    let sleepMs: int = if client.connectedPeerCount < MinPeers: 250 else: 1000
+    # addPeer can run the initial SYN inline. Release the transfer lock
+    # between slices and let the reactor poll before resuming the batch.
+    let sleepMs: int = if more: 1 elif client.connectedPeerCount < MinPeers: 250 else: 1000
     await cpsSleep(sleepMs)
+    more = false
     await lock(client.mtx)
     try:
       if client.state in {csDownloading, csSeeding}: client.enforcePeerLimit()
+      let sliceStart = getMonoTime()
+      var attempts = 0
       while client.state in {csDownloading, csSeeding} and
           client.connectedPeerCount + client.halfOpenCount <= client.config.maxPeers:
         let index = client.nextDial()
@@ -5934,7 +5941,10 @@ proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
         let started = await client.addPeer(pp.ip, pp.port, pp.source, pp.pexFlags,
           swarm = pp.swarm, tcpOnly = pp.tcpOnly)
         if not started and pp.key notin client.peers: client.otherPeerRoutes.del(pp.key)
-
+        inc attempts
+        if attempts >= 8 or (getMonoTime() - sliceStart).inMicroseconds >= 2000:
+          more = client.pendingPeers.len > 0
+          break
     finally:
       unlock(client.mtx)
 
@@ -6557,8 +6567,9 @@ proc progressLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
   var payloadDl = TransferRate(previous: client.payloadBytesReceived)
   var payloadUl: TransferRate
   if client.pieceMgr != nil: payloadUl.previous = client.pieceMgr.uploaded
-  var lastTime = epochTime()
-  var lastEmitTime = 0.0
+  # Wall clock corrections must never suspend heartbeats or distort rates.
+  var lastTime = getMonoTime()
+  var lastEmitTime = lastTime
   var lastCompleted = -1
   var lastPeerCount = -1
 
@@ -6576,8 +6587,8 @@ proc progressLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
     # event loop thread. CPS tasks only yield at await points, so reading
     # multiple fields in a tight block is consistent. Stale reads (off by
     # one tick) are harmless for progress display.
-    let now = epochTime()
-    let elapsed = now - lastTime
+    let now = getMonoTime()
+    let elapsed = (now - lastTime).inNanoseconds.float / 1e9
     if elapsed > 0 and client.state in {csDownloading, csSeeding}:
       # Discovery and metadata exchange also have live peers and wire rates.
       # No piece manager exists until the magnet metadata has been verified.
@@ -6598,9 +6609,10 @@ proc progressLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
         completed != lastCompleted or
         activePeers != lastPeerCount or
         wireDl.changed or wireUl.changed or payloadDl.changed or payloadUl.changed
-      let heartbeatDue = (now - lastEmitTime) >= 1.0
+      let heartbeatDue = (now - lastEmitTime).inMilliseconds >= 1000
       if changed or heartbeatDue:
         await client.events.send(ClientEvent(kind: cekProgress,
+          progressSampledAt: now,
           completedPieces: completed,
           totalPieces: (if pm != nil: pm.totalPieces else: 0),
           downloadRate: wireDl.smoothed,

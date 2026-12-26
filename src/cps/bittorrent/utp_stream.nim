@@ -93,6 +93,11 @@ type
     acceptBacklog: Deque[UtpStream]     ## Pending connections awaiting accept (capped)
     reactorLoop: EventLoop              ## Owning event loop (set in start)
     receiveLimit: int                   ## Per-stream unread + reordered payload limit
+    writeTick: int64
+    writeStart: MonoTime
+    writePackets: int
+    writers: Deque[UtpStream]           # At most one entry per ready stream.
+    drainingWrites: bool
 
 proc roundTripMs*(stream: UtpStream): float =
   ## Read the transport's smoothed RTT on the owning reactor. Zero means
@@ -376,24 +381,31 @@ proc teardownStream(stream: UtpStream, reason: string, remoteFin = false) =
     stream.wakeReadWaiterEof()
   stream.failWriteWaiter(reason)
 
+proc writeBudgetAvailable(mgr: UtpManager): bool {.inline.} =
+  # A completed write may run its caller's next write inline. Share one
+  # allowance across all streams on this socket until the loop polls again.
+  if mgr.reactorLoop == nil or mgr.writeTick != mgr.reactorLoop.stats.tickCount or
+      mgr.writePackets == 0: return true
+  mgr.writePackets < SendBurstPackets and
+    (getMonoTime() - mgr.writeStart).inMicroseconds < MaxBurstUs
+
 proc sendBurst(stream: UtpStream, data: string, offset: int): int =
-  # A new receive window can admit a megabyte at once. Yield between
-  # bursts so local UDP buffers can drain and other streams can run.
-  var remaining = if stream.manager.reactorLoop == nil: high(int) else: SendBurstPackets
-  let limited = stream.manager.reactorLoop != nil
-  let started = if limited: getMonoTime() else: MonoTime()
+  let mgr = stream.manager
   result = offset
-  while result < data.len and remaining > 0:
+  while result < data.len and mgr.writeBudgetAvailable():
     let avail = stream.sock.sendWindowAvailable()
     if avail <= 0: break
+    if mgr.reactorLoop != nil:
+      if mgr.writePackets == 0 or mgr.writeTick != mgr.reactorLoop.stats.tickCount:
+        mgr.writeTick = mgr.reactorLoop.stats.tickCount
+        mgr.writeStart = getMonoTime()
+        mgr.writePackets = 0
+      inc mgr.writePackets
     let chunkLen = min(min(UtpMaxPayload, avail), data.len - result)
     let chunk = data.substr(result, result + chunkLen - 1)
     let pkt = stream.sock.makeDataPacket(chunk)
     stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
     result += chunkLen
-    dec remaining
-    if limited and result < data.len and (getMonoTime() - started).inMicroseconds >= MaxBurstUs:
-      break
 
 proc schedulePendingWrite(stream: UtpStream)
 
@@ -412,6 +424,20 @@ proc resumePendingWrite(stream: UtpStream) =
     ww.complete()
   )
 
+proc scheduleWriters(mgr: UtpManager) =
+  # Rotate partially served writers to the tail. Keep a single callback
+  # armed even when hundreds of peers become writable in one UDP drain.
+  if mgr.drainingWrites or mgr.closed: return
+  mgr.drainingWrites = true
+  mgr.dispatchDeferred(proc() =
+    let turns = min(mgr.writers.len, SendBurstPackets)
+    for i in 0 ..< turns:
+      if mgr.closed or not mgr.writeBudgetAvailable(): break
+      mgr.writers.popFirst().resumePendingWrite()
+    mgr.drainingWrites = false
+    if mgr.writers.len > 0: mgr.scheduleWriters()
+  )
+
 proc schedulePendingWrite(stream: UtpStream) =
   # Coalesce ACKs from one UDP drain into one writer callback. Leave a
   # blocked writer asleep until an ACK or a zero-window probe wakes it.
@@ -422,7 +448,8 @@ proc schedulePendingWrite(stream: UtpStream) =
   elif stream.sock.sendWindowAvailable() <= 0:
     return
   stream.writeScheduled = true
-  dispatchDeferred(stream.manager, proc() = stream.resumePendingWrite())
+  stream.manager.writers.addLast(stream)
+  stream.manager.scheduleWriters()
 
 proc probeClosedWindow(stream: UtpStream) =
   # If a window update was lost, there may be no outstanding packet to
@@ -820,20 +847,25 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
     # Older CPS releases only support draining until the socket is empty.
     mgr.udpSock.onRecv(UtpMaxDatagramSize, receivePacket)
 
-  # Periodic timeout checker (every 500ms)
+  # A shared listener can have hundreds of simultaneous timeouts. Take
+  # one snapshot per sweep and yield between slices of synchronous sends.
+  var timeoutKeys: seq[string]
+  var nextTimeout = 0
   proc checkTimeouts() {.closure.} =
     if mgr.closed:
       return
-    if mgr.synOrder.len != 0 or mgr.introductions.len != 0:
-      mgr.expireIntroductions(epochTime())
-    # Snapshot keys atomically — worker threads may call utpConnect/
-    # removeConnection concurrently via CPS continuations.
-    let keys = mgr.connections.snapshotKeys()
+    if nextTimeout == 0:
+      if mgr.synOrder.len != 0 or mgr.introductions.len != 0:
+        mgr.expireIntroductions(epochTime())
+      timeoutKeys = mgr.connections.snapshotKeys()
+    let sliceStart = getMonoTime()
+    let first = nextTimeout
     var toRemove: seq[string]
-    var ki = 0
-    while ki < keys.len:
-      let cKey = keys[ki]
-      inc ki
+    while nextTimeout < timeoutKeys.len:
+      if nextTimeout > first and (nextTimeout - first >= ReceiveBurstPackets or
+          (getMonoTime() - sliceStart).inMicroseconds >= MaxBurstUs): break
+      let cKey = timeoutKeys[nextTimeout]
+      inc nextTimeout
       var stream: UtpStream
       if not mgr.connections.tryGet(cKey, stream):
         continue  # Removed concurrently
@@ -856,6 +888,11 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
         toRemove.add(cKey)
     for cKey in toRemove:
       mgr.connections.del(cKey)
+    if nextTimeout < timeoutKeys.len:
+      if not mgr.closed: loop.scheduleCallback(checkTimeouts)
+      return
+    nextTimeout = 0
+    timeoutKeys = @[]
     mgr.checkClosing()
     if not mgr.closed:
       loop.registerTimer(500, checkTimeouts)
@@ -874,6 +911,7 @@ proc close*(mgr: UtpManager) =
   # there too. The closed flag already prevents any further retries.
   mgr.ensureOnReactor(proc() =
     mgr.clearClosing()
+    mgr.writers.clear()
     mgr.earlySyns.clear()
     mgr.synOrder.clear()
     mgr.introductions.clear()
@@ -1058,7 +1096,8 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
       " curWnd=" & $stream.sock.curWindow & " maxWnd=" & $stream.sock.maxWindow &
       " peerWnd=" & $stream.sock.wndSize)
 
-    let offset = stream.sendBurst(dataCopy, 0)
+    # A new producer cannot jump in front of writers deferred last turn.
+    let offset = if stream.manager.writers.len == 0: stream.sendBurst(dataCopy, 0) else: 0
 
     if offset >= dataCopy.len:
       # All data sent

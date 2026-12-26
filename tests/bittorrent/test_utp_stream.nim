@@ -1020,6 +1020,54 @@ proc testReceiveFlow(): CpsFuture[bool] {.cps.} =
   await testSelectiveRecovery()
   return true
 
+proc testShortWriteBudget(): CpsFuture[bool] {.cps.} =
+  # A long chain of immediately completed writes used to bypass every
+  # send budget. Use small payloads so the initial congestion window alone
+  # would otherwise admit all 96 writes without polling.
+  let route = NetworkRoute(bindAddress: "127.0.0.1")
+  let server = newUtpManager(route = route)
+  let client = newUtpManager(route = route)
+  server.start()
+  client.start()
+  let accept = server.utpAccept()
+  let output = await client.utpConnect("127.0.0.1", server.port)
+  let input = await accept
+  let acceptOther = server.utpAccept()
+  let other = await client.utpConnect("127.0.0.1", server.port)
+  let otherInput = await acceptOther
+  var expected = ""
+  var firstDeferred = -1
+  let started = getEventLoop().stats.tickCount
+  for i in 0 ..< 96:
+    let frame = $char(32 + i)
+    expected.add(frame)
+    let sent = output.write(frame)
+    if not sent.finished and firstDeferred < 0:
+      firstDeferred = i
+      # Changing streams cannot circumvent the shared turn allowance.
+      let next = other.write("other")
+      doAssert not next.finished
+      await next
+    await sent
+  doAssert firstDeferred in 1 .. 32
+  doAssert getEventLoop().stats.tickCount > started
+  var actual = ""
+  while actual.len < expected.len:
+    let chunk = await input.read(expected.len - actual.len)
+    doAssert chunk.len > 0
+    actual.add(chunk)
+  doAssert actual == expected
+  let marker = await otherInput.read(5)
+  doAssert marker == "other"
+  other.close()
+  otherInput.close()
+  output.close()
+  input.close()
+  client.close()
+  server.close()
+  echo "PASS: short writes share the reactor budget and preserve payload order"
+  return true
+
 proc testBurstAcks() =
   # Queue whole bursts before polling. Check ACKs on the wire, including a
   # sender wrapping through zero and a partially paired 64-packet budget.
@@ -1202,6 +1250,7 @@ block:
       quit(1)
 
 testBurstAcks()
+doAssert runCps(withTimeout(testShortWriteBudget(), 10000))
 when defined(testUtpCancellationMt):
   let mt = initMtRuntime(numWorkers = 2, numBlockingThreads = 1)
 doAssert runCps(withTimeout(testDialCancellation(), 5000))

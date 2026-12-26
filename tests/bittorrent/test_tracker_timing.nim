@@ -441,10 +441,16 @@ proc magnetAtStart(): CpsVoidFuture {.cps.} =
   let serving = tr.serve(2)
   let workers = tc.startAnnounces(@[tr.url], "")
   await tc.nextResponse()
+  let started = getMonoTime()
   let progress = tc.progressLoop()
   let sample = await withTimeout(tc.events.recv(), 2000)
   doAssert sample.kind == cekProgress and sample.totalPieces == 0
+  doAssert sample.progressSampledAt > started and sample.progressSampledAt <= getMonoTime()
   doAssert sample.completedPieces == 0 and sample.payloadUploadRate == 0
+  # An idle transfer still produces a fresh reading with its own capture time.
+  let next = await withTimeout(tc.events.recv(), 2500)
+  doAssert next.kind == cekProgress
+  doAssert (next.progressSampledAt - sample.progressSampledAt).inMilliseconds >= 1000
   tc.stop()
   await progress
   await workers
