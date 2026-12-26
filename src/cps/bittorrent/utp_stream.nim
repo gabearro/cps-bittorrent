@@ -838,6 +838,30 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
   when compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil, MaxBurstUs)):
     mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket,
       proc() = pending.flush(), receiveBudgetUs)
+  elif HasBurstEnd and compiles(loop.disarm(mgr.udpSock.fd)):
+    # The packet-only runtime can spend the whole turn in synchronous ACK
+    # sends. Keep its full batch size on fast links, but return the descriptor
+    # to the selector as soon as the time budget expires on a busy host.
+    let socket = mgr.udpSock
+    var buffer = newString(UtpMaxDatagramSize)
+    proc readBurst() =
+      if socket.closed: return
+      loop.disarm(socket.fd)
+      let started = getMonoTime()
+      try:
+        for i in 0 ..< ReceiveBurstPackets:
+          if socket.closed or (i > 0 and
+              (getMonoTime() - started).inMicroseconds >= receiveBudgetUs): break
+          var sender: Sockaddr_storage
+          var size = SockLen(sizeof(sender))
+          let n = recvfrom(socket.fd, addr buffer[0], buffer.len.cint, 0'i32,
+                           cast[ptr SockAddr](addr sender), addr size)
+          if n <= 0: break
+          receivePacket(buffer.substr(0, n.int - 1), sender, size)
+      finally:
+        pending.flush()
+        if not socket.closed: loop.registerRead(socket.fd, readBurst)
+    loop.registerRead(socket.fd, readBurst)
   elif HasBurstEnd:
     mgr.udpSock.onRecvBurst(UtpMaxDatagramSize, ReceiveBurstPackets, receivePacket,
       proc() = pending.flush())

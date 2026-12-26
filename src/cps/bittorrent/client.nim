@@ -709,6 +709,7 @@ type
       pieceState*: PieceState  ## psVerified, emitted only after the hash and disk write succeed
     of cekProgress:
       progressSampledAt*: MonoTime  ## Capture time of these rates, before event delivery or UI batching.
+      progressDueAt*: MonoTime     ## Scheduled heartbeat. Zero for intervening changes and metadata.
       completedPieces*: int
       totalPieces*: int
       downloadRate*: float  ## Wire bytes/sec, including protocol overhead
@@ -6545,9 +6546,20 @@ proc requestRefreshLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
     finally:
       unlock(client.mtx)
 
-type TransferRate = object
-  previous: int64
-  smoothed, lastEmitted: float
+type
+  TransferRate = object
+    previous: int64
+    smoothed, lastEmitted: float
+
+  ProgressSnapshot = object
+    at: MonoTime
+    wireDown, wireUp, payloadDown, payloadUp: int64
+    peers, completed, total: int
+
+proc progressWeight(elapsed: float): float {.inline.} =
+  # A delayed interim update can run just before the scheduled heartbeat.
+  # A minimum weight would exaggerate a few milliseconds of payload.
+  min(1.0 - exp(-elapsed / 2.0), 0.8)
 
 proc sample(rate: var TransferRate, total: int64, elapsed, weight: float) =
   let instant = float(total - rate.previous) / elapsed
@@ -6559,74 +6571,110 @@ proc sample(rate: var TransferRate, total: int64, elapsed, weight: float) =
 proc changed(rate: TransferRate): bool =
   abs(rate.smoothed - rate.lastEmitted) >= 1.0
 
+const
+  ProgressTick = initDuration(milliseconds = 500)
+  ProgressInterval = initDuration(seconds = 1)
+  MinProgressInterval = initDuration(milliseconds = 950)
+
+proc nextProgressDelay(beat, now: MonoTime): int =
+  # Wake once between heartbeats for responsive peer/rate updates. If work
+  # ran across that tick, skip it. Round up to avoid firing just before beat.
+  let interim = beat - ProgressTick
+  let wake = if now < interim: interim else: beat
+  int((max(0'i64, (wake - now).inNanoseconds) + 999_999) div 1_000_000)
+
+proc takeProgressBeat(beat: var MonoTime, now: MonoTime): MonoTime =
+  # A change in the middle of a second must never postpone the heartbeat.
+  # Absorb small wake-up errors on the next beat. After a long stall start
+  # a fresh interval and skip missed ticks.
+  if now >= beat:
+    result = beat
+    beat = max(beat + ProgressInterval, now + MinProgressInterval)
+
+proc progressSnapshot(client: TorrentClient): ProgressSnapshot =
+  # The counters belong to the client executor. Copy only scalars, without
+  # walking peers or waiting on the transfer mutex. Magnets start without a
+  # piece manager.
+  result = ProgressSnapshot(at: getMonoTime(), wireDown: client.wireDownloaded,
+    wireUp: client.wireUploaded, payloadDown: client.payloadBytesReceived,
+    peers: client.connectedPeerCount)
+  let pm = client.pieceMgr
+  if pm != nil:
+    result.payloadUp = pm.uploaded
+    result.completed = pm.verifiedCount
+    result.total = pm.totalPieces
+
+proc captureProgress(client: TorrentClient, beat: MonoTime): CpsFuture[ProgressSnapshot] =
+  # A sleep continuation can sit behind another batch of socket callbacks.
+  # Measure on the owning reactor when the timer fires, then resume normally.
+  let reading = newCpsFuture[ProgressSnapshot]()
+  reading.pinFutureRuntime()
+  let timer = getEventLoop().registerTimer(nextProgressDelay(beat, getMonoTime()), proc() =
+    if reading.finished: return
+    if client.state in {csDownloading, csSeeding}:
+      reading.complete(client.progressSnapshot())
+    else:
+      reading.complete(default(ProgressSnapshot))
+  )
+  reading.addCallback(proc() = timer.cancel())
+  reading
+
 proc progressLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
   ## Smooth wire and file payload rates separately. A downloading peer can
   ## send requests and acknowledgements without uploading any piece data.
-  var wireDl = TransferRate(previous: client.wireDownloaded)
-  var wireUl = TransferRate(previous: client.wireUploaded)
-  var payloadDl = TransferRate(previous: client.payloadBytesReceived)
-  var payloadUl: TransferRate
-  if client.pieceMgr != nil: payloadUl.previous = client.pieceMgr.uploaded
+  let initial = client.progressSnapshot()
+  var wireDl = TransferRate(previous: initial.wireDown)
+  var wireUl = TransferRate(previous: initial.wireUp)
+  var payloadDl = TransferRate(previous: initial.payloadDown)
+  var payloadUl = TransferRate(previous: initial.payloadUp)
   # Wall clock corrections must never suspend heartbeats or distort rates.
-  var lastTime = getMonoTime()
-  var lastEmitTime = lastTime
+  var lastTime = initial.at
+  var nextBeat = lastTime + ProgressTick
   var lastCompleted = -1
   var lastPeerCount = -1
 
   while client.state in {csDownloading, csSeeding}:
-    await cpsSleep(500)
-    # Use one existing timer per transfer for incomplete batches. Keep
-    # REQUEST, CANCEL and newly useful availability on the immediate path.
-    if client.havesPending:
-      await lock(client.mtx)
-      try:
-        if client.state in {csDownloading, csSeeding}: client.flushAnnouncements()
-      finally:
-        unlock(client.mtx)
-    # No mutex needed: all counter writes happen in CPS tasks on the same
-    # event loop thread. CPS tasks only yield at await points, so reading
-    # multiple fields in a tight block is consistent. Stale reads (off by
-    # one tick) are harmless for progress display.
-    let now = getMonoTime()
+    let reading = await client.captureProgress(nextBeat)
+    let now = reading.at
     let elapsed = (now - lastTime).inNanoseconds.float / 1e9
     if elapsed > 0 and client.state in {csDownloading, csSeeding}:
-      # Discovery and metadata exchange also have live peers and wire rates.
-      # No piece manager exists until the magnet metadata has been verified.
-      let pm = client.pieceMgr
       # Adjust the two-second moving average to the actual sample interval.
-      let weight = clamp(1.0 - exp(-elapsed / 2.0), 0.05, 0.8)
-      wireDl.sample(client.wireDownloaded, elapsed, weight)
-      wireUl.sample(client.wireUploaded, elapsed, weight)
-      payloadDl.sample(client.payloadBytesReceived, elapsed, weight)
-      payloadUl.sample((if pm != nil: pm.uploaded else: 0), elapsed, weight)
+      let weight = progressWeight(elapsed)
+      wireDl.sample(reading.wireDown, elapsed, weight)
+      wireUl.sample(reading.wireUp, elapsed, weight)
+      payloadDl.sample(reading.payloadDown, elapsed, weight)
+      payloadUl.sample(reading.payloadUp, elapsed, weight)
       lastTime = now
 
-      # Use maintained counter instead of iterating the peers table
-      let activePeers: int = client.connectedPeerCount
-
-      let completed = if pm != nil: pm.verifiedCount else: 0
       let changed =
-        completed != lastCompleted or
-        activePeers != lastPeerCount or
+        reading.completed != lastCompleted or
+        reading.peers != lastPeerCount or
         wireDl.changed or wireUl.changed or payloadDl.changed or payloadUl.changed
-      let heartbeatDue = (now - lastEmitTime).inMilliseconds >= 1000
-      if changed or heartbeatDue:
-        await client.events.send(ClientEvent(kind: cekProgress,
-          progressSampledAt: now,
-          completedPieces: completed,
-          totalPieces: (if pm != nil: pm.totalPieces else: 0),
+      let due: MonoTime = takeProgressBeat(nextBeat, now)
+      if changed or due.ticks != 0:
+        discard client.events.trySend(ClientEvent(kind: cekProgress,
+          progressSampledAt: now, progressDueAt: due,
+          completedPieces: reading.completed,
+          totalPieces: reading.total,
           downloadRate: wireDl.smoothed,
           uploadRate: wireUl.smoothed,
           payloadDownloadRate: payloadDl.smoothed,
           payloadUploadRate: payloadUl.smoothed,
-          peerCount: activePeers))
-        lastEmitTime = now
-        lastCompleted = completed
-        lastPeerCount = activePeers
+          peerCount: reading.peers))
+        lastCompleted = reading.completed
+        lastPeerCount = reading.peers
         wireDl.lastEmitted = wireDl.smoothed
         wireUl.lastEmitted = wireUl.smoothed
         payloadDl.lastEmitted = payloadDl.smoothed
         payloadUl.lastEmitted = payloadUl.smoothed
+
+      # Only redundant HAVEs (pieces the remote already has) are batched.
+      # Retry on the next tick if a recheck or peer task owns the mutex.
+      if client.havesPending and client.mtx.tryLock():
+        try:
+          client.flushAnnouncements()
+        finally:
+          unlock(client.mtx)
 
 proc nextDhtTransId(client: DhtService): string =
   ## One transaction namespace for all torrents sharing the socket.

@@ -1068,14 +1068,14 @@ proc testShortWriteBudget(): CpsFuture[bool] {.cps.} =
   echo "PASS: short writes share the reactor budget and preserve payload order"
   return true
 
-proc testBurstAcks() =
+proc testBurstAcks(shortBudget = false) =
   # Queue whole bursts before polling. Check ACKs on the wire, including a
   # sender wrapping through zero and a partially paired 64-packet budget.
   const Limit = 16 * 1024
   let mgr = newUtpManager(receiveLimit = Limit, route = NetworkRoute(bindAddress: "127.0.0.1"))
   # Measure the exact packet-count boundary independently of host load.
   # A wall-time yield also flushes the pending cumulative ACK.
-  mgr.start(receiveBudgetUs = 1_000_000)
+  mgr.start(receiveBudgetUs = if shortBudget: 1 else: 1_000_000)
   let accepted = mgr.utpAccept()
   let remote = newUdpSocket()
   remote.bindAddr("127.0.0.1", 0)
@@ -1112,6 +1112,30 @@ proc testBurstAcks() =
   let input = accepted.read()
   let body = repeat('a', 160)
   proc packet(): string = tx.makeDataPacket(body)
+  if shortBudget:
+    # Count turns instead of timing a CI machine. A one-microsecond slice
+    # cannot consume 64 datagrams and their ACKs in a single readiness turn.
+    privateAccess(UtpStream)
+    replies.setLen(0)
+    for i in 0 ..< 64:
+      doAssert remote.trySendToAddr(packet(), "127.0.0.1", mgr.port)
+    let deadline = getMonoTime() + initDuration(seconds = 2)
+    var turns = 0
+    while input.sock.readableBytes < body.len * 64:
+      doAssert getMonoTime() < deadline
+      let before = input.sock.readableBytes
+      discard getEventLoop().poll()
+      if input.sock.readableBytes > before: inc turns
+    doAssert turns > 1
+    while replies.len == 0 or decodeHeader(replies[^1]).ackNr != tx.seqNr - 1:
+      doAssert getMonoTime() < deadline
+      discard getEventLoop().poll()
+    doAssert input.read(65536).read() == repeat(body, 64)
+    input.close()
+    mgr.close()
+    remote.close()
+    echo "PASS: time-limited uTP receives yield, rearm and flush the last ACK"
+    return
   var burst: seq[string]
   var expected: seq[int]
   for i in 0 .. 64:
@@ -1250,6 +1274,10 @@ block:
       quit(1)
 
 testBurstAcks()
+when compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil, 1)) or
+    (compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil)) and
+     compiles(getEventLoop().disarm(default(UdpSocket).fd))):
+  testBurstAcks(shortBudget = true)
 doAssert runCps(withTimeout(testShortWriteBudget(), 10000))
 when defined(testUtpCancellationMt):
   let mt = initMtRuntime(numWorkers = 2, numBlockingThreads = 1)

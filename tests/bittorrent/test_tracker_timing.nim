@@ -434,6 +434,72 @@ proc checked(test: CpsVoidFuture) =
   runCps(timed)
   timed.read()
 
+block anchoredProgress:
+  # Splitting a second of steady traffic a millisecond before a heartbeat
+  # must give the same smoothed rate as one full interval.
+  var regular, split: TransferRate
+  regular.sample(1_000_000, 1, progressWeight(1))
+  split.sample(999_000, 0.999, progressWeight(0.999))
+  split.sample(1_000_000, 0.001, progressWeight(0.001))
+  doAssert abs(split.smoothed - regular.smoothed) < 0.0001
+  var short: TransferRate
+  short.sample(16_384, 0.001, progressWeight(0.001))
+  doAssert abs(short.smoothed - 8192.0) < 3.0
+  let start = getMonoTime()
+  var beat = start + ProgressTick
+  doAssert nextProgressDelay(beat, start) == 500
+  let first = takeProgressBeat(beat, start + initDuration(milliseconds = 516))
+  doAssert first == start + ProgressTick
+  doAssert nextProgressDelay(beat, start + initDuration(milliseconds = 528)) == 472
+  # A peer change at 1.0 s used to move the 1.5 s heartbeat to 2.0 s.
+  doAssert takeProgressBeat(beat, start + initDuration(seconds = 1)).ticks == 0
+  doAssert beat == first + ProgressInterval
+  doAssert nextProgressDelay(beat, beat - initDuration(nanoseconds = 1)) == 1
+  doAssert takeProgressBeat(beat, first + ProgressInterval) == first + ProgressInterval
+  let late = first + initDuration(milliseconds = 2354)
+  doAssert takeProgressBeat(beat, late) == first + initDuration(seconds = 2)
+  doAssert beat == late + MinProgressInterval
+  let stalled = late + initDuration(seconds = 9)
+  doAssert nextProgressDelay(beat, stalled) == 0
+  doAssert takeProgressBeat(beat, stalled) == late + MinProgressInterval
+  doAssert takeProgressBeat(beat, stalled).ticks == 0
+  doAssert nextProgressDelay(beat, stalled) == 450
+
+proc busyProgress(): CpsVoidFuture {.cps.} =
+  let tc = fixture()
+  tc.state = csSeeding
+  let cancelled = tc.captureProgress(getMonoTime() + ProgressTick)
+  cancelled.cancel()
+  doAssert cancelled.isCancelled
+  await lock(tc.mtx)
+  tc.havesPending = true
+  let progress = tc.progressLoop()
+  try:
+    let first = await withTimeout(tc.events.recv(), 1800)
+    doAssert first.kind == cekProgress and first.progressDueAt.ticks != 0
+    doAssert first.progressSampledAt >= first.progressDueAt
+    doAssert tc.havesPending
+    tc.connectedPeerCount = 1
+    let changed = await withTimeout(tc.events.recv(), 1800)
+    doAssert changed.kind == cekProgress and changed.peerCount == 1
+    # A worker delayed across the half-second tick may deliver the change
+    # on the very next heartbeat instead.
+    var beat = changed
+    if changed.progressDueAt.ticks == 0:
+      beat = await withTimeout(tc.events.recv(), 1800)
+    doAssert beat.kind == cekProgress and beat.peerCount == 1
+    doAssert beat.progressDueAt == max(first.progressDueAt + ProgressInterval,
+                                      first.progressSampledAt + MinProgressInterval)
+    doAssert tc.havesPending
+  finally:
+    unlock(tc.mtx)
+  discard await withTimeout(tc.events.recv(), 1800)
+  doAssert not tc.havesPending
+  doAssert cancelled.isCancelled
+  tc.stop()
+  await progress
+  echo "PASS: seeding progress keeps independent deadlines across peer and mutex changes"
+
 proc magnetAtStart(): CpsVoidFuture {.cps.} =
   let tr = mockTracker(120, 120)
   let tc = newMagnetClient(default(array[20, byte]), @[tr.url])
@@ -450,7 +516,10 @@ proc magnetAtStart(): CpsVoidFuture {.cps.} =
   # An idle transfer still produces a fresh reading with its own capture time.
   let next = await withTimeout(tc.events.recv(), 2500)
   doAssert next.kind == cekProgress
-  doAssert (next.progressSampledAt - sample.progressSampledAt).inMilliseconds >= 1000
+  doAssert sample.progressDueAt > started
+  doAssert next.progressDueAt == max(sample.progressDueAt + ProgressInterval,
+                                    sample.progressSampledAt + MinProgressInterval)
+  doAssert next.progressSampledAt >= next.progressDueAt
   tc.stop()
   await progress
   await workers
@@ -703,6 +772,7 @@ try:
   when declared(standaloneMappings): checked(standaloneMappings())
   checked(seedAtStart())
   checked(immediateStop())
+  checked(busyProgress())
   checked(magnetAtStart())
   checked(refusal())
   checked(malformedAnnounce())

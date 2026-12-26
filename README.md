@@ -4,7 +4,7 @@ A Nim library for downloading and seeding v1, v2 and hybrid torrents on
 the [CPS runtime](https://github.com/gabearro/cps-runtime). Use the full
 client for transfers or import individual modules for metainfo, peer
 protocols, discovery and storage. For the native macOS app and its own
-settings, see [CpsTorrent](https://github.com/gabearro/cps-torrent-app).
+settings, see [Swell](https://github.com/gabearro/Swell).
 
 - **Get started** · [Install](#install) · [Inspect a torrent](#inspect-a-torrent) · [Run a transfer](#start-a-client) · [Defaults](#library-defaults) · [Client events](#client-events)
 - **Connect** · [Routes](#network-routes) · [Magnets and shared services](#magnets-hybrid-torrents-and-shared-services) · [DHT](#dht-operations) · [Local discovery](#local-discovery-and-trackerless-seeding) · [NAT and hole punching](#port-mapping-and-hole-punching)
@@ -154,9 +154,9 @@ client. A zero-initialized `ClientConfig()` leaves many features off.
 | Scheduling | Block racing with up to three sources per block. Adaptive upload slots. Super-seeding and share mode off. |
 | Verification | Optimistic verification and the disk pipeline off. Providing `sharedDisk` enables the pipeline. |
 
-CpsTorrent supplies its own configuration. For example, a fresh app
+Swell supplies its own configuration. For example, a fresh app
 requests 50 peers per transfer and enables the disk pipeline and optimistic
-verification. See its [bridge](https://github.com/gabearro/cps-torrent-app/blob/master/examples/gui/torrent/bridge.nim)
+verification. See its [bridge](https://github.com/gabearro/Swell/blob/master/examples/gui/torrent/bridge.nim)
 for the settings applied to each client.
 
 ## Network routes
@@ -844,11 +844,14 @@ protocol traffic. Use `payloadDownloadRate` and `payloadUploadRate` for file
 data. `client.payloadBytesReceived` counts this session's payload, including
 web seeds and retries. Existing verified files only affect disk progress.
 
-The periodic loop checks rates about every 500 ms and aims to send a
-heartbeat after a second without a change. Scheduling can delay either.
-Use differences between `progressSampledAt` values for elapsed time.
-Keep a separate wall clock for date labels. A UI can render the
-last snapshot of a batch while retaining each distinct reading for graphs.
+The first rate check runs after about 500 ms. Each subsequent heartbeat
+targets a one-second interval. A peer or rate change halfway through the
+interval can trigger another update without moving the next heartbeat.
+Use `progressDueAt.ticks != 0` to select heartbeats for a graph. Other
+events, including metadata refreshes, can update the row immediately.
+Measure elapsed time with `progressSampledAt` and keep a separate wall
+clock for date labels. When the executor falls behind, the client skips
+missed ticks and reports the actual capture time.
 
 Run live operations on the client executor. Hold `client.mtx` briefly
 for synchronous peer controls and consistent snapshots. Release it before
@@ -996,6 +999,29 @@ modified-file scans. The storage benchmark times disk commits while
 sampling a 1 ms timer. Pass a directory as the last argument to either
 disk benchmark to test a specific volume. Each uses a fresh temporary
 directory and removes it when done.
+
+### Progress under load
+
+The [progress benchmark](benchmarks/progress_cadence.nim) runs 18 private
+clients on one worker without opening network connections. Six update
+their upload counters, six change peer counts and six stay idle. Compare
+the number of intervals within 50 ms of one second with the median, 95th
+percentile and longest interval. The last argument gives the run time
+in seconds.
+
+```sh
+nim c --threads:on --mm:atomicArc -d:release -o:/tmp/cps-cadence benchmarks/progress_cadence.nim
+/tmp/cps-cadence quiet 18
+/tmp/cps-cadence phase 7
+/tmp/cps-cadence ready 18
+/tmp/cps-cadence burst 18
+```
+
+`phase` changes the peer count between two heartbeats and blocks the
+worker for 882 ms across the third deadline. `ready` adds a callback
+that takes 4–132 ms per pass. `burst` queues 20 callbacks of 7–9 ms per
+pass to show what happens when the reactor cannot run timers promptly.
+These cases simulate contention inside the benchmark process only.
 
 ### TCP and uTP loopback
 
