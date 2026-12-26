@@ -18,4 +18,4 @@ nim	checkListener	cps/bittorrent/network_route.html#checkListener,NetworkRoute,T
 nim	openRouteListener	cps/bittorrent/network_route.html#openRouteListener,NetworkRoute,int	proc openRouteListener(route: NetworkRoute; port: int): TcpListener		176
 nim	bindDatagram	cps/bittorrent/network_route.html#bindDatagram,NetworkRoute,UdpSocket,Domain,int	proc bindDatagram(route: NetworkRoute; sock: UdpSocket; family: Domain; port = 0)		196
 nim	resolveRouted	cps/bittorrent/network_route.html#resolveRouted,NetworkRoute,string,Domain	proc resolveRouted(route: NetworkRoute; host: string; family: Domain): CpsFuture[\n    seq[string]]		206
-nim	routedTcpConnect	cps/bittorrent/network_route.html#routedTcpConnect,NetworkRoute,string,int	proc routedTcpConnect(route: NetworkRoute; host: string; port: int): CpsFuture[\n    TcpStream]		407
+nim	routedTcpConnect	cps/bittorrent/network_route.html#routedTcpConnect,NetworkRoute,string,int	proc routedTcpConnect(route: NetworkRoute; host: string; port: int): CpsFuture[\n    TcpStream]		404

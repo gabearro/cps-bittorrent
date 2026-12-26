@@ -104,23 +104,23 @@ nim	canQueueHashes	cps/bittorrent/peer.html#canQueueHashes,PeerConn,int	proc can
 nim	tryQueueHashes	cps/bittorrent/peer.html#tryQueueHashes,PeerConn,HashRequest,sinkstring	proc tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool		819
 nim	cancelUpload	cps/bittorrent/peer.html#cancelUpload,PeerConn,uint32,uint32,uint32	proc cancelUpload(peer: PeerConn; index, offset, length: uint32)		831
 nim	invalidateUploads	cps/bittorrent/peer.html#invalidateUploads,PeerConn	proc invalidateUploads(peer: PeerConn)		843
-nim	closeStream	cps/bittorrent/peer.html#closeStream,PeerConn	proc closeStream(peer: PeerConn)		933
-nim	dialingUtp	cps/bittorrent/peer.html#dialingUtp,PeerConn	proc dialingUtp(peer: PeerConn): bool		1459
-nim	yieldedToIncoming	cps/bittorrent/peer.html#yieldedToIncoming,PeerConn	proc yieldedToIncoming(peer: PeerConn): bool		1465
-nim	run	cps/bittorrent/peer.html#run,PeerConn	proc run(peer: PeerConn): CpsVoidFuture		1533
-nim	runWebTorrent	cps/bittorrent/peer.html#runWebTorrent,PeerConn,AsyncStream,array[,byte]	proc runWebTorrent(peer: PeerConn; stream: AsyncStream;\n              expectedPeerId: array[20, byte]): CpsVoidFuture		1632
-nim	runIncoming	cps/bittorrent/peer.html#runIncoming,PeerConn,AsyncStream,uint32	proc runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture		1654
-nim	sendChoke	cps/bittorrent/peer.html#sendChoke,PeerConn	proc sendChoke(peer: PeerConn): CpsVoidFuture		1768
-nim	sendUnchoke	cps/bittorrent/peer.html#sendUnchoke,PeerConn	proc sendUnchoke(peer: PeerConn): CpsVoidFuture		1773
-nim	sendInterested	cps/bittorrent/peer.html#sendInterested,PeerConn	proc sendInterested(peer: PeerConn): CpsVoidFuture		1778
-nim	sendNotInterested	cps/bittorrent/peer.html#sendNotInterested,PeerConn	proc sendNotInterested(peer: PeerConn): CpsVoidFuture		1783
-nim	sendHave	cps/bittorrent/peer.html#sendHave,PeerConn,uint32	proc sendHave(peer: PeerConn; index: uint32): CpsVoidFuture		1788
-nim	sendBitfield	cps/bittorrent/peer.html#sendBitfield,PeerConn,seq[byte]	proc sendBitfield(peer: PeerConn; bf: seq[byte]): CpsVoidFuture		1792
-nim	sendRequest	cps/bittorrent/peer.html#sendRequest,PeerConn,uint32,uint32,uint32	proc sendRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1796
-nim	sendCancel	cps/bittorrent/peer.html#sendCancel,PeerConn,uint32,uint32,uint32	proc sendCancel(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1800
-nim	sendPieceBlock	cps/bittorrent/peer.html#sendPieceBlock,PeerConn,uint32,uint32,string	proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture		1804
-nim	sendExtended	cps/bittorrent/peer.html#sendExtended,PeerConn,string,string	proc sendExtended(peer: PeerConn; extName: string; payload: string): CpsVoidFuture		1815
-nim	sendRejectRequest	cps/bittorrent/peer.html#sendRejectRequest,PeerConn,uint32,uint32,uint32	proc sendRejectRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1821
-nim	sendSuggestPiece	cps/bittorrent/peer.html#sendSuggestPiece,PeerConn,uint32	proc sendSuggestPiece(peer: PeerConn; index: uint32): CpsVoidFuture		1825
-nim	sendAllowedFast	cps/bittorrent/peer.html#sendAllowedFast,PeerConn,uint32	proc sendAllowedFast(peer: PeerConn; index: uint32): CpsVoidFuture		1829
-nim	sendPort	cps/bittorrent/peer.html#sendPort,PeerConn,uint16	proc sendPort(peer: PeerConn; port: uint16): CpsVoidFuture		1833
+nim	closeStream	cps/bittorrent/peer.html#closeStream,PeerConn	proc closeStream(peer: PeerConn)		934
+nim	dialingUtp	cps/bittorrent/peer.html#dialingUtp,PeerConn	proc dialingUtp(peer: PeerConn): bool		1460
+nim	yieldedToIncoming	cps/bittorrent/peer.html#yieldedToIncoming,PeerConn	proc yieldedToIncoming(peer: PeerConn): bool		1466
+nim	run	cps/bittorrent/peer.html#run,PeerConn	proc run(peer: PeerConn): CpsVoidFuture		1534
+nim	runWebTorrent	cps/bittorrent/peer.html#runWebTorrent,PeerConn,AsyncStream,array[,byte]	proc runWebTorrent(peer: PeerConn; stream: AsyncStream;\n              expectedPeerId: array[20, byte]): CpsVoidFuture		1633
+nim	runIncoming	cps/bittorrent/peer.html#runIncoming,PeerConn,AsyncStream,uint32	proc runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture		1655
+nim	sendChoke	cps/bittorrent/peer.html#sendChoke,PeerConn	proc sendChoke(peer: PeerConn): CpsVoidFuture		1769
+nim	sendUnchoke	cps/bittorrent/peer.html#sendUnchoke,PeerConn	proc sendUnchoke(peer: PeerConn): CpsVoidFuture		1774
+nim	sendInterested	cps/bittorrent/peer.html#sendInterested,PeerConn	proc sendInterested(peer: PeerConn): CpsVoidFuture		1779
+nim	sendNotInterested	cps/bittorrent/peer.html#sendNotInterested,PeerConn	proc sendNotInterested(peer: PeerConn): CpsVoidFuture		1784
+nim	sendHave	cps/bittorrent/peer.html#sendHave,PeerConn,uint32	proc sendHave(peer: PeerConn; index: uint32): CpsVoidFuture		1789
+nim	sendBitfield	cps/bittorrent/peer.html#sendBitfield,PeerConn,seq[byte]	proc sendBitfield(peer: PeerConn; bf: seq[byte]): CpsVoidFuture		1793
+nim	sendRequest	cps/bittorrent/peer.html#sendRequest,PeerConn,uint32,uint32,uint32	proc sendRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1797
+nim	sendCancel	cps/bittorrent/peer.html#sendCancel,PeerConn,uint32,uint32,uint32	proc sendCancel(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1801
+nim	sendPieceBlock	cps/bittorrent/peer.html#sendPieceBlock,PeerConn,uint32,uint32,string	proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture		1805
+nim	sendExtended	cps/bittorrent/peer.html#sendExtended,PeerConn,string,string	proc sendExtended(peer: PeerConn; extName: string; payload: string): CpsVoidFuture		1816
+nim	sendRejectRequest	cps/bittorrent/peer.html#sendRejectRequest,PeerConn,uint32,uint32,uint32	proc sendRejectRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		1822
+nim	sendSuggestPiece	cps/bittorrent/peer.html#sendSuggestPiece,PeerConn,uint32	proc sendSuggestPiece(peer: PeerConn; index: uint32): CpsVoidFuture		1826
+nim	sendAllowedFast	cps/bittorrent/peer.html#sendAllowedFast,PeerConn,uint32	proc sendAllowedFast(peer: PeerConn; index: uint32): CpsVoidFuture		1830
+nim	sendPort	cps/bittorrent/peer.html#sendPort,PeerConn,uint16	proc sendPort(peer: PeerConn; port: uint16): CpsVoidFuture		1834

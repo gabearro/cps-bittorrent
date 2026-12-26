@@ -242,6 +242,7 @@
   rawInfoDict*: string       ## Raw bencoded info dict (for serving metadata)
   metadataExchange*: MetadataExchange ## For magnet link downloads
   exactSourceResolved*: bool ## Started with a new hash-checked HTTPS response this session.
+  when defined(cpsWebTorrent):
   isPrivate*: bool           ## BEP 27: private torrent flag
   hp*: HolepunchState        ## BEP 55: consolidated holepunch bookkeeping
   dhtEnabled*: bool
@@ -312,6 +313,9 @@
   connectedAt*: float
   priority*: uint32
   pexFlags*: uint8">UtpReconnectSnapshot</a></li>
+<li><a class="reference" href="#WebTorrentStats" title="WebTorrentStats = object
+  announces*, offersSent*, offersReceived*, answersSent*, answersReceived*: int
+  channelsOpened*, handshakes*, failed*, skipped*, pending*: int">WebTorrentStats</a></li>
 
     </ul>
   </details>
@@ -716,6 +720,10 @@
   <li><a class="reference" href="#webTorrentEnabled%2CTorrentClient" title="webTorrentEnabled(client: TorrentClient): bool">webTorrentEnabled(client: TorrentClient): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">webTorrentStats
+  <li><a class="reference" href="#webTorrentStats%2CTorrentClient" title="webTorrentStats(client: TorrentClient): WebTorrentStats">webTorrentStats(client: TorrentClient): WebTorrentStats</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">webTrackerStandby
   <li><a class="reference" href="#webTrackerStandby%2CTorrentClient%2Cstring" title="webTrackerStandby(client: TorrentClient; url: string): bool">webTrackerStandby(client: TorrentClient; url: string): bool</a></li>
 
@@ -1114,6 +1122,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <span class="Identifier">rawInfoDict</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>       <span class="Comment">## Raw bencoded info dict (for serving metadata)</span>
   <span class="Identifier">metadataExchange</span><span class="Operator">*</span><span class="Other">:</span> <a href="metadata.html#MetadataExchange"><span class="Identifier">MetadataExchange</span></a> <span class="Comment">## For magnet link downloads</span>
   <span class="Identifier">exactSourceResolved</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Started with a new hash-checked HTTPS response this session.</span>
+  <span class="Keyword">when</span> <span class="Identifier">defined</span><span class="Other">(</span><span class="Identifier">cpsWebTorrent</span><span class="Other">)</span><span class="Other">:</span>
   <span class="Identifier">isPrivate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>           <span class="Comment">## BEP 27: private torrent flag</span>
   <span class="Identifier">hp</span><span class="Operator">*</span><span class="Other">:</span> <a href="holepunch.html#HolepunchState"><span class="Identifier">HolepunchState</span></a>        <span class="Comment">## BEP 55: consolidated holepunch bookkeeping</span>
   <span class="Identifier">dhtEnabled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
@@ -1222,6 +1231,16 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Transferable peer state saved before uTP reconnection. Restored on successful reconnect to avoid re-exchanging bitfield, extensions, and interest state.
+
+  </dd>
+</div>
+<div id="WebTorrentStats">
+  <dt><pre><a href="client.html#WebTorrentStats"><span class="Identifier">WebTorrentStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">announces</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">offersSent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">offersReceived</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">answersSent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">answersReceived</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">channelsOpened</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">handshakes</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">failed</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">skipped</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">pending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <dd>
+
+    Session totals for signaling and connection setup. No SDP, addresses or peer IDs. Pending includes channels waiting for a wire handshake.
 
   </dd>
 </div>
@@ -1415,7 +1434,8 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 <div id="close-procs-all">
   <div id="close,LsdDispatcher">
   <dt><pre><span class="Keyword">proc</span> <a href="#close%2CLsdDispatcher"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">dispatcher</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span>
-                                        <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                                        <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Stop shared local discovery and release multicast membership. Call on the owning event loop after stopping the clients that use this socket.
@@ -1707,7 +1727,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <div id="newLsdDispatcher,LsdClientLookup,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#newLsdDispatcher%2CLsdClientLookup%2Cstring"><span class="Identifier">newLsdDispatcher</span></a><span class="Other">(</span><span class="Identifier">lookup</span><span class="Other">:</span> <a href="client.html#LsdClientLookup"><span class="Identifier">LsdClientLookup</span></a><span class="Other">;</span> <span class="Identifier">port</span> <span class="Other">=</span> <span class="Identifier">LsdPort</span><span class="Other">;</span>
                       <span class="Identifier">interfaceIp</span> <span class="Other">=</span> <span class="StringLit">&quot;0.0.0.0&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span>
-    <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">AsyncIoError</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span>
+    <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">AsyncIoError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span>
     <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
@@ -2406,6 +2426,18 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     ICE cannot silently bypass a proxy, IP filter or interface binding. WebTorrent uses v1 swarm identities and DTLS instead of MSE/RC4.
+
+  </dd>
+</div>
+
+</div>
+<div id="webTorrentStats-procs-all">
+  <div id="webTorrentStats,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#webTorrentStats%2CTorrentClient"><span class="Identifier">webTorrentStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#WebTorrentStats"><span class="Identifier">WebTorrentStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Read WebRTC setup totals on the client's executor. Callers taking a snapshot with activePeers can hold the same lock for both reads.
 
   </dd>
 </div>
