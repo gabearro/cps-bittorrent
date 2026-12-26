@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Install the lockfile on a fresh CI runner. Fetch the index before checkout
-# of any dependencies so a failed install or checksum is never retried.
+# Keep dependency and checksum failures separate from index download failures.
 set -euo pipefail
 
 if ! nimble refresh --packageListOnly -y; then
-  # The short GitHub URL sometimes returns 404. Use the same official
-  # repository with the fully qualified branch name and Nimble's validator.
-  echo "Retrying the Nimble package list from nim-lang/packages"
-  nimble refresh --packageListOnly -y \
-    https://raw.githubusercontent.com/nim-lang/packages/refs/heads/master/packages.json
-  # Nimble names an explicit URL 'commandline'. Install looks for 'official'.
+  # The registry and raw file endpoint can both fail on hosted runners.
+  # Fetch the same official package list over Git, as we do for the packages.
+  echo "Fetching the official Nimble package list via Git"
+  checkout=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nim-packages.XXXXXXXX")
+  git clone --quiet --depth 1 --no-checkout https://github.com/nim-lang/packages.git "$checkout"
+  git -C "$checkout" show HEAD:packages.json > "$checkout/packages.json"
+  python3 -m json.tool "$checkout/packages.json" >/dev/null
   packages=${NIMBLE_DIR:-"$HOME/.nimble"}
-  mv "$packages/packages_commandline.json" "$packages/packages_official.json"
+  mkdir -p "$packages"
+  install -m 0644 "$checkout/packages.json" "$packages/packages_official.json"
 fi
 
 nimble install -d -y
