@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.1"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.2"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -785,12 +785,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.1` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.1.2` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.1` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.2` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.1` produces the prefix `-NC1110-`. The prefix alone cannot distinguish
+`1.1.2` produces the prefix `-NC1120-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -841,6 +841,19 @@ number. A next-update time of zero means there is no scheduled deadline.
 carry the tracker URL's escaped path and query in BEP 41 options. Use
 `client.forceReannounce()` to wake active routes subject to the tracker's
 minimum interval. Repeated requests coalesce.
+
+On macOS, a multithreaded reactor shares up to 40 active announces and
+eight scrapes across transfers. At most 16 announces can be extra routes
+for swarms that already have an active request. Waiting swarms take turns
+as slots become available. A queued request can time out or be cancelled.
+This limit applies to `announce()` and `scrape()` on HTTP, HTTPS and UDP
+trackers. WebSocket tracker sessions have their own lifecycle.
+
+All I/O workers in one runtime share a budget for opening and retiring sockets.
+New tracker connections wait while the system catches up on pending closes.
+UDP connect retries can reuse the same local port within one request and
+address family. A new transaction ID and the remote address and port keep
+late replies from satisfying a later attempt.
 
 Set `config.disableTrackerIpHints` to ignore the external IP hint.
 With `config.disableTrackerUrlData`, the client skips UDP trackers that
@@ -990,7 +1003,8 @@ After [setup](#install), run the deterministic and loopback suite with
 The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
 and logs the Nim and Nimble versions. Five Ubuntu jobs run the checks below.
 ARC also checks documentation coverage. A macOS job checks TCP shutdown,
-peer handshakes and the effect of a slow close on transfer timers.
+peer handshakes, tracker retries, cancellation and the effect of a slow
+close on transfer timers.
 
 ```sh
 nimble checkDocs -y
@@ -1116,8 +1130,15 @@ stream close and the peer close, both directly and through the encryption
 and read-ahead wrappers. Compare `blocked_us` and `longest_ms`. The timing
 depends on the kernel and host load.
 
+The `testTrackerPressure` variant uses 23 progress timers. It holds the
+blocking worker, starts eight announces and four scrapes per swarm against
+a silent loopback tracker and cancels them together before closing a peer.
+It reports the number of initial connect packets and the intervals within
+50 ms of one second.
+
 ```sh
 nim c -r --threads:on --mm:atomicArc -d:release benchmarks/tcp_close.nim
+nim c -r --threads:on --mm:atomicArc -d:release -d:testTrackerPressure benchmarks/tcp_close.nim
 ```
 
 ### TCP and uTP loopback

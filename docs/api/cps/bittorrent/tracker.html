@@ -569,11 +569,11 @@
   <div id="udpAnnounce,string,AnnounceParams,CpsVoidFuture">
   <dt><pre><span class="Keyword">proc</span> <a href="#udpAnnounce%2Cstring%2CAnnounceParams%2CCpsVoidFuture"><span class="Identifier">udpAnnounce</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">params</span><span class="Other">:</span> <a href="tracker.html#AnnounceParams"><span class="Identifier">AnnounceParams</span></a><span class="Other">;</span>
                  <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#TrackerResponse"><span class="Identifier">TrackerResponse</span></a><span class="Other">]</span> {.
-    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-
+    Announce to a UDP tracker. Cancelling the returned future also interrupts an in-flight connection and releases its socket.
 
   </dd>
 </div>
@@ -584,11 +584,11 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture%2CNetworkRoute"><span class="Identifier">udpScrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
                <span class="Identifier">cancelled</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">;</span>
                <span class="Identifier">route</span><span class="Other">:</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a> <span class="Other">=</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.
-    <span class="Identifier">nosinks</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-
+    Scrape a UDP tracker (BEP 15). Cancelling the returned future also interrupts an in-flight connection and releases its socket.
 
   </dd>
 </div>

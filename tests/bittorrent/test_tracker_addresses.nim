@@ -208,6 +208,74 @@ proc udpDeadline(): CpsVoidFuture {.cps.} =
   sock.close()
   server.close()
 
+proc udpConnectRetry(host: string, family: Domain): CpsVoidFuture {.cps.} =
+  # Exercise candidate traversal followed by another round. A second
+  # loopback address is optional on macOS; a repeated address works too.
+  let server = udpServer(host, family)
+  var alternate = server
+  var other = host
+  if family == AF_INET:
+    let alias = newUdpSocket(AF_INET)
+    try:
+      alias.bindAddr("127.0.0.2", server.localPort)
+      alternate = alias
+      other = "127.0.0.2"
+    except CatchableError:
+      alias.close()
+  let lookup = completedFuture(@[host, other])
+  let ipv4 = if family == AF_INET: lookup else: nil
+  let ipv6 = if family == AF_INET6: lookup else: nil
+  let pending = connectAddresses(ipv4, ipv6, server.localPort, true, nil)
+  let first = await server.recvFrom()
+  let second = await alternate.recvFrom()
+  let third = await server.recvFrom()
+  doAssert first.port == second.port and second.port == third.port
+  doAssert first.data[12..15] != second.data[12..15] and
+    second.data[12..15] != third.data[12..15] and first.data[12..15] != third.data[12..15]
+  # Neither a late success nor a late refusal from a previous connect
+  # may decide the current attempt, even on the same pair of endpoints.
+  let late = first.data[8..15] & newString(8)
+  await server.sendToAddr(late, first.address, first.port)
+  if alternate != server:
+    let wrong = third.data[8..15] & newString(8)
+    await alternate.sendToAddr(wrong, third.address, third.port)
+    alternate.close()
+  let oldError = "\x00\x00\x00\x03" & second.data[12..15] & "old"
+  await server.sendToAddr(oldError, second.address, second.port)
+  await server.unrelatedReplies(third)
+  var reply = third.data[8..15]
+  reply.writeUint64BE(456'u64)
+  await server.sendToAddr(reply, third.address, third.port)
+  let ep = await pending
+  doAssert ep.sock.localPort == first.port and ep.sock.domain == family
+  doAssert ep.ip == host and ep.connectionId == 456 and ep.transaction == readUint32BE(third.data, 12)
+  ep.close()
+  server.close()
+
+proc udpIndependentRequests(): CpsVoidFuture {.cps.} =
+  let host = "127.0.0.1"
+  let server = udpServer(host, AF_INET)
+  let cancel = newCpsVoidFuture()
+  let first = connectAddresses(literal(host), nil, server.localPort, true, cancel)
+  let a = await server.recvFrom()
+  # A bound IPv4 route must discard a socket that failed to bind the
+  # first address and allocate a compatible one for the next candidate.
+  let route = NetworkRoute(bindAddress: host).prepareRoute()
+  let addresses = completedFuture(@["::1", host])
+  let second = connectAddresses(addresses, nil, server.localPort, true, nil, route)
+  let b = await server.recvFrom()
+  doAssert a.port != b.port and b.address == host
+  cancel.complete()
+  await waitAll([first])
+  doAssert first.hasError and not second.finished
+  var reply = b.data[8..15]
+  reply.writeUint64BE(789'u64)
+  await server.sendToAddr(reply, b.address, b.port)
+  let ep = await second
+  doAssert ep.sock.localPort == b.port and ep.connectionId == 789
+  ep.close()
+  server.close()
+
 proc udpFallback(): CpsVoidFuture {.cps.} =
   let server = udpServer("::1", AF_INET6)
   let serving = server.replyConnect()
@@ -239,12 +307,14 @@ proc cancelUdp(): CpsVoidFuture {.cps.} =
   doAssert pending.hasError and "cancel" in pending.getError().msg
   server.close()
 
-proc cancelHandshake(): CpsVoidFuture {.cps.} =
+proc cancelHandshake(direct = false): CpsVoidFuture {.cps.} =
   # Hold the TLS handshake after the first packet. Cancelling must release
   # the connected socket without waiting for the handshake deadline.
   let server = tcpListen("127.0.0.1", 0)
   let url = "https://127.0.0.1:" & $server.localPort & "/announce"
-  let request = announce(url, AnnounceParams())
+  let parent = newCpsVoidFuture()
+  let request = if direct: httpsAnnounce(url, AnnounceParams(), parent)
+                else: announce(url, AnnounceParams())
   let conn = await server.accept()
   let stream = conn.AsyncStream
   try:
@@ -252,7 +322,7 @@ proc cancelHandshake(): CpsVoidFuture {.cps.} =
     doAssert packet.len > 0
     request.cancel()
     let eof = await withTimeout(stream.read(1), 1000)
-    doAssert eof.len == 0
+    doAssert eof.len == 0 and not parent.finished
   finally:
     stream.close()
     server.close()
@@ -322,17 +392,25 @@ try:
   doAssert not sameTrackerIp("2001:db8::1", "2001:db8::2")
   checked(udpErrors())
   checked(udpDeadline())
+  checked(udpIndependentRequests())
+  checked(udpConnectRetry("127.0.0.1", AF_INET))
+  echo "PASS: UDP connect retries reuse one port, isolate concurrent requests and ignore stale replies"
   echo "PASS: UDP replies match endpoint, action and transaction, retain deadlines and handle short errors"
   checked(cancelUdp())
   checked(cancelHandshake())
+  checked(cancelHandshake(true))
   echo "PASS: tracker DNS cancellation, TCP fallback and IPv4 HTTP/UDP exchanges"
   if ipv6Available():
     checked(tcpFallback("::1", AF_INET6))
     checked(httpRequests("::1", AF_INET6))
     checked(udpRequests("::1", AF_INET6, "0:0:0:0:0:0:0:1"))
     checked(udpFallback())
+    checked(udpConnectRetry("::1", AF_INET6))
     echo "PASS: IPv6 HTTP/UDP announces and scrapes, silent or missing IPv4 fallback"
   else:
     echo "SKIP: IPv6 loopback is unavailable"
 finally:
-  when defined(testTrackerMt): shutdownMtRuntime(loop)
+  when defined(testTrackerMt):
+    when defined(macosx):
+      doAssert loop.socketReleaseLoad().credits == 0
+    shutdownMtRuntime(loop)

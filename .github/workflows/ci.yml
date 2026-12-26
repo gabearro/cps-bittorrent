@@ -89,5 +89,11 @@ jobs:
           nim c -r --mm:atomicArc tests/bittorrent/test_peer_close.nim
           nim c -r --mm:atomicArc -d:testPeerCloseMt tests/bittorrent/test_peer_close.nim
           nim c -r --mm:atomicArc -d:testPeerHandshakesMt tests/bittorrent/test_peer_handshakes.nim
+      - name: Check macOS tracker retries, fair admission and cancellation
+        run: |
+          nim c -r --mm:atomicArc -d:testTrackerMt tests/bittorrent/test_tracker_addresses.nim
+          nim c -r --mm:atomicArc tests/bittorrent/test_tracker_admission.nim
       - name: Measure the timer impact of a slow socket close
-        run: nim c -r --mm:atomicArc benchmarks/tcp_close.nim
+        run: |
+          nim c -r --mm:atomicArc benchmarks/tcp_close.nim
+          nim c -r --mm:atomicArc -d:testTrackerPressure benchmarks/tcp_close.nim

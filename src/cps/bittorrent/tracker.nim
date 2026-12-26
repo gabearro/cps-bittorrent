@@ -77,6 +77,7 @@ type
 
   TrackerError* = object of CatchableError
   UdpTrackerRejection = object of TrackerError
+  UdpReplyTimeout = object of TrackerError
   TrackerRedirect* = object of CatchableError  ## HTTP→HTTPS redirect; msg = new URL
 
   HttpGetResult = object
@@ -427,9 +428,12 @@ const
   FamilyStaggerMs = 250
   TcpAddressMs = 3000
 
+include "./private/tracker_admission.nim.inc"
+
 type
   AddressLookup = CpsFuture[seq[string]]
   TrackerEndpoint = ref object
+    credit: EventLoop
     stream: TcpStream
     sock: UdpSocket
     ip: string
@@ -437,12 +441,13 @@ type
     transaction: uint32
 
 proc retireTrackerSocket(sock: UdpSocket) =
-  # Every tracker request binds its own ephemeral port. On macOS an
+  # Each tracker family attempt binds its own ephemeral port. On macOS an
   # unanswered datagram can hold the scheduler in close(2) for a second.
   # Retire pending I/O on the owner and let its bounded pool release the fd.
   sock.closeOn(getEventLoop(), deferRelease = true)
 
 proc close(endpoint: TrackerEndpoint) =
+  defer: endpoint.credit.returnCredit()
   if endpoint.stream != nil: endpoint.stream.close()
   if endpoint.sock != nil: endpoint.sock.retireTrackerSocket()
 
@@ -497,6 +502,9 @@ proc requestTrackerPacket(sock: UdpSocket, request, ip: string, port: int,
       await waitAllOrSignal([reading], left, cancelled)
       if not reading.finished:
         reading.cancel()
+        # A claimed read can finish after cancellation. Do not start a
+        # second receive until the original reader has released the socket.
+        if not reading.finished: await waitAll([reading])
         checkRequest(cancelled)
         break
       checkRequest(cancelled)
@@ -515,36 +523,18 @@ proc requestTrackerPacket(sock: UdpSocket, request, ip: string, port: int,
     inc attempt
   let label = if action == UdpConnectAction: "connect"
               elif action == UdpAnnounceAction: "announce" else: "scrape"
-  raise newException(TrackerError, "UDP " & label & " timed out" &
+  raise newException(UdpReplyTimeout, "UDP " & label & " timed out" &
     (if attempts > 1: " after retries" else: ""))
 
-proc connectUdpAddress(address: string, port, timeoutMs: int,
-                       stop: CpsVoidFuture, route: NetworkRoute = NetworkRoute()): CpsFuture[TrackerEndpoint] {.cps, nosinks.} =
-  # Race only the BEP 15 connect handshake. The winning address and its
-  # socket must be reused for the actual announce or scrape.
-  let ip = unmapIpv4(address)
-  let ipv6 = ':' in ip
-  var sock: UdpSocket = nil
-  let transaction = btRandU32()
+proc connectUdpAddress(sock: UdpSocket, ip: string, port, timeoutMs: int,
+                       transaction: uint32, stop: CpsVoidFuture): CpsFuture[TrackerEndpoint] {.cps, nosinks.} =
   var request = newStringOfCap(16)
   request.writeUint64BE(UdpProtocolId)
   request.writeUint32BE(UdpConnectAction)
   request.writeUint32BE(transaction)
-  var connected = false
-  var id = 0'u64
-  try:
-    sock = newUdpSocket(if ipv6: AF_INET6 else: AF_INET)
-    route.bindDatagram(sock, if ipv6: AF_INET6 else: AF_INET)
-    let reply = await sock.requestTrackerPacket(request, ip, port, stop, timeoutMs)
-    id = readUint64BE(reply, 8)
-    connected = true
-  except UdpTrackerRejection as e:
-    raise e
-  except CatchableError as e:
-    raise newException(TrackerError, e.msg)
-  finally:
-    if not connected and sock != nil: sock.retireTrackerSocket()
-  return TrackerEndpoint(sock: sock, ip: ip, connectionId: id, transaction: transaction)
+  let reply = await sock.requestTrackerPacket(request, ip, port, stop, timeoutMs)
+  return TrackerEndpoint(sock: sock, ip: ip, connectionId: readUint64BE(reply, 8),
+                         transaction: transaction)
 
 proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
                    stop: CpsVoidFuture, first: CpsFuture[TrackerEndpoint],
@@ -566,6 +556,14 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
     raise newException(TrackerError, "no addresses for tracker")
   var lastError = "tracker connection failed"
   var rejected: HashSet[string]
+  # One reader per family race, never shared across requests or routes.
+  # A silent candidate does not invalidate this unconnected UDP socket.
+  var sock: UdpSocket
+  var previous: HashSet[uint32]
+  var credit: EventLoop
+  defer:
+    if sock != nil: sock.retireTrackerSocket()
+    credit.returnCredit()
   var round = 0
   while round < (if udp: 3 else: 1):
     for ip in addresses:
@@ -577,17 +575,48 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
       if udp:
         # Try other addresses before retransmitting to a silent tracker.
         let timeoutMs = (if addresses.len > 1: 1000 else: 5000) * (1 shl round)
+        let address = unmapIpv4(ip)
+        let family = if ':' in address: AF_INET6 else: AF_INET
+        # Late replies (including errors) must match neither a fresh
+        # connect nor its subsequent announce/scrape transaction.
+        var transaction = btRandU32()
+        while transaction in previous or transaction + 1'u32 in previous:
+          transaction = btRandU32()
+        if sock != nil and (sock.closed or sock.domain != family):
+          sock.retireTrackerSocket()
+          sock = nil
+          credit.returnCredit()
+        if sock == nil:
+          credit = await acquireTrackerSocket(stop)
+          checkRequest(stop)
         try:
-          let endpoint = await connectUdpAddress(ip, port, timeoutMs, stop, route)
+          if sock == nil:
+            sock = newUdpSocket(family)
+            route.bindDatagram(sock, family)
+          let endpoint = await connectUdpAddress(sock, address, port, timeoutMs, transaction, stop)
+          # The winner owns both the socket and its credit through the reply.
+          endpoint.credit = credit
+          credit = nil
+          sock = nil
           return endpoint
+        except UdpReplyTimeout as e:
+          lastError = e.msg
         except UdpTrackerRejection as e:
           # Give alternative addresses a chance without retrying a refusal.
           rejected.incl(ip)
           lastError = e.msg
         except CatchableError as e:
+          # Bind, send and receive errors may leave the descriptor unusable.
+          if sock != nil:
+            sock.retireTrackerSocket()
+            sock = nil
+          credit.returnCredit()
           lastError = e.msg
+        previous.incl(transaction)
       else:
         let domain = if ':' in ip: AF_INET6 else: AF_INET
+        credit = await acquireTrackerSocket(stop)
+        checkRequest(stop)
         let pending = if route.isBound: route.routedTcpConnect(ip, port)
                       else: tcpConnectIp(ip, port, domain, deferRelease = true)
         await waitAllOrSignal([pending], TcpAddressMs, stop)
@@ -597,7 +626,10 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
           # the losing stream can still be closed by the coordinator.
           if not pending.finished: await waitAll([pending])
         if not pending.hasError:
-          return TrackerEndpoint(stream: pending.read(), ip: ip)
+          let endpoint = TrackerEndpoint(stream: pending.read(), ip: ip, credit: credit)
+          credit = nil
+          return endpoint
+        credit.returnCredit()
         lastError = if pending.isCancelled: "TCP connect timed out" else: pending.getError().msg
     inc round
   raise newException(TrackerError, lastError)
@@ -607,18 +639,22 @@ proc stopOnSuccess(attempt: CpsFuture[TrackerEndpoint], stop: CpsVoidFuture) =
     if not attempt.hasError: stop.complete()
   )
 
-proc stopOnCancel(cancelled, stop: CpsVoidFuture) =
-  if cancelled != nil:
-    cancelled.addCallback(proc() = stop.complete())
+proc trackerStop(parent: CpsVoidFuture = nil): CpsVoidFuture =
+  # A caller may use the same parent signal for several trackers. Cancelling
+  # an individual request must only complete that request's child signal.
+  let stop = newCpsVoidFuture()
+  stop.ensureShared()
+  if parent != nil:
+    if parent.finished: stop.complete()
+    else: parent.addCallback(proc() = stop.complete())
+  stop
 
 proc connectAddresses(ipv4, ipv6: AddressLookup, port: int, udp: bool,
                       cancelled: CpsVoidFuture, route: NetworkRoute = NetworkRoute(), publicEndpointsOnly: bool = false): CpsFuture[TrackerEndpoint] {.cps, nosinks.} =
   # One budget covers DNS, all candidate addresses and both families.
   # Join the losers before returning. Two ready sockets can arrive in the
   # same event-loop turn, even when cancellation is signalled promptly.
-  let stop = newCpsVoidFuture()
-  stop.ensureShared()
-  stopOnCancel(cancelled, stop)
+  let stop = trackerStop(cancelled)
   var attempts: seq[CpsFuture[TrackerEndpoint]] = @[]
   if ipv4 != nil:
     attempts.add(connectFamily(ipv4, port, udp, stop, nil, route, publicEndpointsOnly = publicEndpointsOnly))
@@ -654,6 +690,9 @@ proc connectAddresses(ipv4, ipv6: AddressLookup, port: int, udp: bool,
 
 proc connectProxiedTracker(route: NetworkRoute, host: string, port: int,
                            cancelled: CpsVoidFuture): CpsFuture[TrackerEndpoint] {.cps.} =
+  var credit = await acquireTrackerSocket(cancelled)
+  defer: credit.returnCredit()
+  checkRequest(cancelled)
   let dial = route.routedTcpConnect(host, port)
   await waitAllOrSignal([dial], TrackerConnectMs, cancelled)
   if not dial.finished:
@@ -665,7 +704,9 @@ proc connectProxiedTracker(route: NetworkRoute, host: string, port: int,
   if cancelled != nil and cancelled.finished:
     stream.close()
     raise newException(TrackerError, "tracker request cancelled")
-  return TrackerEndpoint(stream: stream, ip: host)
+  let endpoint = TrackerEndpoint(stream: stream, ip: host, credit: credit)
+  credit = nil
+  return endpoint
 
 proc connectTracker(host: string, port: int, udp: bool,
                     cancelled: CpsVoidFuture, route: NetworkRoute = NetworkRoute(), publicEndpointsOnly: bool = false): CpsFuture[TrackerEndpoint] =
@@ -755,7 +796,9 @@ proc trackerGet(url: string, params: AnnounceParams, cancelled: CpsVoidFuture,
       resp = await waitForReply(readHttpResponse(reader), 15000, cancelled, stream)
     except CatchableError as err:
       error = err.msg
-    stream.close()
+    finally:
+      try: stream.close()
+      finally: endpoint.credit.returnCredit()
     if error.len > 0: raise newException(TrackerError, error)
     if resp.statusCode == 200: return resp.body
     if resp.statusCode notin RedirectCodes:
@@ -777,18 +820,37 @@ proc webAnnounce(url: string, params: AnnounceParams, cancelled: CpsVoidFuture,
   except CatchableError as err: raise newException(TrackerError, err.msg)
   return reply
 
+proc forwardCancellation[T](request: CpsFuture[T], cancelled: CpsVoidFuture): CpsFuture[T] =
+  # Cancelling a CPS future prevents the continuation from running its
+  # cleanup. Cancel the caller's wait and signal the transport instead.
+  if request.finished: return request
+  let view = newCpsFuture[T]()
+  view.ensureShared()
+  view.pinFutureRuntime()
+  request.addCallback(proc() =
+    if not view.finished:
+      if request.hasError: view.fail(request.getError())
+      else: view.complete(request.read())
+  )
+  view.addCallback(proc() =
+    if view.isCancelled: cancelled.complete()
+  )
+  view
+
 proc httpAnnounce*(announceUrl: string, params: AnnounceParams,
                   cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse] =
   ## Preserve the explicit HTTP-to-HTTPS redirect handoff. A URL already
   ## specifying HTTPS must use verified TLS from the first request.
   let secure = cmpIgnoreCase(parseUri(announceUrl).scheme, "https") == 0
-  webAnnounce(announceUrl, params, cancelled, secure, not secure)
+  let stop = trackerStop(cancelled)
+  forwardCancellation(webAnnounce(announceUrl, params, stop, secure, not secure), stop)
 
 proc httpsAnnounce*(announceUrl: string, params: AnnounceParams,
                    cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse] =
   ## Announce through HTTPS using the route in params. The optional
   ## cancellation signal interrupts the request.
-  webAnnounce(announceUrl, params, cancelled, true, false)
+  let stop = trackerStop(cancelled)
+  forwardCancellation(webAnnounce(announceUrl, params, stop, true, false), stop)
 
 # ============================================================
 # UDP announce (BEP 15)
@@ -821,9 +883,8 @@ proc udpUrlData(parsed: Uri): string =
     result.add(data.substr(pos, pos + size - 1))
     pos += size
 
-proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
-                  cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse] {.cps, nosinks.} =
-  ## Announce to a UDP tracker.
+proc udpAnnounceRequest(announceUrl: string, params: AnnounceParams,
+                  cancelled: CpsVoidFuture): CpsFuture[TrackerResponse] {.cps, nosinks.} =
   let parsed: Uri = parseUri(announceUrl)
   if params.disableTrackerUrlData and parsed.hasUrlData:
     raise newException(TrackerError, "UDP tracker requires BEP 41 URL data")
@@ -880,7 +941,7 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
-    sock.retireTrackerSocket()
+    resolved.close()
 
   var resp: TrackerResponse
   resp.interval = readInt32BE(annRespData, 8).int
@@ -891,6 +952,13 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
   else:
     resp.peers = parseCompactPeers(annRespData[20..^1])
   return resp
+
+proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
+                  cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse] =
+  ## Announce to a UDP tracker. Cancelling the returned future also
+  ## interrupts an in-flight connection and releases its socket.
+  let stop = trackerStop(cancelled)
+  forwardCancellation(udpAnnounceRequest(announceUrl, params, stop), stop)
 
 # ============================================================
 # HTTP/HTTPS/UDP scrape (BEP 48)
@@ -910,17 +978,18 @@ proc httpScrape*(announceUrl: string, infoHash: array[20, byte],
   ## Derive the scrape URL from the HTTP announce URL and fetch counts
   ## for one swarm. Redirects retain the supplied network route.
   let secure = cmpIgnoreCase(parseUri(announceUrl).scheme, "https") == 0
-  webScrape(announceUrl, infoHash, cancelled, route, secure)
+  let stop = trackerStop(cancelled)
+  forwardCancellation(webScrape(announceUrl, infoHash, stop, route, secure), stop)
 
 proc httpsScrape*(announceUrl: string, infoHash: array[20, byte],
                   cancelled: CpsVoidFuture = nil, route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] =
   ## Fetch one swarm's scrape counts over HTTPS. The optional cancellation
   ## signal interrupts the request. Redirects must retain HTTPS.
-  webScrape(announceUrl, infoHash, cancelled, route, true)
+  let stop = trackerStop(cancelled)
+  forwardCancellation(webScrape(announceUrl, infoHash, stop, route, true), stop)
 
-proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
-                  cancelled: CpsVoidFuture = nil, route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
-  ## UDP tracker scrape (BEP 15).
+proc udpScrapeRequest(announceUrl: string, infoHash: array[20, byte],
+                  cancelled: CpsVoidFuture, route: NetworkRoute): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
   let parsed: Uri = parseUri(announceUrl)
   let host: string = parsed.hostname
   let port = if parsed.port.len > 0: parseInt(parsed.port) else: 6969
@@ -946,7 +1015,7 @@ proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
-    sock.retireTrackerSocket()
+    resolved.close()
 
   # Response: action(4) + transaction_id(4) + seeders(4) + completed(4) + leechers(4)
   return ScrapeInfo(
@@ -955,64 +1024,53 @@ proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
     incomplete: readUint32BE(scrapeRespData, 16).int
   )
 
+proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
+                  cancelled: CpsVoidFuture = nil, route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] =
+  ## Scrape a UDP tracker (BEP 15). Cancelling the returned future also
+  ## interrupts an in-flight connection and releases its socket.
+  let stop = trackerStop(cancelled)
+  forwardCancellation(udpScrapeRequest(announceUrl, infoHash, stop, route), stop)
+
 # ============================================================
 # Unified dispatch
 # ============================================================
 
 proc dispatchScrape(announceUrl: string, infoHash: array[20, byte], cancelled: CpsVoidFuture, route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
   ## Scrape a tracker (auto-detects HTTP, HTTPS, or UDP).
+  let budget = trackerBudget()
+  if budget != nil: await admitTracker(budget.scrapes, infoHash, cancelled)
+  defer:
+    if budget != nil: budget.scrapes.finishTracker(infoHash)
+  checkRequest(cancelled)
   let scheme = parseUri(announceUrl).scheme.toLowerAscii()
   if scheme == "udp":
-    let resp: ScrapeInfo = await udpScrape(announceUrl, infoHash, cancelled, route)
-    return resp
-  elif scheme == "https":
-    let resp: ScrapeInfo = await httpsScrape(announceUrl, infoHash, cancelled, route)
-    return resp
-  elif scheme == "http":
-    let resp: ScrapeInfo = await httpScrape(announceUrl, infoHash, cancelled, route)
-    return resp
+    return await udpScrapeRequest(announceUrl, infoHash, cancelled, route)
+  elif scheme in ["https", "http"]:
+    return await webScrape(announceUrl, infoHash, cancelled, route, scheme == "https")
   raise newException(TrackerError, "Unsupported tracker protocol")
 
 proc dispatchAnnounce(announceUrl: string, params: AnnounceParams, cancelled: CpsVoidFuture): CpsFuture[TrackerResponse] {.cps, nosinks.} =
   ## Announce to a tracker (auto-detects HTTP, HTTPS, or UDP).
+  let budget = trackerBudget()
+  if budget != nil: await admitTracker(budget.announces, params.infoHash, cancelled)
+  defer:
+    if budget != nil: budget.announces.finishTracker(params.infoHash)
+  checkRequest(cancelled)
   let scheme = parseUri(announceUrl).scheme.toLowerAscii()
   if scheme == "udp":
-    let resp: TrackerResponse = await udpAnnounce(announceUrl, params, cancelled)
-    return resp
-  elif scheme == "https":
-    let resp: TrackerResponse = await httpsAnnounce(announceUrl, params, cancelled)
-    return resp
-  elif scheme == "http":
-    return await webAnnounce(announceUrl, params, cancelled, false, false)
+    return await udpAnnounceRequest(announceUrl, params, cancelled)
+  elif scheme in ["https", "http"]:
+    return await webAnnounce(announceUrl, params, cancelled, scheme == "https", false)
   raise newException(TrackerError, "Unsupported tracker protocol")
-
-proc forwardCancellation[T](request: CpsFuture[T], cancelled: CpsVoidFuture): CpsFuture[T] =
-  # Cancelling a CPS future prevents the continuation from running its
-  # cleanup. Cancel the caller's wait and signal the transport instead.
-  if request.finished: return request
-  let view = newCpsFuture[T]()
-  view.ensureShared()
-  view.pinFutureRuntime()
-  request.addCallback(proc() =
-    if not view.finished:
-      if request.hasError: view.fail(request.getError())
-      else: view.complete(request.read())
-  )
-  view.addCallback(proc() =
-    if view.isCancelled: cancelled.complete()
-  )
-  view
 
 proc announce*(announceUrl: string, params: AnnounceParams): CpsFuture[TrackerResponse] =
   ## Announce by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
-  let cancelled = newCpsVoidFuture()
-  cancelled.ensureShared()
+  let cancelled = trackerStop()
   forwardCancellation(dispatchAnnounce(announceUrl, params, cancelled), cancelled)
 
 proc scrape*(announceUrl: string, infoHash: array[20, byte], route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] =
   ## Scrape by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
-  let cancelled = newCpsVoidFuture()
-  cancelled.ensureShared()
+  let cancelled = trackerStop()
   forwardCancellation(dispatchScrape(announceUrl, infoHash, cancelled, route), cancelled)
 
 proc announceToAll*(urls: seq[string], params: AnnounceParams): CpsFuture[TrackerResponse] {.cps, nosinks.} =
