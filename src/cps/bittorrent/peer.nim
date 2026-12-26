@@ -392,20 +392,24 @@ static double cpsBtSocketRttMs(int fd) {
 """.}
   proc socketRttMs(fd: cint): cdouble {.importc: "cpsBtSocketRttMs", nodecl.}
 
+proc transportStream(outer: AsyncStream): AsyncStream =
+  # A peer can have both a read-ahead prefix and an encryption wrapper.
+  var stream = outer
+  for i in 0 ..< 6:
+    if stream == nil or stream.closed: return nil
+    if stream of PrefixedStream: stream = PrefixedStream(stream).inner
+    elif stream of MseStream: stream = MseStream(stream).inner
+    else: return stream
+
 proc roundTripMs*(peer: PeerConn): float =
   ## Inspect on the socket executor only, outside the transfer hot path.
   ## For a proxied stream this measures only the local leg to the proxy.
   ## Zero represents a missing sample or an unsupported operating system.
-  var stream = peer.stream
-  for i in 0 ..< 6:
-    if stream == nil or stream.closed: break
-    if stream of PrefixedStream: stream = PrefixedStream(stream).inner
-    elif stream of MseStream: stream = MseStream(stream).inner
-    elif stream of UtpStream: return UtpStream(stream).roundTripMs()
-    else:
-      when defined(macosx) or defined(linux):
-        if stream of TcpStream: return socketRttMs(cint(TcpStream(stream).fd))
-      break
+  let stream = peer.stream.transportStream()
+  if stream == nil: return 0
+  if stream of UtpStream: return UtpStream(stream).roundTripMs()
+  when defined(macosx) or defined(linux):
+    if stream of TcpStream: return socketRttMs(cint(TcpStream(stream).fd))
 
 proc requestAge*(peer: PeerConn, index: int, now: float): float =
   ## Seconds on the peer clock, excluding local rate and inbox waits.
@@ -897,20 +901,26 @@ proc stopPeerWork(peer: PeerConn) =
     while peer.commands.tryRecv().isSome: discard
   if stop != nil: stop.complete()
 
+when defined(macosx):
+  include "private/darwin_peer_close.nim.inc"
+
 proc closeCarrier(peer: PeerConn, aborting: bool) =
   # A failed negotiation owns only its current transport. Detach it before
   # close can wake a pending read or hand off to a replacement stream.
   let stream = move(peer.stream)
   if stream == nil: return
-  if aborting and peer.transport == ptUtp:
-    # A retired transfer on a shared manager must not keep retransmitting
-    # its uploads. The carrier may be wrapped by MSE or a shared listener.
-    var carrier = stream
-    while carrier != nil:
-      if carrier of PrefixedStream: carrier = PrefixedStream(carrier).inner
-      elif carrier of MseStream: carrier = MseStream(carrier).inner
-      else: break
-    if carrier of UtpStream: UtpStream(carrier).abort()
+  let carrier = stream.transportStream()
+  if aborting and peer.transport == ptUtp and carrier != nil and carrier of UtpStream:
+    # A retired transfer on a shared manager must not keep retransmitting.
+    UtpStream(carrier).abort()
+  when defined(macosx):
+    # Even on nonblocking TCP sockets the final close can wait in the kernel.
+    # Release the extra reference only after the runtime has closed the stream.
+    let held = if carrier != nil and carrier of TcpStream:
+        holdSocket(cint(TcpStream(carrier).fd))
+      else: -1.cint
+    defer:
+      if held >= 0: releaseSocket(held)
   try: stream.close()
   except Exception: discard
 

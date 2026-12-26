@@ -442,6 +442,13 @@ storage and may contain already consumed bytes. The default low-level
 
 ## Peer controls and distribution
 
+On macOS, the final TCP socket close can block a transfer worker. The
+peer closes its stream and unregisters pending I/O on the owning worker.
+The multithreaded runtime keeps one temporary socket descriptor so the
+last close can run on its blocking pool. The runtime joins that pool on
+shutdown. At most eight descriptors can be held this way. Single-threaded
+clients close inline, as do peers that cannot reserve an extra descriptor.
+
 Load local rules on a worker with `loadPeerIpFilter(path)` and
 `loadPeerLocations(path)`. Assign the immutable results to `config.peerFilter`
 and `config.peerLocations`. Filters accept individual addresses, CIDR blocks
@@ -920,8 +927,9 @@ After [setup](#install), run the deterministic and loopback suite with
 `nimble test -y`. No public swarm is required.
 
 The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
-on Ubuntu and logs the Nim and Nimble versions. It runs the following checks
-across four jobs. ARC also checks documentation coverage.
+and logs the Nim and Nimble versions. Four Ubuntu jobs run the checks below.
+ARC also checks documentation coverage. A macOS job checks TCP shutdown,
+peer handshakes and the effect of a slow close on transfer timers.
 
 ```sh
 nimble checkDocs -y
@@ -1034,6 +1042,17 @@ worker for 882 ms across the third deadline. `ready` adds a callback
 that takes 4–132 ms per pass. `burst` queues 20 callbacks of 7–9 ms per
 pass to show what happens when the reactor cannot run timers promptly.
 These cases simulate contention inside the benchmark process only.
+
+On macOS the [TCP close benchmark](benchmarks/tcp_close.nim) starts 22
+progress timers on one worker. It fills a loopback socket and sets a
+one-second blocking linger for the benchmark only. It measures the ordinary
+stream close and the peer close, both directly and through the encryption
+and read-ahead wrappers. Compare `blocked_us` and `longest_ms`. The timing
+depends on the kernel and host load.
+
+```sh
+nim c -r --threads:on --mm:atomicArc -d:release benchmarks/tcp_close.nim
+```
 
 ### TCP and uTP loopback
 

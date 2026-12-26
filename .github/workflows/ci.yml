@@ -41,3 +41,29 @@ jobs:
       - name: Run worker pool tests
         if: matrix.mode == 'workers'
         run: nimble testMt -y
+
+  macos-peer-close:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: stable
+      - name: Install locked dependencies
+        run: |
+          nim --version
+          nimble --version
+          if [[ ! -f /opt/homebrew/opt/openssl@3/lib/libssl.dylib ]]; then
+            brew install openssl@3
+          fi
+          nimble install -d -y
+          nimble setup -y
+      - name: Exercise macOS peer teardown and fallback with and without a worker
+        run: |
+          nim c -r --mm:atomicArc tests/bittorrent/test_peer_close.nim
+          nim c -r --mm:atomicArc -d:testPeerCloseMt tests/bittorrent/test_peer_close.nim
+          nim c -r --mm:atomicArc -d:testPeerHandshakesMt tests/bittorrent/test_peer_handshakes.nim
+      - name: Measure the timer impact of a slow socket close
+        run: nim c -r --mm:atomicArc benchmarks/tcp_close.nim

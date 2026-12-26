@@ -25,7 +25,7 @@ const offlineSuites = [
   "magnet_peers", "httpseed", "network_route", "seeding", "tracker_control",
   "tracker_exchange_interop", "protocol_preferences", "dht_sampling", "trackerless_pex", "lsd_interop",
   "peer_scheduling", "resource_scheduling", "dht_items", "dht_extensions",
-  "pex_ipv6", "pex_utp_flag", "peer_race_loops", "holepunch", "holepunch_validation", "holepunch_client",
+  "pex_ipv6", "pex_utp_flag", "peer_race_loops", "peer_close", "holepunch", "holepunch_validation", "holepunch_client",
   "holepunch_multi_relay", "holepunch_relay_fallback", "holepunch_state_cleanup",
   "holepunch_scheduler", "holepunch_ipv6", "holepunch_swarm", "holepunch_ordering", "peer_handshakes",
   "utp_stream", "utp_congestion", "fast_ext", "swarm_issues", "webseed_cleanup",
@@ -72,6 +72,6 @@ task testMt, "Exercise client lifecycle and discovery on the worker pool":
                         ("holepunch_ipv6", "testHolepunchMt"),
                         ("holepunch_swarm", "testHolepunchMt"),
                         ("holepunch_ordering", "testHolepunchMt"),
-                        ("peer_handshakes", "testPeerHandshakesMt"),
+                        ("peer_handshakes", "testPeerHandshakesMt"), ("peer_close", "testPeerCloseMt"),
                         ("utp_stream", "testUtpCancellationMt")]:
     exec "nim c -r --threads:on --mm:atomicArc -d:" & flag & " tests/bittorrent/test_" & suite & ".nim"
