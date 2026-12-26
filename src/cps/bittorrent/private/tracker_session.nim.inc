@@ -6,6 +6,7 @@ proc wakeRoute(route: TrackerRoute) =
 
 proc interrupt(route: TrackerRoute) =
   if not route.interrupted.finished: route.interrupted.complete()
+  if route.queued != nil and not route.queued.finished: route.queued.cancel()
   route.wakeRoute()
 
 proc wakeAnnouncements(group: TrackerGroup, force: bool,
@@ -76,12 +77,19 @@ proc retireTrackers(client: TorrentClient, group: TrackerGroup,
   # Keep a removed route in its slot until the stop reply or deadline.
   # An immediate remove/re-add cannot race the previous stopped event.
   result = true
+  template retiring(route: TrackerRoute): bool =
+    route.closing == nil and (route.url notin wanted or
+      (route.swarm == srAlternate and not client.hasAlternate) or
+      (route.exchanged and route.url notin client.texCandidates))
+  # Withdraw queued requests first. Releasing a busy permit can otherwise
+  # launch an already-removed URL synchronously while applying the edit.
+  for swarm in SwarmRoute:
+    for route in group.routes[swarm].values:
+      if route.queued != nil and retiring(route): route.interrupt()
   for swarm in SwarmRoute:
     for url in safeTableKeys(group.routes[swarm]):
       let route = group.routes[swarm][url]
-      if route.closing == nil and (url notin wanted or
-          (swarm == srAlternate and not client.hasAlternate) or
-          (route.exchanged and url notin client.texCandidates)):
+      if retiring(route):
         route.interrupt()
         route.closing = client.removeTrackerRoute(route)
         let changed = group.changed
@@ -104,10 +112,27 @@ proc disconnectPrivateSwarm(client: TorrentClient) =
     peer.retirePeer()
     client.releasePeerSlot(key)
 
+iterator launchOrder(urls: seq[string]): string =
+  # Give both transports a chance in the first batch. Keep the saved tier
+  # order and the order within each class, including private failover.
+  var web: seq[string]
+  for url in urls:
+    if url.isWebSocketTracker: web.add(url)
+  var next = 0
+  for url in urls:
+    if not url.isWebSocketTracker:
+      if next < web.len:
+        yield web[next]
+        inc next
+      yield url
+  while next < web.len:
+    yield web[next]
+    inc next
+
 proc launchTrackerRoutes(client: TorrentClient, group: TrackerGroup, urls: seq[string]) =
   # Interleave both wire identities. A single-topic magnet can reveal the
   # other hash later, sharing exactly the same concurrency bounds.
-  for url in urls:
+  for url in launchOrder(urls):
     for swarm in SwarmRoute:
       if swarm == srAlternate and not client.hasAlternate: continue
       if url.isWebSocketTracker and (not client.webTorrentEnabled or
@@ -122,15 +147,19 @@ proc launchTrackerRoutes(client: TorrentClient, group: TrackerGroup, urls: seq[s
       if url.isWebSocketTracker:
         when defined(cpsWebTorrent):
           if group.announcing and route.announce == nil:
-            route.announce = client.webTorrentTracker(route, group.announceSlots)
+            route.announce = client.webTorrentTracker(route, group)
         continue
       if group.announcing and route.announce == nil:
-        route.announce = client.announceTracker(route, group.ipv6, group.announceSlots)
+        route.announce = client.announceTracker(route, group.ipv6, group)
       if group.scraping and not route.exchanged and not url.isWebSocketTracker and
           not client.metainfo.sourceTrackerOnly(url) and route.scrape == nil:
         route.scrape = client.scrapeTracker(route, group.scrapeSlots, group.scrapeDelay)
 
 proc joinTrackerRoutes(group: TrackerGroup): seq[CpsVoidFuture] =
+  # Avoid a recursive chain of permit handoffs during a large shutdown.
+  for swarm in SwarmRoute:
+    for route in group.routes[swarm].values:
+      if route.queued != nil: route.interrupt()
   for swarm in SwarmRoute:
     for route in group.routes[swarm].values:
       route.interrupt()
@@ -165,6 +194,7 @@ proc trackerGroup(client: TorrentClient, urls: seq[string]): TrackerGroup =
   if client.trackers == nil:
     client.trackers = TrackerGroup(urls: client.permittedTrackers(urls), changed: newAsyncEvent(),
       announceSlots: newAsyncSemaphore(MaxTrackerRequests),
+      announceTurns: [false: newAsyncSemaphore(1), true: newAsyncSemaphore(1)],
       scrapeSlots: newAsyncSemaphore(MaxScrapeRequests))
   client.trackers
 

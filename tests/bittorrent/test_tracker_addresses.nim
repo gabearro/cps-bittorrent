@@ -265,6 +265,44 @@ proc ipv6Available(): bool =
   except CatchableError:
     return false
 
+when defined(macosx) and defined(testTrackerMt) and
+    compiles(newUdpSocket().closeOn(getEventLoop(), deferRelease = true)):
+  import std/[atomics, os]
+  from std/posix import nil
+
+  block deferredTrackerCleanup:
+    # Hold the only blocking worker. The tracker must stop watching its
+    # socket and wake the reader immediately, before the kernel close runs.
+    var entered, release, expired: Atomic[bool]
+    let owner = initMtRuntime(numWorkers = 1, numBlockingThreads = 1)
+    var fd: cint = -1
+    try:
+      discard spawnBlocking(proc() {.gcsafe.} =
+        entered.store(true)
+        for i in 0..<5000:
+          if release.load(): return
+          sleep(1)
+        expired.store(true))
+      for i in 0..<2000:
+        if entered.load(): break
+        sleep(1)
+      doAssert entered.load()
+      let endpoint = TrackerEndpoint(sock: udpServer("127.0.0.1", AF_INET))
+      fd = cint(endpoint.sock.fd)
+      let read = endpoint.sock.recvFrom()
+      doAssert not read.finished
+      endpoint.close()
+      endpoint.close()
+      doAssert read.finished and read.hasError
+      doAssert owner.userIoHandleCount() == 0
+      doAssert posix.fcntl(fd, posix.F_GETFD) >= 0
+      doAssert not expired.load()
+    finally:
+      release.store(true)
+      owner.shutdownMtRuntime()
+    doAssert posix.fcntl(fd, posix.F_GETFD) == -1
+    echo "PASS: tracker retired the reader before the worker released the UDP descriptor"
+
 when defined(testTrackerMt):
   let loop = initMtRuntime(numWorkers = 2, numBlockingThreads = 2)
 try:

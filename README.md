@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.0"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.1"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -785,12 +785,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.0` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.1.1` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.0` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.1` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.0` produces the prefix `-NC1100-`. The prefix alone cannot distinguish
+`1.1.1` produces the prefix `-NC1110-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -802,6 +802,20 @@ trackers. The tracker introduces peers. BitTorrent handshakes, metadata,
 blocks and uploads travel directly between peers over encrypted channels.
 Use `ptWebRtc` to identify this transport. Each torrent opens at most eight
 persistent WebSocket trackers and negotiates at most eight channels at once.
+
+A download with no connected peers or pending negotiations can send up
+to four offers per announce. Other announces send up to two. The client
+shares capacity among trackers and sends ready offers after a short wait
+for slower candidates. If a tracker allows it, a seed or downloader without
+a WebRTC peer can send one extra batch of up to two offers after the
+minimum interval. An active WebRTC connection or handshake defers that
+retry. TCP and uTP connections can continue during setup.
+
+A data channel becomes a peer only after the BitTorrent handshake matches
+the swarm and the peer ID from the tracker. Use `webTorrentStats()` on
+the client's executor for aggregate offers, answers, open channels,
+handshakes, pending work, failures and skipped signals. These totals
+cover the current run. Use `activePeers` for the current connections.
 
 Use `config.enableWebTorrent = false` to opt out. Private torrents, v2-only
 swarms, proxies, bound interfaces, IP filters and forced RC4 disable this

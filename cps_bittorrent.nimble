@@ -1,4 +1,4 @@
-version = "1.1.0"
+version = "1.1.1"
 author = "Gabriel Arrouye"
 description = "BitTorrent client with DHT, uTP, trackers and disk storage for the CPS Nim runtime."
 license = "MIT"
@@ -6,9 +6,9 @@ srcDir = "src"
 skipDirs = @["tests", "examples", "benchmarks", ".github", "scripts"]
 
 requires "nim >= 2.0.0"
-requires "https://github.com/gabearro/cps-runtime == 2.1.0"
-requires "https://github.com/gabearro/cps-tls == 2.1.0"
-requires "https://github.com/gabearro/cps-http == 2.1.1"
+requires "https://github.com/gabearro/cps-runtime == 2.1.1"
+requires "https://github.com/gabearro/cps-tls == 2.1.1"
+requires "https://github.com/gabearro/cps-http == 2.1.2"
 
 task checkDocs, "Verify developer documentation coverage":
   exec "python3 scripts/check_dev_docs.py"
@@ -46,7 +46,8 @@ task testWebTorrent, "Exercise WebSocket signaling and WebRTC BitTorrent on loop
   let flags = " --threads:on --mm:atomicArc -d:cpsWebTorrent --nimcache:.nimcache/webtorrent --outdir:.nimcache/webtorrent"
   for suite in ["websocket_tracker", "webtorrent", "webtorrent_client"]:
     exec "nim c -r" & flags & " tests/bittorrent/test_" & suite & ".nim"
-  exec "nim c -r" & flags & " -d:testWebRtcMt tests/bittorrent/test_webtorrent_client.nim"
+  # Exercise real tracker minimum intervals once, on the same runtime as the app.
+  exec "nim c -r" & flags & " -d:testWebRtcMt -d:testWebRtcRetry tests/bittorrent/test_webtorrent_client.nim"
 
 task testMms, "Run BitTorrent under ARC, ORC, and AtomicARC":
   const managers = ["arc", "orc", "atomicArc"]

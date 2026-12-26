@@ -234,10 +234,7 @@ proc connectFrom(selected: NetworkBinding, ip: string, port: int): CpsFuture[Tcp
     let size = fillSockaddrIp(selected.address, 0, domain, local)
     if bindAddr(fd, cast[ptr SockAddr](addr local), size) != 0:
       raise newException(RouteError, "Local address unavailable: " & osErrorMsg(osLastError()))
-  when compiles(tcpConnectIp(ip, port, domain, configureSocket = configure)):
-    tcpConnectIp(ip, port, domain, configureSocket = configure)
-  else:
-    failedFuture[TcpStream](newException(RouteError, "Bound TCP needs an updated runtime"))
+  tcpConnectIp(ip, port, domain, configureSocket = configure, deferRelease = true)
 
 proc readBytes(stream: TcpStream, count: int): CpsFuture[string] {.cps.} =
   var data = newStringOfCap(count)
@@ -333,12 +330,12 @@ proc dialByName(target: string, port: int, opened: CpsFuture[TcpStream]):
     CpsFuture[TcpStream] {.cps.} =
   # Only an unbound immediate hop can use both address families. Try the
   # A records first, starting AAAA promptly on failure or a stalled dial.
-  let v4 = tcpConnect(target, port, AF_INET)
+  let v4 = tcpConnect(target, port, AF_INET, deferRelease = true)
   opened.cancelWith(v4)
   await waitAllOrTimeout([v4], 250)
   if opened.finished or (v4.finished and (not v4.hasError or v4.getError() of CancellationError)):
     return await v4
-  let v6 = tcpConnect(target, port, AF_INET6)
+  let v6 = tcpConnect(target, port, AF_INET6, deferRelease = true)
   opened.cancelWith(v6)
   let first = race(v4, v6)
   await waitAll([first])
@@ -367,7 +364,7 @@ proc openRoute(route: NetworkRoute, host: string, port: int,
     if not route.isBound and not dns.isIpAddress(target):
       socket = await dialByName(target, service, opened)
     elif not route.isBound:
-      let dial = tcpConnect(target, service)
+      let dial = tcpConnect(target, service, deferRelease = true)
       opened.cancelWith(dial)
       socket = await dial
     else:
@@ -407,7 +404,7 @@ proc openRoute(route: NetworkRoute, host: string, port: int,
 proc routedTcpConnect*(route: NetworkRoute, host: string, port: int): CpsFuture[TcpStream] =
   ## Open a TCP stream using the selected source and optional proxy tunnel.
   ## The caller owns a successful stream. Cancellation closes a pending dial.
-  if not route.constrained and dns.isIpAddress(host): return tcpConnect(host, port)
+  if not route.constrained and dns.isIpAddress(host): return tcpConnect(host, port, deferRelease = true)
   if route.constrained and (not validHost(host) or port notin 1..65535):
     return failedFuture[TcpStream](newException(RouteError, "Invalid TCP endpoint"))
   var selected: NetworkRoute

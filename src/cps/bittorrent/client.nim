@@ -418,7 +418,8 @@ type
     url: string
     swarm: SwarmRoute
     exchanged, forced: bool
-    interrupted, delay, announce, scrape, closing: CpsVoidFuture
+    awaitingOffer: bool
+    interrupted, delay, announce, scrape, closing, queued: CpsVoidFuture
 
   TrackerGroup = ref object
     changed: AsyncEvent
@@ -426,6 +427,7 @@ type
     routes: array[SwarmRoute, Table[string, TrackerRoute]]
     announcing, scraping: bool
     announceSlots, scrapeSlots: AsyncSemaphore
+    announceTurns: array[bool, AsyncSemaphore]
     ipv6: string
     urls: seq[string]
     scrapeDelay, privateIndex, privateAttempts: int
@@ -445,6 +447,12 @@ type
     isolate: bool
     hasExplicitPeers: bool
     preferred: MetadataSource
+
+  WebTorrentStats* = object
+    ## Session totals for signaling and connection setup. No SDP, addresses
+    ## or peer IDs. Pending includes channels waiting for a wire handshake.
+    announces*, offersSent*, offersReceived*, answersSent*, answersReceived*: int
+    channelsOpened*, handshakes*, failed*, skipped*, pending*: int
 
   RequestStats* = object
     ## Instantaneous queue totals and cumulative accepted racing payload.
@@ -544,6 +552,11 @@ type
     magnetSource: ref MagnetLink ## Only present until the initial exact-source attempt.
     exactSourceResolved*: bool ## Started with a new hash-checked HTTPS response this session.
     webTorrentPending: int     ## Bounded ICE/DTLS handshakes across tracker routes.
+    when defined(cpsWebTorrent):
+      webCounters: WebTorrentStats
+      # Once ICE hands off a channel, reserve the expected ID across tracker
+      # routes until the wire handshake succeeds or the slot is released.
+      webHandshakes: Table[string, tuple[id: WebTorrentId, generation: uint32]]
     layerExchange: LayerExchange
     routesKnown: CpsVoidFuture  ## A single-topic magnet can reveal a second swarm
     isPrivate*: bool           ## BEP 27: private torrent flag
@@ -803,6 +816,14 @@ proc clientExtensions(config: ClientConfig, private: bool): ExtensionRegistry =
   discard result.registerExtension(ExtLtDontHave)
   if config.shareMode:
     discard result.registerExtension(ExtShareMode)
+
+proc webTorrentStats*(client: TorrentClient): WebTorrentStats =
+  ## Read WebRTC setup totals on the client's executor. Callers taking a
+  ## snapshot with activePeers can hold the same lock for both reads.
+  when defined(cpsWebTorrent):
+    if client != nil:
+      result = client.webCounters
+      result.pending = client.webTorrentPending + client.webHandshakes.len
 
 proc webTorrentAvailable*(): bool {.inline.} =
   ## Whether this build includes the optional CPS WebRTC stack.
@@ -1193,6 +1214,8 @@ proc setPeer(client: TorrentClient, key: string, peer: PeerConn) =
     client.peerKeysCached.add(key)
   else:
     client.sentPex.del(key)
+    when defined(cpsWebTorrent):
+      if client.webHandshakes.len != 0: client.webHandshakes.del(key)
   peer.uploadBudget = client.uploadBudget
   peer.trackInboxBlocks = true
   client.peers[key] = peer
@@ -1205,6 +1228,8 @@ proc delPeer(client: TorrentClient, key: string) =
   if removed != nil and removed.superSeedOffer > 0:
     client.seedClaims.del(removed.superSeedOffer - 1)
     removed.superSeedOffer = 0
+  when defined(cpsWebTorrent):
+    if client.webHandshakes.len != 0: client.webHandshakes.del(key)
   client.peers.del(key)
   client.sentPex.del(key)
   client.otherPeerRoutes.del(key)
@@ -4865,12 +4890,28 @@ proc matchFinalConnect(client: TorrentClient, relay: PeerConn, evt: PeerEvent) =
   if target.handshakeComplete and target.requestedSwarm != relay.infoHash: return
   client.matchLateConnect(relay, target, evt.hpReceivedAt)
 
+when defined(cpsWebTorrent):
+  proc finishWebHandshake(client: TorrentClient, peer: PeerConn, key: string) =
+    # The event loop checks the generation before dispatch. A connected
+    # event and the eventual disconnect settle the same claim only once.
+    if key notin client.webHandshakes or
+        client.webHandshakes[key].generation != peer.connGeneration: return
+    client.webHandshakes.del(key)
+    if peer.handshakeComplete:
+      inc client.webCounters.handshakes
+    elif not peer.closedByPolicy and not peer.slotRotated and
+        client.state in {csDownloading, csSeeding}:
+      inc client.webCounters.failed
+
 proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps.} =
   let key = evt.peerAddr
   # Queued blocks, rejects and bitfields from an old transport must not
   # mutate the replacement connection at the same endpoint.
   if key notin client.peers or client.peers[key].connGeneration != evt.connGeneration:
     return
+  when defined(cpsWebTorrent):
+    if evt.kind in {pekConnected, pekDisconnected} and client.webHandshakes.len != 0:
+      client.finishWebHandshake(client.peers[key], key)
   if evt.kind == pekConnected:
     let connected = client.peers[key]
     # A connection can close after its valid handshake but before the
@@ -5699,8 +5740,32 @@ proc waitAnnounce(client: TorrentClient, route: TrackerRoute, seconds, minimum: 
   route.delay = nil
   route.forced = false
 
+proc acquireAnnounce(group: TrackerGroup, route: TrackerRoute): CpsFuture[bool] {.cps.} =
+  # Keep a single waiter per transport class on the shared FIFO. A new
+  # WebSocket after a tracker edit must not sit behind hundreds of HTTP/UDP
+  # requests, and a reconnect burst cannot take every turn from HTTP/UDP.
+  let turn = group.announceTurns[route.url.isWebSocketTracker]
+  var admitted, acquired: bool
+  try:
+    if not turn.tryAcquire():
+      route.queued = turn.acquire()
+      await route.queued
+    admitted = true
+    if not route.interrupted.finished:
+      if not group.announceSlots.tryAcquire():
+        route.queued = group.announceSlots.acquire()
+        await route.queued
+      acquired = true
+  except CancellationError:
+    discard # Removed while waiting. The semaphore skips cancelled waiters.
+  finally:
+    route.queued = nil
+    if admitted: turn.release()
+  return acquired
+
 proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
-                     permits: AsyncSemaphore): CpsVoidFuture {.cps.} =
+                     admission: TrackerGroup): CpsVoidFuture {.cps.} =
+  let permits = admission.announceSlots
   let url = route.url
   let swarm = route.swarm
   var started = false
@@ -5710,7 +5775,8 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
   var failures = 0
   while client.activeRoute(route):
     client.beginTracker(url, swarm, false, route.exchanged)
-    await permits.acquire()
+    let acquired = await admission.acquireAnnounce(route)
+    if not acquired: break
     if not client.activeRoute(route):
       permits.release()
       break
@@ -8547,6 +8613,7 @@ proc retireTransferWriters(client: TorrentClient) =
     let p = client.peers.getOrDefault(key)
     if p != nil: p.retirePeer()
   client.peers.clear()
+  when defined(cpsWebTorrent): client.webHandshakes.clear()
   client.peerKeysCached.setLen(0)
   client.connectedPeerCount = 0
   client.halfOpenCount = 0

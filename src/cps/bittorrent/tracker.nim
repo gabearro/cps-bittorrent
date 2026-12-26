@@ -436,9 +436,15 @@ type
     connectionId: uint64
     transaction: uint32
 
+proc retireTrackerSocket(sock: UdpSocket) =
+  # Every tracker request binds its own ephemeral port. On macOS an
+  # unanswered datagram can hold the scheduler in close(2) for a second.
+  # Retire pending I/O on the owner and let its bounded pool release the fd.
+  sock.closeOn(getEventLoop(), deferRelease = true)
+
 proc close(endpoint: TrackerEndpoint) =
   if endpoint.stream != nil: endpoint.stream.close()
-  if endpoint.sock != nil: endpoint.sock.close()
+  if endpoint.sock != nil: endpoint.sock.retireTrackerSocket()
 
 proc sendTrackerPacket(sock: UdpSocket, data, ip: string, port: int,
                        stop: CpsVoidFuture): CpsVoidFuture {.cps, nosinks.} =
@@ -537,7 +543,7 @@ proc connectUdpAddress(address: string, port, timeoutMs: int,
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
-    if not connected and sock != nil: sock.close()
+    if not connected and sock != nil: sock.retireTrackerSocket()
   return TrackerEndpoint(sock: sock, ip: ip, connectionId: id, transaction: transaction)
 
 proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
@@ -583,7 +589,7 @@ proc connectFamily(lookup: AddressLookup, port: int, udp: bool,
       else:
         let domain = if ':' in ip: AF_INET6 else: AF_INET
         let pending = if route.isBound: route.routedTcpConnect(ip, port)
-                      else: tcpConnectIp(ip, port, domain)
+                      else: tcpConnectIp(ip, port, domain, deferRelease = true)
         await waitAllOrSignal([pending], TcpAddressMs, stop)
         if not pending.finished:
           pending.cancel()
@@ -874,7 +880,7 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
-    sock.close()
+    sock.retireTrackerSocket()
 
   var resp: TrackerResponse
   resp.interval = readInt32BE(annRespData, 8).int
@@ -940,7 +946,7 @@ proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
   except CatchableError as e:
     raise newException(TrackerError, e.msg)
   finally:
-    sock.close()
+    sock.retireTrackerSocket()
 
   # Response: action(4) + transaction_id(4) + seeders(4) + completed(4) + leechers(4)
   return ScrapeInfo(

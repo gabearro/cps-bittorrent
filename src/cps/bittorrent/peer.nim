@@ -922,7 +922,8 @@ proc closeCarrier(peer: PeerConn, aborting: bool) =
   when defined(macosx):
     # Even on nonblocking TCP sockets the final close can wait in the kernel.
     # Release the extra reference only after the runtime has closed the stream.
-    let held = if carrier != nil and carrier of TcpStream:
+    let held = if carrier != nil and carrier of TcpStream and
+        not TcpStream(carrier).defersSocketRelease:
         holdSocket(cint(TcpStream(carrier).fd))
       else: -1.cint
     defer:
