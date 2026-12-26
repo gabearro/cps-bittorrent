@@ -124,11 +124,14 @@ proc transfer(root: string): CpsVoidFuture {.cps.} =
   let first = await tracker.connectTracker()
   let started = await first.request()
   doAssert started["event"].getStr == "started" and started["left"].getInt == 0
+  doAssert started["peer_id"].getStr == binaryString(seed.peerId)
   await first.ack(started)
   let downloading = target.start()
   let second = await tracker.connectTracker()
   let requested = await second.request()
   doAssert requested["event"].getStr == "started" and requested["left"].getInt > 0
+  doAssert requested["peer_id"].getStr == binaryString(target.peerId)
+  doAssert target.peerId != seed.peerId
   doAssert requested["offers"].len in 1..MaxWebOffers
   doAssert requested["info_hash"] == started["info_hash"]
   await second.ack(requested)
@@ -146,11 +149,13 @@ proc transfer(root: string): CpsVoidFuture {.cps.} =
   await second.sendText($mismatched)
   await second.sendText($response)
   await second.sendText($response)
+  echo "WebTorrent tracker forwarded the offer and answer to the announced peer IDs"
   let completed = await second.request()
   doAssert completed["event"].getStr == "completed" and completed["left"].getInt == 0
   await second.ack(completed)
   doAssert target.metainfo.rawInfoDict == meta.rawInfoDict and target.pieceMgr.isComplete
   doAssert target.payloadBytesReceived == int64(data.len)
+  echo "WebTorrent verified metadata and ", target.payloadBytesReceived, " payload bytes"
   # Writing a reply to the socket does not mean the client has processed it.
   while not target.completionRecorded(trackerUrl):
     await cpsSleep(5)
@@ -163,6 +168,7 @@ proc transfer(root: string): CpsVoidFuture {.cps.} =
   doAssert target.replaceTrackers(@[])
   let stopped = await second.request()
   doAssert stopped["event"].getStr == "stopped"
+  echo "WebTorrent tracker received the stopped announce"
   target.stop()
   seed.stop()
   await downloading

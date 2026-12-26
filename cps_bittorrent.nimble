@@ -8,7 +8,7 @@ skipDirs = @["tests", "examples", "benchmarks", ".github", "scripts"]
 requires "nim >= 2.0.0"
 requires "https://github.com/gabearro/cps-runtime == 2.1.0"
 requires "https://github.com/gabearro/cps-tls == 2.1.0"
-requires "https://github.com/gabearro/cps-http == 2.1.0"
+requires "https://github.com/gabearro/cps-http == 2.1.1"
 
 task checkDocs, "Verify developer documentation coverage":
   exec "python3 scripts/check_dev_docs.py"

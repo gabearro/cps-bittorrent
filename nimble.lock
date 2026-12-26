@@ -57,8 +57,8 @@
       }
     },
     "cps_http": {
-      "version": "2.1.0",
-      "vcsRevision": "a12344fdeb821ab66c20e81d67bcdd5530314625",
+      "version": "2.1.1",
+      "vcsRevision": "50e623cf3b24e949e8f515005ddeed8d70b8200e",
       "url": "https://github.com/gabearro/cps-http",
       "downloadMethod": "git",
       "dependencies": [
@@ -69,7 +69,7 @@
         "zippy"
       ],
       "checksums": {
-        "sha1": "342a565ca8befd7a6154c188a6d88afe5d9f2c60"
+        "sha1": "aaee071fe041c8d691c0dcdd40c32f6d1390a83a"
       }
     }
   },

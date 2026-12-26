@@ -2,7 +2,7 @@
 ## of 20 Latin-1 codepoints, not hex or an arbitrary UTF-8 byte sequence.
 ## This module is independent of the WebRTC carrier and performs no I/O.
 
-import std/[json, strutils, sysrand]
+import std/[json, sysrand]
 from std/unicode import validateUtf8, runes
 import ./tracker
 
