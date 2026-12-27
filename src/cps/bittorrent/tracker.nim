@@ -990,8 +990,9 @@ proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
 # ============================================================
 
 proc webScrape(url: string, infoHash: array[20, byte], cancelled: CpsVoidFuture,
-               route: NetworkRoute, secure: bool, probe: TrackerProbe = TrackerProbe()): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
-  let params = AnnounceParams(infoHash: infoHash, route: route)
+               route: NetworkRoute, secure: bool, probe: TrackerProbe = TrackerProbe(),
+               publicEndpointsOnly = false): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
+  let params = AnnounceParams(infoHash: infoHash, route: route, publicEndpointsOnly: publicEndpointsOnly)
   let body = await trackerGet(url, params, cancelled, secure, true, false, probe)
   var stats: ScrapeInfo
   try: stats = parseScrapeResponse(body, infoHash)
@@ -1014,13 +1015,14 @@ proc httpsScrape*(announceUrl: string, infoHash: array[20, byte],
   forwardCancellation(webScrape(announceUrl, infoHash, stop, route, true), stop)
 
 proc udpScrapeRequest(announceUrl: string, infoHash: array[20, byte],
-                  cancelled: CpsVoidFuture, route: NetworkRoute,
-                      probe: TrackerProbe = TrackerProbe()): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
+                      cancelled: CpsVoidFuture, route: NetworkRoute,
+                      probe: TrackerProbe = TrackerProbe(),
+                      publicEndpointsOnly = false): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
   let parsed: Uri = parseUri(announceUrl)
   let host: string = parsed.hostname
   let port = if parsed.port.len > 0: parseInt(parsed.port) else: 6969
 
-  let resolved = await connectTracker(host, port, true, cancelled, route, probe = probe)
+  let resolved = await connectTracker(host, port, true, cancelled, route, publicEndpointsOnly, probe)
   let sock: UdpSocket = resolved.sock
   let ip: string = resolved.ip
 
@@ -1061,7 +1063,8 @@ proc udpScrape*(announceUrl: string, infoHash: array[20, byte],
 # Unified dispatch
 # ============================================================
 
-proc dispatchScrape(announceUrl: string, infoHash: array[20, byte], cancelled: CpsVoidFuture, route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
+proc dispatchScrape(announceUrl: string, infoHash: array[20, byte], cancelled: CpsVoidFuture,
+                    route: NetworkRoute, publicEndpointsOnly: bool): CpsFuture[ScrapeInfo] {.cps, nosinks.} =
   ## Scrape a tracker (auto-detects HTTP, HTTPS, or UDP).
   let budget = trackerBudget()
   let pool = if budget == nil: nil else: budget.scrapes
@@ -1074,9 +1077,9 @@ proc dispatchScrape(announceUrl: string, infoHash: array[20, byte], cancelled: C
       let probe = TrackerProbe(pool: pool, key: infoHash, retry: retry)
       checkRequest(cancelled)
       if scheme == "udp":
-        reply = await udpScrapeRequest(announceUrl, infoHash, cancelled, route, probe)
+        reply = await udpScrapeRequest(announceUrl, infoHash, cancelled, route, probe, publicEndpointsOnly)
       elif scheme in ["https", "http"]:
-        reply = await webScrape(announceUrl, infoHash, cancelled, route, scheme == "https", probe)
+        reply = await webScrape(announceUrl, infoHash, cancelled, route, scheme == "https", probe, publicEndpointsOnly)
       else:
         raise newException(TrackerError, "Unsupported tracker protocol")
       done = true
@@ -1116,10 +1119,13 @@ proc announce*(announceUrl: string, params: AnnounceParams): CpsFuture[TrackerRe
   let cancelled = trackerStop()
   forwardCancellation(dispatchAnnounce(announceUrl, params, cancelled), cancelled)
 
-proc scrape*(announceUrl: string, infoHash: array[20, byte], route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo] =
+proc scrape*(announceUrl: string, infoHash: array[20, byte], route: NetworkRoute = NetworkRoute(),
+             publicEndpointsOnly = false): CpsFuture[ScrapeInfo] =
   ## Scrape by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
+  ## For unconfirmed sources, publicEndpointsOnly checks the numeric destination
+  ## before connecting, declines redirects and never bypasses a configured proxy.
   let cancelled = trackerStop()
-  forwardCancellation(dispatchScrape(announceUrl, infoHash, cancelled, route), cancelled)
+  forwardCancellation(dispatchScrape(announceUrl, infoHash, cancelled, route, publicEndpointsOnly), cancelled)
 
 proc announceToAll*(urls: seq[string], params: AnnounceParams): CpsFuture[TrackerResponse] {.cps, nosinks.} =
   ## Try announcing to each tracker URL until one succeeds.

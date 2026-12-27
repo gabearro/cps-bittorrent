@@ -28,43 +28,43 @@ nim	DhtItem	cps/bittorrent/dht.html#DhtItem	object DhtItem		59
 nim	DhtItemStore	cps/bittorrent/dht.html#DhtItemStore	object DhtItemStore		65
 nim	DhtFilters	cps/bittorrent/dht.html#DhtFilters	object DhtFilters		68
 nim	DhtScrape	cps/bittorrent/dht.html#DhtScrape	object DhtScrape		72
-nim	DhtSamples	cps/bittorrent/dht.html#DhtSamples	object DhtSamples		76
-nim	drPing	cps/bittorrent/dht.html#drPing	DhtResponseKind.drPing		82
-nim	drFindNode	cps/bittorrent/dht.html#drFindNode	DhtResponseKind.drFindNode		82
-nim	drGetPeers	cps/bittorrent/dht.html#drGetPeers	DhtResponseKind.drGetPeers		82
-nim	drAnnouncePeer	cps/bittorrent/dht.html#drAnnouncePeer	DhtResponseKind.drAnnouncePeer		82
-nim	drError	cps/bittorrent/dht.html#drError	DhtResponseKind.drError		82
-nim	DhtResponseKind	cps/bittorrent/dht.html#DhtResponseKind	enum DhtResponseKind		82
-nim	CompactNodeInfo	cps/bittorrent/dht.html#CompactNodeInfo	object CompactNodeInfo		89
-nim	DhtMessage	cps/bittorrent/dht.html#DhtMessage	object DhtMessage		94
-nim	xorDistance	cps/bittorrent/dht.html#xorDistance,NodeId,NodeId	proc xorDistance(a, b: NodeId): NodeId		124
-nim	`<`	cps/bittorrent/dht.html#<,NodeId,NodeId	proc `<`(a, b: NodeId): bool		129
-nim	`==`	cps/bittorrent/dht.html#==,NodeId,NodeId	proc `==`(a, b: NodeId): bool		137
-nim	`<=`	cps/bittorrent/dht.html#<=,NodeId,NodeId	proc `<=`(a, b: NodeId): bool		143
-nim	hash	cps/bittorrent/dht.html#hash,NodeId	proc hash(id: NodeId): Hash		149
-nim	bucketIndex	cps/bittorrent/dht.html#bucketIndex,NodeId,NodeId	proc bucketIndex(ownId: NodeId; nodeId: NodeId): int		156
-nim	generateNodeId	cps/bittorrent/dht.html#generateNodeId	proc generateNodeId(): NodeId		170
-nim	nodeIdToStr	cps/bittorrent/dht.html#nodeIdToStr,NodeId	proc nodeIdToStr(id: NodeId): string		176
-nim	strToNodeId	cps/bittorrent/dht.html#strToNodeId,string	proc strToNodeId(s: string): NodeId		182
-nim	generateSecureNodeId	cps/bittorrent/dht.html#generateSecureNodeId,string	proc generateSecureNodeId(ip: string): NodeId		214
-nim	isValidSecureNodeId	cps/bittorrent/dht.html#isValidSecureNodeId,NodeId,string	proc isValidSecureNodeId(nodeId: NodeId; ip: string): bool		240
-nim	nodeIdToHex	cps/bittorrent/dht.html#nodeIdToHex,NodeId	proc nodeIdToHex(id: NodeId): string		260
-nim	hexToNodeId	cps/bittorrent/dht.html#hexToNodeId,string	proc hexToNodeId(s: string): NodeId		264
-nim	newRoutingTable	cps/bittorrent/dht.html#newRoutingTable,NodeId	proc newRoutingTable(ownId: NodeId): RoutingTable		272
-nim	refreshTarget	cps/bittorrent/dht.html#refreshTarget,Bucket	proc refreshTarget(bucket: Bucket): NodeId		294
-nim	midpoint	cps/bittorrent/dht.html#midpoint,NodeId,NodeId	proc midpoint(a, b: NodeId): NodeId		302
-nim	addNode	cps/bittorrent/dht.html#addNode,RoutingTable,DhtNode	proc addNode(rt: var RoutingTable; node: DhtNode): bool		422
-nim	findClosest	cps/bittorrent/dht.html#findClosest,RoutingTable,NodeId,int	proc findClosest(rt: RoutingTable; target: NodeId; count: int = K): seq[DhtNode]		426
-nim	markFailed	cps/bittorrent/dht.html#markFailed,RoutingTable,NodeId	proc markFailed(rt: var RoutingTable; id: NodeId)		452
-nim	markFailed	cps/bittorrent/dht.html#markFailed,RoutingTable,DhtNode	proc markFailed(rt: var RoutingTable; expected: DhtNode): bool		460
-nim	removeNode	cps/bittorrent/dht.html#removeNode,RoutingTable,NodeId	proc removeNode(rt: var RoutingTable; id: NodeId)		473
-nim	totalNodes	cps/bittorrent/dht.html#totalNodes,RoutingTable	proc totalNodes(rt: RoutingTable): int		483
-nim	staleBuckets	cps/bittorrent/dht.html#staleBuckets,RoutingTable,float	proc staleBuckets(rt: RoutingTable; maxAgeSec: float): seq[int]		488
-nim	leastRecentlySeenNode	cps/bittorrent/dht.html#leastRecentlySeenNode,RoutingTable,int	proc leastRecentlySeenNode(rt: RoutingTable; bucketIdx: int): DhtNode		495
-nim	encodeCompactNode	cps/bittorrent/dht.html#encodeCompactNode,CompactNodeInfo	proc encodeCompactNode(node: CompactNodeInfo): string		506
-nim	encodeCompactNode6	cps/bittorrent/dht.html#encodeCompactNode6,CompactNodeInfo	proc encodeCompactNode6(node: CompactNodeInfo): string		515
-nim	decodeCompactNodes	cps/bittorrent/dht.html#decodeCompactNodes,string	proc decodeCompactNodes(data: string): seq[CompactNodeInfo]		524
-nim	decodeCompactNodes6	cps/bittorrent/dht.html#decodeCompactNodes6,string	proc decodeCompactNodes6(data: string): seq[CompactNodeInfo]		540
+nim	DhtSamples	cps/bittorrent/dht.html#DhtSamples	object DhtSamples		77
+nim	drPing	cps/bittorrent/dht.html#drPing	DhtResponseKind.drPing		83
+nim	drFindNode	cps/bittorrent/dht.html#drFindNode	DhtResponseKind.drFindNode		83
+nim	drGetPeers	cps/bittorrent/dht.html#drGetPeers	DhtResponseKind.drGetPeers		83
+nim	drAnnouncePeer	cps/bittorrent/dht.html#drAnnouncePeer	DhtResponseKind.drAnnouncePeer		83
+nim	drError	cps/bittorrent/dht.html#drError	DhtResponseKind.drError		83
+nim	DhtResponseKind	cps/bittorrent/dht.html#DhtResponseKind	enum DhtResponseKind		83
+nim	CompactNodeInfo	cps/bittorrent/dht.html#CompactNodeInfo	object CompactNodeInfo		90
+nim	DhtMessage	cps/bittorrent/dht.html#DhtMessage	object DhtMessage		95
+nim	xorDistance	cps/bittorrent/dht.html#xorDistance,NodeId,NodeId	proc xorDistance(a, b: NodeId): NodeId		125
+nim	`<`	cps/bittorrent/dht.html#<,NodeId,NodeId	proc `<`(a, b: NodeId): bool		130
+nim	`==`	cps/bittorrent/dht.html#==,NodeId,NodeId	proc `==`(a, b: NodeId): bool		138
+nim	`<=`	cps/bittorrent/dht.html#<=,NodeId,NodeId	proc `<=`(a, b: NodeId): bool		144
+nim	hash	cps/bittorrent/dht.html#hash,NodeId	proc hash(id: NodeId): Hash		150
+nim	bucketIndex	cps/bittorrent/dht.html#bucketIndex,NodeId,NodeId	proc bucketIndex(ownId: NodeId; nodeId: NodeId): int		157
+nim	generateNodeId	cps/bittorrent/dht.html#generateNodeId	proc generateNodeId(): NodeId		171
+nim	nodeIdToStr	cps/bittorrent/dht.html#nodeIdToStr,NodeId	proc nodeIdToStr(id: NodeId): string		177
+nim	strToNodeId	cps/bittorrent/dht.html#strToNodeId,string	proc strToNodeId(s: string): NodeId		183
+nim	generateSecureNodeId	cps/bittorrent/dht.html#generateSecureNodeId,string	proc generateSecureNodeId(ip: string): NodeId		215
+nim	isValidSecureNodeId	cps/bittorrent/dht.html#isValidSecureNodeId,NodeId,string	proc isValidSecureNodeId(nodeId: NodeId; ip: string): bool		241
+nim	nodeIdToHex	cps/bittorrent/dht.html#nodeIdToHex,NodeId	proc nodeIdToHex(id: NodeId): string		261
+nim	hexToNodeId	cps/bittorrent/dht.html#hexToNodeId,string	proc hexToNodeId(s: string): NodeId		265
+nim	newRoutingTable	cps/bittorrent/dht.html#newRoutingTable,NodeId	proc newRoutingTable(ownId: NodeId): RoutingTable		273
+nim	refreshTarget	cps/bittorrent/dht.html#refreshTarget,Bucket	proc refreshTarget(bucket: Bucket): NodeId		295
+nim	midpoint	cps/bittorrent/dht.html#midpoint,NodeId,NodeId	proc midpoint(a, b: NodeId): NodeId		303
+nim	addNode	cps/bittorrent/dht.html#addNode,RoutingTable,DhtNode	proc addNode(rt: var RoutingTable; node: DhtNode): bool		423
+nim	findClosest	cps/bittorrent/dht.html#findClosest,RoutingTable,NodeId,int	proc findClosest(rt: RoutingTable; target: NodeId; count: int = K): seq[DhtNode]		427
+nim	markFailed	cps/bittorrent/dht.html#markFailed,RoutingTable,NodeId	proc markFailed(rt: var RoutingTable; id: NodeId)		453
+nim	markFailed	cps/bittorrent/dht.html#markFailed,RoutingTable,DhtNode	proc markFailed(rt: var RoutingTable; expected: DhtNode): bool		461
+nim	removeNode	cps/bittorrent/dht.html#removeNode,RoutingTable,NodeId	proc removeNode(rt: var RoutingTable; id: NodeId)		474
+nim	totalNodes	cps/bittorrent/dht.html#totalNodes,RoutingTable	proc totalNodes(rt: RoutingTable): int		484
+nim	staleBuckets	cps/bittorrent/dht.html#staleBuckets,RoutingTable,float	proc staleBuckets(rt: RoutingTable; maxAgeSec: float): seq[int]		489
+nim	leastRecentlySeenNode	cps/bittorrent/dht.html#leastRecentlySeenNode,RoutingTable,int	proc leastRecentlySeenNode(rt: RoutingTable; bucketIdx: int): DhtNode		496
+nim	encodeCompactNode	cps/bittorrent/dht.html#encodeCompactNode,CompactNodeInfo	proc encodeCompactNode(node: CompactNodeInfo): string		507
+nim	encodeCompactNode6	cps/bittorrent/dht.html#encodeCompactNode6,CompactNodeInfo	proc encodeCompactNode6(node: CompactNodeInfo): string		516
+nim	decodeCompactNodes	cps/bittorrent/dht.html#decodeCompactNodes,string	proc decodeCompactNodes(data: string): seq[CompactNodeInfo]		525
+nim	decodeCompactNodes6	cps/bittorrent/dht.html#decodeCompactNodes6,string	proc decodeCompactNodes6(data: string): seq[CompactNodeInfo]		541
 nim	immutableDhtItem	cps/bittorrent/dht.html#immutableDhtItem,BencodeValue	proc immutableDhtItem(value: BencodeValue): DhtItem		26
 nim	signedDhtItem	cps/bittorrent/dht.html#signedDhtItem,BencodeValue,string,int64,string	proc signedDhtItem(value: BencodeValue; seed: string; sequence: int64; salt = ""): DhtItem		33
 nim	mutableDhtTarget	cps/bittorrent/dht.html#mutableDhtTarget,string,string	proc mutableDhtTarget(publicKey: string; salt = ""): NodeId		59
@@ -74,33 +74,33 @@ nim	len	cps/bittorrent/dht.html#len,DhtItemStore	proc len(store: DhtItemStore): 
 nim	expireItems	cps/bittorrent/dht.html#expireItems,DhtItemStore	proc expireItems(store: var DhtItemStore; now = epochTime())		103
 nim	lookupItem	cps/bittorrent/dht.html#lookupItem,DhtItemStore,NodeId	proc lookupItem(store: DhtItemStore; target: NodeId; now = epochTime()): DhtItem		110
 nim	storeItem	cps/bittorrent/dht.html#storeItem,DhtItemStore,DhtItem,int64	proc storeItem(store: var DhtItemStore; item: DhtItem; cas = -1'i64;\n          now = epochTime()): int		115
-nim	encodeDhtQuery	cps/bittorrent/dht.html#encodeDhtQuery,string,string,Table[string,BencodeValue]	proc encodeDhtQuery(transId: string; queryType: string;\n               args: Table[string, BencodeValue]; readOnly = false): string		564
-nim	encodeDhtResponse	cps/bittorrent/dht.html#encodeDhtResponse,string,Table[string,BencodeValue]	proc encodeDhtResponse(transId: string; resp: Table[string, BencodeValue]): string		575
-nim	encodeDhtError	cps/bittorrent/dht.html#encodeDhtError,string,int,string	proc encodeDhtError(transId: string; code: int; msg: string): string		584
-nim	encodePingQuery	cps/bittorrent/dht.html#encodePingQuery,string,NodeId	proc encodePingQuery(transId: string; ownId: NodeId; readOnly = false): string		594
-nim	encodeFindNodeQuery	cps/bittorrent/dht.html#encodeFindNodeQuery,string,NodeId,NodeId	proc encodeFindNodeQuery(transId: string; ownId: NodeId; target: NodeId;\n                    readOnly = false; dualStack = false): string		600
-nim	encodeGetPeersQuery	cps/bittorrent/dht.html#encodeGetPeersQuery,string,NodeId,NodeId	proc encodeGetPeersQuery(transId: string; ownId: NodeId; infoHash: NodeId;\n                    scrape = false; noSeed = false; readOnly = false;\n                    dualStack = false): string		609
-nim	encodeAnnouncePeerQuery	cps/bittorrent/dht.html#encodeAnnouncePeerQuery,string,NodeId,NodeId,uint16,string,bool	proc encodeAnnouncePeerQuery(transId: string; ownId: NodeId; infoHash: NodeId;\n                        port: uint16; token: string; impliedPort: bool = false;\n                        seed = false; readOnly = false): string		621
-nim	encodeGetItemQuery	cps/bittorrent/dht.html#encodeGetItemQuery,string,NodeId,NodeId,int64	proc encodeGetItemQuery(transId: string; ownId, target: NodeId; afterSeq = -1'i64;\n                   readOnly = false): string		636
-nim	encodePutItemQuery	cps/bittorrent/dht.html#encodePutItemQuery,string,NodeId,DhtItem,string,int64	proc encodePutItemQuery(transId: string; ownId: NodeId; item: DhtItem; token: string;\n                   cas = -1'i64; readOnly = false): string		643
-nim	encodeSampleQuery	cps/bittorrent/dht.html#encodeSampleQuery,string,NodeId,NodeId	proc encodeSampleQuery(transId: string; ownId, target: NodeId; readOnly = false;\n                  dualStack = false): string		651
-nim	encodePingResponse	cps/bittorrent/dht.html#encodePingResponse,string,NodeId	proc encodePingResponse(transId: string; ownId: NodeId): string		689
-nim	encodeFindNodeResponse	cps/bittorrent/dht.html#encodeFindNodeResponse,string,NodeId,seq[CompactNodeInfo]	proc encodeFindNodeResponse(transId: string; ownId: NodeId;\n                       nodes: seq[CompactNodeInfo]): string		695
-nim	encodeGetPeersResponse	cps/bittorrent/dht.html#encodeGetPeersResponse,string,NodeId,string,seq[tuple[string,uint16]],seq[CompactNodeInfo]	proc encodeGetPeersResponse(transId: string; ownId: NodeId; token: string;\n                       peers: seq[tuple[ip: string, port: uint16]] = @[];\n                       nodes: seq[CompactNodeInfo] = @[]; filters = DhtFilters()): string		703
-nim	encodeGetItemResponse	cps/bittorrent/dht.html#encodeGetItemResponse,string,NodeId,string,DhtItem,seq[CompactNodeInfo],int64	proc encodeGetItemResponse(transId: string; ownId: NodeId; token: string;\n                      item: DhtItem; nodes: seq[CompactNodeInfo] = @[];\n                      afterSeq = -1'i64): string		727
-nim	encodeSampleResponse	cps/bittorrent/dht.html#encodeSampleResponse,string,NodeId,DhtSamples,seq[CompactNodeInfo]	proc encodeSampleResponse(transId: string; ownId: NodeId; sample: DhtSamples;\n                     nodes: seq[CompactNodeInfo] = @[]): string		741
-nim	decodeDhtMessage	cps/bittorrent/dht.html#decodeDhtMessage,string	proc decodeDhtMessage(data: string): DhtMessage		756
-nim	generateToken	cps/bittorrent/dht.html#generateToken,string,string	proc generateToken(ip: string; secret: string): string		888
-nim	validateToken	cps/bittorrent/dht.html#validateToken,string,string,string,string	proc validateToken(token: string; ip: string; secret: string; prevSecret: string): bool		896
-nim	MaxStoredInfoHashes	cps/bittorrent/dht.html#MaxStoredInfoHashes	const MaxStoredInfoHashes		905
-nim	DhtPeerTtl	cps/bittorrent/dht.html#DhtPeerTtl	const DhtPeerTtl		906
-nim	DhtPeerStore	cps/bittorrent/dht.html#DhtPeerStore	object DhtPeerStore		909
-nim	addPeer	cps/bittorrent/dht.html#addPeer,DhtPeerStore,NodeId,string,uint16	proc addPeer(store: var DhtPeerStore; infoHash: NodeId; ip: string; port: uint16;\n        seed = false; now = epochTime())		913
-nim	getPeers	cps/bittorrent/dht.html#getPeers,DhtPeerStore,NodeId	proc getPeers(store: DhtPeerStore; infoHash: NodeId; noSeed = false;\n         now = epochTime()): seq[tuple[ip: string, port: uint16]]		937
-nim	expirePeers	cps/bittorrent/dht.html#expirePeers,DhtPeerStore,float	proc expirePeers(store: var DhtPeerStore; ttlSec: float)		945
-nim	addScrapeIp	cps/bittorrent/dht.html#addScrapeIp,string,string	proc addScrapeIp(bloom: var string; ip: string)		964
-nim	estimateScrape	cps/bittorrent/dht.html#estimateScrape,string	proc estimateScrape(bloom: string): float		975
-nim	mergeFilters	cps/bittorrent/dht.html#mergeFilters,DhtFilters,DhtFilters	proc mergeFilters(into: var DhtFilters; other: DhtFilters): bool		984
-nim	scrapeFilters	cps/bittorrent/dht.html#scrapeFilters,DhtPeerStore,NodeId	proc scrapeFilters(store: DhtPeerStore; infoHash: NodeId; now = epochTime()): DhtFilters		995
-nim	sampleInfohashes	cps/bittorrent/dht.html#sampleInfohashes,DhtPeerStore	proc sampleInfohashes(store: DhtPeerStore; now = epochTime()): DhtSamples		1006
-nimgrp	markfailed	cps/bittorrent/dht.html#markFailed-procs-all	proc		452
+nim	encodeDhtQuery	cps/bittorrent/dht.html#encodeDhtQuery,string,string,Table[string,BencodeValue]	proc encodeDhtQuery(transId: string; queryType: string;\n               args: Table[string, BencodeValue]; readOnly = false): string		565
+nim	encodeDhtResponse	cps/bittorrent/dht.html#encodeDhtResponse,string,Table[string,BencodeValue]	proc encodeDhtResponse(transId: string; resp: Table[string, BencodeValue]): string		576
+nim	encodeDhtError	cps/bittorrent/dht.html#encodeDhtError,string,int,string	proc encodeDhtError(transId: string; code: int; msg: string): string		585
+nim	encodePingQuery	cps/bittorrent/dht.html#encodePingQuery,string,NodeId	proc encodePingQuery(transId: string; ownId: NodeId; readOnly = false): string		595
+nim	encodeFindNodeQuery	cps/bittorrent/dht.html#encodeFindNodeQuery,string,NodeId,NodeId	proc encodeFindNodeQuery(transId: string; ownId: NodeId; target: NodeId;\n                    readOnly = false; dualStack = false): string		601
+nim	encodeGetPeersQuery	cps/bittorrent/dht.html#encodeGetPeersQuery,string,NodeId,NodeId	proc encodeGetPeersQuery(transId: string; ownId: NodeId; infoHash: NodeId;\n                    scrape = false; noSeed = false; readOnly = false;\n                    dualStack = false): string		610
+nim	encodeAnnouncePeerQuery	cps/bittorrent/dht.html#encodeAnnouncePeerQuery,string,NodeId,NodeId,uint16,string,bool	proc encodeAnnouncePeerQuery(transId: string; ownId: NodeId; infoHash: NodeId;\n                        port: uint16; token: string; impliedPort: bool = false;\n                        seed = false; readOnly = false): string		622
+nim	encodeGetItemQuery	cps/bittorrent/dht.html#encodeGetItemQuery,string,NodeId,NodeId,int64	proc encodeGetItemQuery(transId: string; ownId, target: NodeId; afterSeq = -1'i64;\n                   readOnly = false): string		637
+nim	encodePutItemQuery	cps/bittorrent/dht.html#encodePutItemQuery,string,NodeId,DhtItem,string,int64	proc encodePutItemQuery(transId: string; ownId: NodeId; item: DhtItem; token: string;\n                   cas = -1'i64; readOnly = false): string		644
+nim	encodeSampleQuery	cps/bittorrent/dht.html#encodeSampleQuery,string,NodeId,NodeId	proc encodeSampleQuery(transId: string; ownId, target: NodeId; readOnly = false;\n                  dualStack = false): string		652
+nim	encodePingResponse	cps/bittorrent/dht.html#encodePingResponse,string,NodeId	proc encodePingResponse(transId: string; ownId: NodeId): string		690
+nim	encodeFindNodeResponse	cps/bittorrent/dht.html#encodeFindNodeResponse,string,NodeId,seq[CompactNodeInfo]	proc encodeFindNodeResponse(transId: string; ownId: NodeId;\n                       nodes: seq[CompactNodeInfo]): string		696
+nim	encodeGetPeersResponse	cps/bittorrent/dht.html#encodeGetPeersResponse,string,NodeId,string,seq[tuple[string,uint16]],seq[CompactNodeInfo]	proc encodeGetPeersResponse(transId: string; ownId: NodeId; token: string;\n                       peers: seq[tuple[ip: string, port: uint16]] = @[];\n                       nodes: seq[CompactNodeInfo] = @[]; filters = DhtFilters()): string		704
+nim	encodeGetItemResponse	cps/bittorrent/dht.html#encodeGetItemResponse,string,NodeId,string,DhtItem,seq[CompactNodeInfo],int64	proc encodeGetItemResponse(transId: string; ownId: NodeId; token: string;\n                      item: DhtItem; nodes: seq[CompactNodeInfo] = @[];\n                      afterSeq = -1'i64): string		728
+nim	encodeSampleResponse	cps/bittorrent/dht.html#encodeSampleResponse,string,NodeId,DhtSamples,seq[CompactNodeInfo]	proc encodeSampleResponse(transId: string; ownId: NodeId; sample: DhtSamples;\n                     nodes: seq[CompactNodeInfo] = @[]): string		742
+nim	decodeDhtMessage	cps/bittorrent/dht.html#decodeDhtMessage,string	proc decodeDhtMessage(data: string): DhtMessage		757
+nim	generateToken	cps/bittorrent/dht.html#generateToken,string,string	proc generateToken(ip: string; secret: string): string		889
+nim	validateToken	cps/bittorrent/dht.html#validateToken,string,string,string,string	proc validateToken(token: string; ip: string; secret: string; prevSecret: string): bool		897
+nim	MaxStoredInfoHashes	cps/bittorrent/dht.html#MaxStoredInfoHashes	const MaxStoredInfoHashes		906
+nim	DhtPeerTtl	cps/bittorrent/dht.html#DhtPeerTtl	const DhtPeerTtl		907
+nim	DhtPeerStore	cps/bittorrent/dht.html#DhtPeerStore	object DhtPeerStore		910
+nim	addPeer	cps/bittorrent/dht.html#addPeer,DhtPeerStore,NodeId,string,uint16	proc addPeer(store: var DhtPeerStore; infoHash: NodeId; ip: string; port: uint16;\n        seed = false; now = epochTime())		914
+nim	getPeers	cps/bittorrent/dht.html#getPeers,DhtPeerStore,NodeId	proc getPeers(store: DhtPeerStore; infoHash: NodeId; noSeed = false;\n         now = epochTime()): seq[tuple[ip: string, port: uint16]]		938
+nim	expirePeers	cps/bittorrent/dht.html#expirePeers,DhtPeerStore,float	proc expirePeers(store: var DhtPeerStore; ttlSec: float)		946
+nim	addScrapeIp	cps/bittorrent/dht.html#addScrapeIp,string,string	proc addScrapeIp(bloom: var string; ip: string)		965
+nim	estimateScrape	cps/bittorrent/dht.html#estimateScrape,string	proc estimateScrape(bloom: string): float		976
+nim	mergeFilters	cps/bittorrent/dht.html#mergeFilters,DhtFilters,DhtFilters	proc mergeFilters(into: var DhtFilters; other: DhtFilters): bool		985
+nim	scrapeFilters	cps/bittorrent/dht.html#scrapeFilters,DhtPeerStore,NodeId	proc scrapeFilters(store: DhtPeerStore; infoHash: NodeId; now = epochTime()): DhtFilters		996
+nim	sampleInfohashes	cps/bittorrent/dht.html#sampleInfohashes,DhtPeerStore	proc sampleInfohashes(store: DhtPeerStore; now = epochTime()): DhtSamples		1007
+nimgrp	markfailed	cps/bittorrent/dht.html#markFailed-procs-all	proc		453

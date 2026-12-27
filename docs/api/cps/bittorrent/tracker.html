@@ -194,8 +194,10 @@
 </ul>
 <ul class="simple nested-toc-section">scrape
   <li><a class="reference" href="#scrape%2Cstring%2Carray%5B%2Cbyte%5D%2CNetworkRoute" title="scrape(announceUrl: string; infoHash: array[20, byte];
-       route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo]">scrape(announceUrl: string; infoHash: array[20, byte];
-       route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo]</a></li>
+       route: NetworkRoute = NetworkRoute(); publicEndpointsOnly = false): CpsFuture[
+    ScrapeInfo]">scrape(announceUrl: string; infoHash: array[20, byte];
+       route: NetworkRoute = NetworkRoute(); publicEndpointsOnly = false): CpsFuture[
+    ScrapeInfo]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">udpAnnounce
@@ -554,12 +556,13 @@
 <div id="scrape-procs-all">
   <div id="scrape,string,array[,byte],NetworkRoute">
   <dt><pre><span class="Keyword">proc</span> <a href="#scrape%2Cstring%2Carray%5B%2Cbyte%5D%2CNetworkRoute"><span class="Identifier">scrape</span></a><span class="Other">(</span><span class="Identifier">announceUrl</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">infoHash</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="DecNumber">20</span><span class="Other">,</span> <span class="Identifier">byte</span><span class="Other">]</span><span class="Other">;</span>
-            <span class="Identifier">route</span><span class="Other">:</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a> <span class="Other">=</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+            <span class="Identifier">route</span><span class="Other">:</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a> <span class="Other">=</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">publicEndpointsOnly</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
+    <a href="tracker.html#ScrapeInfo"><span class="Identifier">ScrapeInfo</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
+                  <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+                  <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Scrape by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.
+    Scrape by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries. For unconfirmed sources, publicEndpointsOnly checks the numeric destination before connecting, declines redirects and never bypasses a configured proxy.
 
   </dd>
 </div>

@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.4"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.5"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -287,6 +287,14 @@ accepts peers using ordinary node IDs.
   lookups. A zero `responses` count means there is no recent estimate.
   Fresh tracker scrapes suppress these requests, and estimates expire
   after ten minutes.
+- For a public torrent preview, call `service.scrapeDhtSwarm(infoHash)`
+  on the DHT executor. Pass the second routing key as `alternate` for a
+  verified hybrid. The lookup shares the service, combines filters across
+  replies and does not announce a peer. `observed` counts distinct IPs in
+  ordinary contact lists and can be nonzero even with no filter replies.
+  Exclude private hashes before calling. For an unconfirmed tracker URL,
+  `scrape(url, infoHash, route, publicEndpointsOnly = true)` restricts the
+  connection to public destinations.
 - Build an item with `immutableDhtItem(value)` or
   `signedDhtItem(value, seed, sequence, salt)`. A bencoded value can occupy
   at most 1,000 bytes. Mutable items use a 32-byte Ed25519 seed, an increasing
@@ -303,12 +311,18 @@ accepts peers using ordinary node IDs.
   hashes from its local peer store. For an opt-in index, call
   `let lease = service.openDhtSampleLease()`, then
   `await lease.sampleInfohashBatch(limit = 8)`. Opening the lease starts
-  ordinary DHT bootstrap. The caller schedules sampling. A batch can be
+  ordinary DHT bootstrap. To start without polling, use
+  `await lease.waitForSampleBootstrap()` and check `lease.active`.
+  The caller schedules sampling. A batch can be
   empty during bootstrap or cooldown, or while another query is active.
-  The lease returns up to 16 hashes per call. It drains unused hashes from
-  one reply before requesting another. Leases share the service's socket,
-  request budget and ten-second minimum between network samples. They
-  vary the target, sample recent contacts outside full routing buckets
+  The lease returns at most one packet's worth of hashes per call and
+  drains unused hashes from one reply before requesting another.
+  Leases share the service's socket and request budget. The default
+  minimum between network samples is ten seconds. An index with spare
+  capacity can opt into `minIntervalMs = 1000`. One sample may be in
+  flight per service. Faster polling preserves existing deadlines and
+  each node's advertised refresh interval. Leases vary the target,
+  sample recent contacts outside full routing buckets
   and can use a referral on a later request. A referral
   enters the routing table only after that endpoint answers. When all
   contacts are cooling down, the next maintenance tick can look for more.
@@ -331,8 +345,12 @@ Start the client, drain events, impose a deadline and call `stop()`
 if necessary. On `cekMetadataReady`, inspect `client.metainfo`. This
 outbound-only probe accepts public v1 metadata or the v1 side of a
 hybrid, with a 4 MiB metadata limit. It skips trackers, DHT announcements,
-gateway mapping, peer history and payload storage. A sampled hash alone
-cannot identify or authenticate a complete v2-only torrent.
+gateway mapping, peer history and payload storage. Up to two of the
+service's four lookup rounds can serve these background probes at once.
+A probe starts with three nearby nodes and can expand the search if
+a peer fails to deliver. Once discovery and all candidate connections
+are exhausted, the probe stops early. A sampled hash alone cannot
+identify or authenticate a complete v2-only torrent.
 
 ## Local discovery and trackerless seeding
 
@@ -843,12 +861,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.4` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.1.5` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.4` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.5` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.4` produces the prefix `-NC1140-`. The prefix alone cannot distinguish
+`1.1.5` produces the prefix `-NC1150-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent

@@ -62,6 +62,7 @@
   route*: NetworkRoute
   downloadDir*: string
   metadataOnly*: bool        ## Publish verified metainfo and stop before opening storage
+  publicTrackersOnly*: bool  ## Require public tracker endpoints for unconfirmed inputs.
   disableMagnetSources*: bool ## Skip automatic public HTTPS xs lookups, retaining BEP 9.
   enableWebTorrent*: bool    ## WebSocket tracker signaling and WebRTC DataChannels
   webTorrentIceServers*: seq[string] ## STUN URIs used only for active WebTorrent trackers.
@@ -177,6 +178,7 @@
 <li><a class="reference" href="#DhtPeerDials" title="DhtPeerDials = object
   attempts*, handshakes*: int">DhtPeerDials</a></li>
 <li><a class="reference" href="#DhtSampleLease" title="DhtSampleLease = ref object">DhtSampleLease</a></li>
+<li><a class="reference" href="#DhtScrapeUpdate" title="DhtScrapeUpdate = proc (estimate: DhtScrape) {.closure.}">DhtScrapeUpdate</a></li>
 <li><a class="reference" href="#DhtService" title="DhtService = ref object
   saveError*: string         ## Last cache failure, cleared by a successful save">DhtService</a></li>
 <li><a class="reference" href="#DiskResources" title="DiskResources = ref object">DiskResources</a></li>
@@ -618,11 +620,23 @@
 
 </ul>
 <ul class="simple nested-toc-section">sampleInfohashBatch
-  <li><a class="reference" href="#sampleInfohashBatch%2CDhtSampleLease%2Cint" title="sampleInfohashBatch(lease: DhtSampleLease; limit = 8): CpsFuture[seq[NodeId]]">sampleInfohashBatch(lease: DhtSampleLease; limit = 8): CpsFuture[seq[NodeId]]</a></li>
+  <li><a class="reference" href="#sampleInfohashBatch%2CDhtSampleLease%2Cint" title="sampleInfohashBatch(lease: DhtSampleLease; limit = 8;
+                    minIntervalMs = DefaultSampleIntervalMs): CpsFuture[
+    seq[NodeId]]">sampleInfohashBatch(lease: DhtSampleLease; limit = 8;
+                    minIntervalMs = DefaultSampleIntervalMs): CpsFuture[
+    seq[NodeId]]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">save
   <li><a class="reference" href="#save%2CDhtService" title="save(service: DhtService): CpsVoidFuture">save(service: DhtService): CpsVoidFuture</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">scrapeDhtSwarm
+  <li><a class="reference" href="#scrapeDhtSwarm%2CDhtService%2CNodeId%2Cint%2CDhtScrapeUpdate" title="scrapeDhtSwarm(service: DhtService; target: NodeId; alternate = default(NodeId);
+               timeoutMs = 5500; onUpdate: DhtScrapeUpdate = nil): CpsFuture[
+    DhtScrape]">scrapeDhtSwarm(service: DhtService; target: NodeId; alternate = default(NodeId);
+               timeoutMs = 5500; onUpdate: DhtScrapeUpdate = nil): CpsFuture[
+    DhtScrape]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">setFilePriorities
@@ -727,6 +741,10 @@
   <li><a class="reference" href="#validateTrackerTiers%2Cseq%5Bseq%5Bstring%5D%5D" title="validateTrackerTiers(tiers: seq[seq[string]]): bool">validateTrackerTiers(tiers: seq[seq[string]]): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">waitForSampleBootstrap
+  <li><a class="reference" href="#waitForSampleBootstrap%2CDhtSampleLease" title="waitForSampleBootstrap(lease: DhtSampleLease): CpsVoidFuture">waitForSampleBootstrap(lease: DhtSampleLease): CpsVoidFuture</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">wantedBytes
   <li><a class="reference" href="#wantedBytes%2CTorrentClient" title="wantedBytes(client: TorrentClient): int64">wantedBytes(client: TorrentClient): int64</a></li>
 
@@ -812,6 +830,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <span class="Identifier">route</span><span class="Operator">*</span><span class="Other">:</span> <a href="network_route.html#NetworkRoute"><span class="Identifier">NetworkRoute</span></a>
   <span class="Identifier">downloadDir</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">metadataOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Publish verified metainfo and stop before opening storage</span>
+  <span class="Identifier">publicTrackersOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>  <span class="Comment">## Require public tracker endpoints for unconfirmed inputs.</span>
   <span class="Identifier">disableMagnetSources</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Skip automatic public HTTPS xs lookups, retaining BEP 9.</span>
   <span class="Identifier">enableWebTorrent</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>    <span class="Comment">## WebSocket tracker signaling and WebRTC DataChannels</span>
   <span class="Identifier">webTorrentIceServers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## STUN URIs used only for active WebTorrent trackers.</span>
@@ -986,6 +1005,14 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     An explicit subscription for occasional BEP 51 samples on the service's CPS executor. Close it when discovery is no longer wanted.
+
+  </dd>
+</div>
+<div id="DhtScrapeUpdate">
+  <dt><pre><a href="client.html#DhtScrapeUpdate"><span class="Identifier">DhtScrapeUpdate</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">estimate</span><span class="Other">:</span> <a href="dht.html#DhtScrape"><span class="Identifier">DhtScrape</span></a><span class="Other">)</span> {.<span class="Identifier">closure</span>.}</pre></dt>
+  <dd>
+
+    Called on the service executor when a preview has new information.
 
   </dd>
 </div>
@@ -2155,12 +2182,13 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 </div>
 <div id="sampleInfohashBatch-procs-all">
   <div id="sampleInfohashBatch,DhtSampleLease,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sampleInfohashBatch%2CDhtSampleLease%2Cint"><span class="Identifier">sampleInfohashBatch</span></a><span class="Other">(</span><span class="Identifier">lease</span><span class="Other">:</span> <a href="client.html#DhtSampleLease"><span class="Identifier">DhtSampleLease</span></a><span class="Other">;</span> <span class="Identifier">limit</span> <span class="Other">=</span> <span class="DecNumber">8</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#sampleInfohashBatch%2CDhtSampleLease%2Cint"><span class="Identifier">sampleInfohashBatch</span></a><span class="Other">(</span><span class="Identifier">lease</span><span class="Other">:</span> <a href="client.html#DhtSampleLease"><span class="Identifier">DhtSampleLease</span></a><span class="Other">;</span> <span class="Identifier">limit</span> <span class="Other">=</span> <span class="DecNumber">8</span><span class="Other">;</span>
+                         <span class="Identifier">minIntervalMs</span> <span class="Other">=</span> <span class="Identifier">DefaultSampleIntervalMs</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span>
     <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">CatchableError</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
                    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Return up to min(limit, 16) candidate hashes, never torrent metadata. The caller must independently verify metadata and apply privacy policy. Empty when opening, busy, cooling down or out of eligible contacts and local announcements. Return unused hashes from the previous reply first. At most one request per call, one active batch per service and ten seconds between wire requests. A subsequent request can use a fresh referral. Only a matching reply can confirm the endpoint. Cancelling the returned future stops just this batch.
+    Return up to one packet's worth of candidate hashes, never torrent metadata. The caller must independently verify metadata and apply privacy policy. Empty when opening, busy, cooling down or out of eligible contacts and local announcements. Return unused hashes from the previous reply first. At most one request per call, one active batch per service and a service-wide minimum of one second between new requests. The default is ten seconds. Changing the pace never shortens a node's own refresh interval or a deadline already issued. A subsequent request can use a fresh referral. Only a matching reply can confirm the endpoint. Cancelling the returned future stops just this batch.
 
   </dd>
 </div>
@@ -2173,6 +2201,22 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
 
+
+  </dd>
+</div>
+
+</div>
+<div id="scrapeDhtSwarm-procs-all">
+  <div id="scrapeDhtSwarm,DhtService,NodeId,int,DhtScrapeUpdate">
+  <dt><pre><span class="Keyword">proc</span> <a href="#scrapeDhtSwarm%2CDhtService%2CNodeId%2Cint%2CDhtScrapeUpdate"><span class="Identifier">scrapeDhtSwarm</span></a><span class="Other">(</span><span class="Identifier">service</span><span class="Other">:</span> <a href="client.html#DhtService"><span class="Identifier">DhtService</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span>
+                    <span class="Identifier">alternate</span> <span class="Other">=</span> <span class="Identifier">default</span><span class="Other">(</span><a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">timeoutMs</span> <span class="Other">=</span> <span class="DecNumber">5500</span><span class="Other">;</span>
+                    <span class="Identifier">onUpdate</span><span class="Other">:</span> <a href="client.html#DhtScrapeUpdate"><span class="Identifier">DhtScrapeUpdate</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsFuture</span><span class="Other">[</span><a href="dht.html#DhtScrape"><span class="Identifier">DhtScrape</span></a><span class="Other">]</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span>
+                                <span class="Identifier">ReadDirEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">WriteDirEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Estimate one public swarm before joining it. Supply the verified second routing key for a hybrid. Call on the service executor. The caller must exclude private hashes. Zero responses means no BEP 33 estimate, even when ordinary get_peers replies supply an observed contact count. An optional nonblocking onUpdate receives interim estimates. Cancellation releases only this lookup. A disabled or proxied DHT returns no data without bootstrapping.
 
   </dd>
 </div>
@@ -2472,6 +2516,18 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Check an explicit public tracker edit, without resolving any host. Empty lists disable tracking. Empty tiers and malformed URLs are invalid.
+
+  </dd>
+</div>
+
+</div>
+<div id="waitForSampleBootstrap-procs-all">
+  <div id="waitForSampleBootstrap,DhtSampleLease">
+  <dt><pre><span class="Keyword">proc</span> <a href="#waitForSampleBootstrap%2CDhtSampleLease"><span class="Identifier">waitForSampleBootstrap</span></a><span class="Other">(</span><span class="Identifier">lease</span><span class="Other">:</span> <a href="client.html#DhtSampleLease"><span class="Identifier">DhtSampleLease</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+
 
   </dd>
 </div>

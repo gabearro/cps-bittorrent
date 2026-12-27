@@ -72,6 +72,7 @@ type
   DhtScrape* = object
     ## Estimates from the union of valid filters, deduplicated by IP.
     peers*, seeds*, responses*: int
+    observed*: int  ## Distinct IPs in a one-shot lookup's ordinary peer lists.
 
   DhtSamples* = object
     ## A single BEP 51 response. An empty sample can be a valid response.

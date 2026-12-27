@@ -107,6 +107,9 @@ const
   DhtInboxLimit = 128
   DhtBatchSize = 32
   DhtConcurrentRounds = 4
+  # Reserve room for ordinary peer discovery, previews and maintenance
+  # even when an index is chasing many unrelated hashes.
+  DhtMetadataRounds = DhtConcurrentRounds div 2
   DhtBucketRefreshSec = BucketRefreshInterval.float
   DhtRecentLimit = 4096
   LsdInboxLimit = 16
@@ -268,6 +271,7 @@ type
     recentByEndpoint: Table[string, DoublyLinkedNode[DhtNode]]
     sampleReplies, sampleFailures: int
     sampleCooldown: Table[string, float]
+    samplePruneAt: float
     sampleCall: DhtSampleCall
     sampleRefill: CpsVoidFuture  ## Owner of an exhausted sampling lease, consumed by maintenance.
     nextSample: MonoTime
@@ -284,7 +288,7 @@ type
     dhtSpinLock: SpinLock
     inbox: ref DatagramInbox
     lifecycle, persistence: AsyncMutex
-    slots: AsyncSemaphore
+    slots, metadataSlots: AsyncSemaphore
     stopSignal, ready, receiver, maintenance, idle: CpsVoidFuture
     subscribers: seq[CpsVoidFuture]
     closed, loaded: bool
@@ -320,6 +324,7 @@ type
     route*: NetworkRoute
     downloadDir*: string
     metadataOnly*: bool         ## Publish verified metainfo and stop before opening storage
+    publicTrackersOnly*: bool   ## Require public tracker endpoints for unconfirmed inputs.
     disableMagnetSources*: bool ## Skip automatic public HTTPS xs lookups, retaining BEP 9.
     enableWebTorrent*: bool     ## WebSocket tracker signaling and WebRTC DataChannels
     webTorrentIceServers*: seq[string] ## STUN URIs used only for active WebTorrent trackers.
@@ -478,6 +483,7 @@ type
   MetadataWindow = ref object
     sources: seq[MetadataSource]
     pending: seq[MetadataRequest]
+    probeRetry: CpsVoidFuture  # Resume a deferred index lookup on reject or disconnect.
     alternatesSent, alternatesActive: int
     wakeAt: float
     nextSource, nextPiece: int
@@ -937,23 +943,25 @@ proc newTorrentClient*(metainfo: TorrentMetainfo,
   result.applyPrivateProtocolGating()
   result.buildSelectedPiecesMask()
 
-proc newMagnetClient*(infoHash: array[20, byte],
-                      trackers: seq[string],
-                      displayName: string = "",
-                      config: ClientConfig = defaultConfig(),
-                      selectedFiles: seq[int] = @[]): TorrentClient =
-  ## Create a client from a magnet link (no metadata yet).
+proc initMagnetClient(infoHash: array[20, byte], trackers: seq[string],
+                      displayName: string, config: ClientConfig,
+                      selectedFiles: seq[int], probe: bool): TorrentClient =
   if config.overrideTrackers and not validateTrackerTiers(config.trackerTiers):
     raise newException(ValueError, "Invalid tracker list")
-  let extReg = clientExtensions(config, false)
+  var extReg = if probe: newExtensionRegistry() else: clientExtensions(config, false)
+  if probe: discard extReg.registerExtension(UtMetadataName)
+  # A probe never switches to payload traffic. Reserve a bounded queue
+  # for its metadata window and control messages instead of 512 events.
+  let capacity = if probe: 2 * MetadataRequestLimit else: PeerEventCapacity
 
   result = TorrentClient(
     config: config,
     state: csIdle,
     peerId: generatePeerId(),
     events: newAsyncChannel[ClientEvent](),  # Unbounded — must never block handlePeerEvent
-    peerEvents: newAsyncChannel[PeerEvent](PeerEventCapacity),
+    peerEvents: newAsyncChannel[PeerEvent](capacity),
     localExtensions: extReg,
+    metadataProbe: probe,
     metadataExchange: newMetadataExchange(infoHash),
     metadataWindow: MetadataWindow(),
     dhtEnabled: config.enableDht,
@@ -982,6 +990,14 @@ proc newMagnetClient*(infoHash: array[20, byte],
     for url in trackers:
       result.metainfo.announceList.add(@[url])
 
+proc newMagnetClient*(infoHash: array[20, byte],
+                      trackers: seq[string],
+                      displayName: string = "",
+                      config: ClientConfig = defaultConfig(),
+                      selectedFiles: seq[int] = @[]): TorrentClient =
+  ## Create a client from a magnet link (no metadata yet).
+  initMagnetClient(infoHash, trackers, displayName, config, selectedFiles, false)
+
 proc newDhtMetadataClient*(target: array[20, byte], cfg: ClientConfig): TorrentClient =
   ## Construct a short-lived, outbound-only BEP 9 lookup on an existing
   ## DHT service. Call start and enforce a deadline with stop. A nil client
@@ -1004,10 +1020,7 @@ proc newDhtMetadataClient*(target: array[20, byte], cfg: ClientConfig): TorrentC
     peerFilter: cfg.peerFilter, peerBans: cfg.peerBans,
     downloadBandwidth: cfg.downloadBandwidth, uploadBandwidth: cfg.uploadBandwidth,
     bandwidthPercent: cfg.bandwidthPercent)
-  result = newMagnetClient(target, @[], config = config)
-  result.metadataProbe = true
-  result.localExtensions = newExtensionRegistry()
-  discard result.localExtensions.registerExtension(UtMetadataName)
+  result = initMagnetClient(target, @[], "", config, @[], true)
 
 proc setMagnetPeers*(client: TorrentClient, hints: openArray[MagnetPeer]) =
   ## Restore x.pe hints when a magnet starts with cached, authenticated metadata.
@@ -1205,7 +1218,8 @@ proc newDhtService*(statePath = "", bootstrapNodes: seq[DhtNode] = @[],
     bootstrapNodes: bootstrapNodes, dhtNodeId: id,
     dhtRoutingTable: newRoutingTable(id), dhtRoutingTable6: newRoutingTable(id),
     lifecycle: newAsyncMutex(), persistence: newAsyncMutex(),
-    slots: newAsyncSemaphore(DhtConcurrentRounds))
+    slots: newAsyncSemaphore(DhtConcurrentRounds),
+    metadataSlots: newAsyncSemaphore(DhtMetadataRounds))
   initSpinLock(result.dhtSpinLock)
   result.resetDhtTransport()
 
@@ -1251,10 +1265,16 @@ proc sleepOrStop(client: TorrentClient, ms: int): CpsVoidFuture {.inline.} =
 # Extracted helpers — reduce duplication across the 4800+ line orchestrator.
 # ---------------------------------------------------------------------------
 
+proc exhaustedProbe(client: TorrentClient): bool {.inline.} =
+  # A metadata probe receives exactly one finite set of DHT referrals.
+  # An empty peer set can still be temporary while those replies arrive.
+  client.metadataProbe and client.dhtStop != nil and client.dhtStop.finished and
+    client.pendingPeers.len == 0 and client.peers.len == 0
+
 proc wakeDials(client: TorrentClient) {.inline.} =
-  if client.dialWake != nil and client.pendingPeers.len > 0 and
+  if client.dialWake != nil and (client.exhaustedProbe or (client.pendingPeers.len > 0 and
       client.halfOpenCount < MaxHalfOpen and
-      client.connectedPeerCount + client.halfOpenCount < client.config.maxPeers:
+      client.connectedPeerCount + client.halfOpenCount < client.config.maxPeers)):
     let wake = move(client.dialWake)
     if not wake.finished: wake.complete()
 
@@ -3433,6 +3453,8 @@ proc releaseMetadata(window: MetadataWindow, i: int, retry = true, failed: Metad
   dec req.source.inFlight
   if retry: window.nextPiece = req.piece
   window.pending.del(i)
+  if retry and window.probeRetry != nil and not window.probeRetry.finished:
+    window.probeRetry.complete()
 
 proc updateMetadataSource(window: MetadataWindow, key: string,
                           id: ExtensionId = 0, size = 0) =
@@ -6123,7 +6145,8 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
       # Capture the event and byte counts together. A magnet still fetching
       # metadata is a leecher even though its total size is unknown.
       params = client.trackerParams(swarm)
-      params.publicEndpointsOnly = route.exchanged or client.metainfo.sourceTrackerOnly(url)
+      params.publicEndpointsOnly = client.config.publicTrackersOnly or route.exchanged or
+        client.metainfo.sourceTrackerOnly(url)
       params.ipv6 = ipv6
       if client.pieceMgr != nil:
         params.downloaded = client.payloadBytesReceived
@@ -6249,7 +6272,8 @@ proc scrapeTracker(client: TorrentClient, route: TrackerRoute, permits: AsyncSem
     var data = ScrapeInfo()
     var error = ""
     try:
-      let request = scrape(url, client.swarmHash(swarm), route = client.config.route)
+      let request = scrape(url, client.swarmHash(swarm), route = client.config.route,
+                           publicEndpointsOnly = client.config.publicTrackersOnly)
       await waitAllOrSignal([request], TrackerTimeoutMs, route.interrupted)
       if not request.finished:
         request.cancel()
@@ -6468,7 +6492,11 @@ proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
         if attempts >= 8 or (getMonoTime() - sliceStart).inMicroseconds >= 2000:
           more = client.pendingPeers.len > 0 and client.hasPeerSlot
           break
-      if not more:
+      if client.exhaustedProbe:
+        # A failed dial or the last disconnected peer would otherwise
+        # occupy an index worker until its full wall-clock deadline.
+        client.stop()
+      elif not more:
         # Publish while still holding mtx so an address arriving between
         # the empty-queue check and the wait cannot lose its notification.
         wake = newCpsVoidFuture()
@@ -6479,6 +6507,7 @@ proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
           delay = min(delay, 250)
     finally:
       unlock(client.mtx)
+    if client.stopSignal.finished: return
     if more:
       # addPeer may send the first SYN inline. Yield between slices.
       await client.sleepOrStop(1)
@@ -6543,7 +6572,8 @@ proc stopTrackers(client: TorrentClient, params: AnnounceParams): CpsVoidFuture 
     var finalParams = params
     finalParams.infoHash = target.infoHash
     finalParams.trackerId = target.trackerId
-    finalParams.publicEndpointsOnly = target.exchanged or client.metainfo.sourceTrackerOnly(target.url)
+    finalParams.publicEndpointsOnly = client.config.publicTrackersOnly or target.exchanged or
+      client.metainfo.sourceTrackerOnly(target.url)
     closing.add(closeTracker(target.url, finalParams, downloaded and not target.completionSent,
       client.shutdownSignal))
   # Every route owns its deadline. Cancelling the CPS wrapper could skip
@@ -7503,6 +7533,7 @@ const
   DhtIterativeMaxRounds = 6
   DhtIterativeWidth = 2 * Alpha
   DhtRoundTimeoutMs = 1500
+  DhtPreviewReplyMs = 425
 
 proc dhtActive(client: TorrentClient): bool {.inline.} =
   client.state in {csDownloading, csSeeding} and client.dhtEnabled and
@@ -7753,6 +7784,7 @@ proc dhtRecvDrainLoop(client: DhtService): CpsVoidFuture {.cps.} =
     if client.dhtInbox.ready.isSet: await cpsYield()
 
 include "./private/dht_service.nim.inc"
+include "./private/dht_scrape.nim.inc"
 include "./private/dht_sampling.nim.inc"
 
 include "./private/upload_slots.nim.inc"

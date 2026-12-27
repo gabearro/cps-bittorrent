@@ -46,6 +46,17 @@ proc active*(lease: DhtSampleLease): bool =
   lease != nil and not lease.stopped.finished and not lease.service.closed and
     not lease.released.finished
 
+proc waitForSampleBootstrap*(lease: DhtSampleLease): CpsVoidFuture {.cps.} =
+  ## Wait for the first usable routes or the end of this subscription.
+  ## No sample is sent. Check active before starting the first batch.
+  if not lease.active: return
+  # A previous subscription may still be retiring the last socket.
+  # Only read ready after the lease has joined the new transport.
+  if not lease.joined.finished: await waitAll(lease.joined)
+  if lease.joined.hasError or not lease.joined.read(): return
+  while lease.active and not lease.service.ready.finished:
+    await waitAllOrSignal([lease.service.ready], 60_000, lease.stopped)
+
 proc close*(lease: DhtSampleLease): CpsVoidFuture =
   ## Stop this subscription immediately and join its cleanup. Other DHT
   ## subscribers remain active. Safe to repeat or cancel the returned wait.
@@ -54,11 +65,11 @@ proc close*(lease: DhtSampleLease): CpsVoidFuture =
   completionView(lease.released)
 
 const
-  SampleBatchLimit = 16
   SampleRemainderLimit = DhtPacketLimit div NodeIdLen
+  SampleBatchLimit = SampleRemainderLimit
   # Include both remote hashes and local announcements. Consuming a
-  # partial reply is not a network request and need not wait ten seconds.
-  SampleHashHistory = (SampleBatchLimit + SampleRemainderLimit) *
+  # partial reply is not a network request and need not wait for the wire.
+  SampleHashHistory = (DhtMaxSamples + SampleRemainderLimit) *
     (BucketRefreshInterval div SamplePeriodSec)
   SampleReferralLimit = 4 * K
 
@@ -146,7 +157,7 @@ proc sampleReferral(lease: DhtSampleLease, now: float): DhtNode =
     lease.referrals.delete(index)
     service.preferSample6 = not isIpv6(result.ip)
 
-proc beginSample(lease: DhtSampleLease, limit: int): tuple[
+proc beginSample(lease: DhtSampleLease, limit: int, minIntervalMs = DefaultSampleIntervalMs): tuple[
     call: DhtSampleCall, node: DhtNode, buffered: seq[NodeId]] =
   let service = lease.service
   let now = getMonoTime()
@@ -172,7 +183,8 @@ proc beginSample(lease: DhtSampleLease, limit: int): tuple[
     result.call.cancel.ensureShared()
     result.call.drained.ensureShared()
     service.sampleCall = result.call
-    service.nextSample = now + initDuration(seconds = SamplePeriodSec)
+    let interval = clamp(minIntervalMs, SamplePeriodSec * 1000, DhtMaxSampleInterval * 1000)
+    service.nextSample = now + initDuration(milliseconds = interval)
 
 proc finishBatch(lease: DhtSampleLease, call: DhtSampleCall, remote: DhtSamples,
                  limit: int): seq[NodeId] =
@@ -213,20 +225,23 @@ proc finishBatch(lease: DhtSampleLease, call: DhtSampleCall, remote: DhtSamples,
         lease.remainderAt = now
     lease.rememberHashes(result, now)
 
-proc sampleInfohashBatch*(lease: DhtSampleLease, limit = 8): CpsFuture[seq[NodeId]] =
-  ## Return up to min(limit, 16) candidate hashes, never torrent metadata.
+proc sampleInfohashBatch*(lease: DhtSampleLease, limit = 8,
+                          minIntervalMs = DefaultSampleIntervalMs): CpsFuture[seq[NodeId]] =
+  ## Return up to one packet's worth of candidate hashes, never torrent metadata.
   ## The caller must independently verify metadata and apply privacy policy.
   ## Empty when opening, busy, cooling down or out of eligible contacts and
   ## local announcements. Return unused hashes from the previous reply
   ## first. At most one request per call, one active batch per service and
-  ## ten seconds between wire requests. A subsequent request can use a
+  ## a service-wide minimum of one second between new requests. The default
+  ## is ten seconds. Changing the pace never shortens a node's own refresh
+  ## interval or a deadline already issued. A subsequent request can use a
   ## fresh referral. Only a matching reply can confirm the endpoint.
   ## Cancelling the returned future stops just this batch.
   if limit <= 0 or not lease.active or not lease.joined.finished or
       lease.joined.hasError or not lease.joined.read():
     return completedFuture(newSeq[NodeId]())
   let count = min(limit, SampleBatchLimit)
-  let (call, node, buffered) = lease.beginSample(count)
+  let (call, node, buffered) = lease.beginSample(count, minIntervalMs)
   if call == nil: return completedFuture(buffered)
   let view = newCpsFuture[seq[NodeId]]()
   view.ensureShared()

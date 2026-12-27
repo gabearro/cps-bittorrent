@@ -191,7 +191,7 @@ proc exercise(ip: string): CpsVoidFuture {.cps.} =
     doAssert disabled.len == 0
     var hashes = @[hashId(2), hashId(2), default(NodeId)]
     for i in 3..19: hashes.add(hashId(i))
-    let batch = lease.sampleInfohashBatch(limit = 1000)
+    let batch = lease.sampleInfohashBatch(limit = 16)
     let second = await lease.sampleInfohashBatch()
     doAssert second.len == 0
     let before = epochTime()
@@ -451,6 +451,70 @@ proc sampleChain(): CpsVoidFuture {.cps.} =
   doAssert service.dhtHealth().recentContacts == 0
   doAssert lease.remainder.len == 0 and lease.recentHashes.len == 0 and lease.referrals.len == 0
 
+proc indexPacing(): CpsVoidFuture {.cps.} =
+  let first = rootFor(Loopback, 51)
+  let second = rootFor(Loopback, 52)
+  let service = newDhtService(bindAddress = Loopback, bootstrapNodes = @[first.node])
+  let lease = service.openDhtSampleLease()
+  try:
+    let ready = lease.waitForSampleBootstrap()
+    let paused = service.openDhtSampleLease()
+    let abandoned = paused.waitForSampleBootstrap()
+    doAssert not ready.finished and not abandoned.finished
+    await paused.close()
+    await abandoned
+    doAssert not paused.active and lease.active and not ready.finished
+    await first.bootstrap()
+    await ready
+    doAssert service.dhtHealth.ready
+    await service.settled()
+    # Even an over-eager caller cannot start two batches within a second.
+    var hashes: seq[NodeId]
+    for i in 1..DhtMaxSamples: hashes.add(hashId(i))
+    let start = getMonoTime()
+    let batch = lease.sampleInfohashBatch(1000, minIntervalMs = 0)
+    let deadline = service.nextSample
+    doAssert deadline >= start + initDuration(seconds = 1)
+    doAssert deadline <= getMonoTime() + initDuration(seconds = 1)
+    await first.answer(hashes, 21600)
+    let found = await batch
+    doAssert found == hashes and found.len == 20
+    let key = peerKey(Loopback, first.node.port)
+    let refresh = service.sampleCooldown[key]
+    var next = second.node
+    next.lastSeen = epochTime()
+    doAssert service.dhtAddNode(next)
+    let other = service.openDhtSampleLease()
+    if getMonoTime() < deadline:
+      let blocked = await other.sampleInfohashBatch(50, minIntervalMs = 1)
+      doAssert blocked.len == 0 and service.nextSample == deadline
+    service.nextTick()
+    let standard = other.sampleInfohashBatch(12)
+    await second.answer(@[hashId(21)], 600)
+    let one = await standard
+    doAssert one == @[hashId(21)] and service.sampleCooldown[key] == refresh
+    doAssert service.nextSample >= start + initDuration(seconds = 10)
+    await other.close()
+    await service.settled()
+    # Park the index on its own permits. Foreground operations must
+    # still be able to acquire every global slot, even during cancellation.
+    for i in 0 ..< DhtMetadataRounds: doAssert service.metadataSlots.tryAcquire()
+    let stop = newCpsVoidFuture()
+    let parked = service.metadataRound(@[first.node], hashId(42), stop, DhtRequest(), nil)
+    await cpsSleep(10)
+    doAssert not parked.finished and service.slots.availablePermits == DhtConcurrentRounds
+    stop.complete()
+    let empty = await parked
+    doAssert empty.len == 0 and service.metadataSlots.availablePermits == 0
+    for i in 0 ..< DhtMetadataRounds: service.metadataSlots.release()
+    doAssert service.metadataSlots.availablePermits == DhtMetadataRounds
+  finally:
+    await lease.close()
+    await service.shutdown()
+    first.socket.close()
+    second.socket.close()
+  echo "PASS: full index sample, per-service pacing, endpoint deadlines and foreground reservation"
+
 proc runCases(): CpsVoidFuture {.cps.} =
   eligibility()
   contactWindow()
@@ -458,6 +522,7 @@ proc runCases(): CpsVoidFuture {.cps.} =
   refreshBuckets()
   await bootstrapChain()
   await sampleChain()
+  await indexPacing()
   await exercise(Loopback)
   await exercise("::1")
 

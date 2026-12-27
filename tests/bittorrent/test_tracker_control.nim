@@ -241,8 +241,13 @@ proc endpointGuard(): CpsVoidFuture {.cps.} =
   let tr = localTracker()
   let job = announce(tr.url, AnnounceParams(publicEndpointsOnly: true))
   await waitAll(job)
+  let http = scrape(tr.url, default(array[20, byte]), publicEndpointsOnly = true)
+  let udp = scrape("udp://127.0.0.1:49651", default(array[20, byte]), publicEndpointsOnly = true)
+  await waitAll([http, udp])
   tr.listener.close()
   doAssert job.hasError and "public address" in job.getError().msg
+  doAssert http.hasError and "public address" in http.getError().msg
+  doAssert udp.hasError and "public address" in udp.getError().msg
 
 checked(editLive())
 checked(removeDuringStart())

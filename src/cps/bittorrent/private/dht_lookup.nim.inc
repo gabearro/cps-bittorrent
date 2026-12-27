@@ -45,7 +45,7 @@ type
     found, remaining: int
 
   DhtRequest = ref object
-    noSeed, scrape, scrapeSent: bool
+    noSeed, scrape, scrapeSent, scrapeOnly: bool
     afterSeq, cas: int64
     item: DhtItem
     tokens: Table[string, string]
@@ -152,7 +152,9 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
             not request.portHints[index].hintActive(): continue
         # Some BEP 33 responders return only filters. Reserve the nearest
         # node for ordinary peers and sample at most one sibling per round.
-        let scrapeProbe = nodes.len == 1 or index == 1
+        # A standalone swarm check has no dials to feed. Ask all of its
+        # (smaller) batch for filters, including the closest responder.
+        let scrapeProbe = nodes.len == 1 or index == 1 or (request != nil and request.scrapeOnly)
         let probe = service.sendProbe(candidate, kind, target, request, scrapeProbe)
         if probe.reply != nil:
           if kind == dqGetPeers and request != nil and request.scrape and
@@ -161,7 +163,19 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
           probes.add(probe)
           replies.add(probe.reply)
       let streaming = kind == dqGetPeers and discovery != nil
-      if replies.len > 0:
+      let preview = request != nil and request.scrapeOnly
+      var shortened = false
+      if preview and replies.len > 1:
+        # Follow fast referrals before one silent node consumes the short
+        # preview budget. Still allow the full RTT on a slow route.
+        await waitAllOrSignal(replies, DhtPreviewReplyMs, stopped)
+        for reply in replies:
+          if reply.finished and not reply.hasError:
+            shortened = true
+            break
+        if not shortened and not stopped.finished:
+          await waitAllOrSignal(replies, DhtRoundTimeoutMs - DhtPreviewReplyMs, stopped)
+      elif replies.len > 0:
         let terminal = waitAllOrSignal(replies, DhtRoundTimeoutMs, stopped)
         if streaming and replies.len > 1 and not terminal.finished:
           # Keep the one original deadline and permit. A slow contact
@@ -178,8 +192,12 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
               discovery.offerContacts(target, answers)
         else:
           await terminal
-      if probes.len > 0 and not stopped.finished:
-        service.collectAnswers(probes, kind, true, answers)
+      if stopped.finished and preview:
+        # A preview can reach its overall deadline mid-round. Keep answers
+        # already received without penalizing nodes that had less time.
+        service.collectAnswers(probes, kind, false, answers)
+      elif probes.len > 0 and not stopped.finished:
+        service.collectAnswers(probes, kind, not shortened, answers)
         if kind == dqSampleInfohashes:
           # Only count actual completed network requests. Waiting for
           # bootstrap, cooling down and local cancellations are not failures.
@@ -344,6 +362,27 @@ proc finishLookup(client: TorrentClient, lookup: DhtLookup, target: NodeId,
   # must not suppress a retry, nor should one success skip its siblings.
   clock.published = published
 
+proc metadataRound(service: DhtService, nodes: seq[DhtNode], target: NodeId,
+                   stopped: CpsVoidFuture, request: DhtRequest,
+                   discovery: PeerDiscovery): CpsFuture[seq[DhtAnswer]] {.cps, nosinks.} =
+  # Take the background permit first. A queued metadata lookup holds no
+  # shared permit and gets another turn only after its siblings.
+  if stopped.finished: return @[]
+  let turn = service.metadataSlots.acquire()
+  if not turn.finished:
+    await waitAllOrSignal([turn], 600_000, stopped)
+    if not turn.finished:
+      turn.cancel()
+      await waitAll([turn])
+  if turn.hasError: return @[]
+  var batch: seq[DhtAnswer]
+  try:
+    if not stopped.finished:
+      batch = await service.dhtRound(nodes, dqGetPeers, target, stopped, request, discovery)
+  finally:
+    service.metadataSlots.release()
+  return batch
+
 proc dhtIterativeGetPeers(client: TorrentClient, infoHash: NodeId,
                           allowScrape: bool = true,
                           clock: DhtDiscoveryClock = nil): CpsFuture[int] {.cps, nosinks.} =
@@ -367,30 +406,61 @@ proc dhtIterativeGetPeers(client: TorrentClient, infoHash: NodeId,
       unlock(client.mtx)
   while client.dhtActive and lookup.candidates.len > 0 and round < DhtIterativeMaxRounds:
     inc round
-    let nodes = lookup.nextCandidates(infoHash)
+    # Background metadata searches often find the same peer at every
+    # nearby node. Start with alpha nodes, then widen on misses.
+    let width = if client.metadataProbe and round == 1: Alpha else: DhtIterativeWidth
+    let nodes = lookup.nextCandidates(infoHash, width)
     let request = DhtRequest(noSeed: preferDownloaders and client.state == csSeeding,
       scrape: lookup.scraping and (nodes.len > 1 or round == 1))
     discovery.remaining = MaxPendingPeers
-    let answers = await service.dhtRound(nodes, dqGetPeers, infoHash, client.dhtStop, request, discovery)
+    let pending = if client.metadataProbe:
+                    service.metadataRound(nodes, infoHash, client.dhtStop, request, discovery)
+                  else:
+                    service.dhtRound(nodes, dqGetPeers, infoHash, client.dhtStop, request, discovery)
+    let answers = await pending
     if request.scrapeSent:
       # Unsupported or silent nodes never update dhtFilterTimes. Pace
       # attempts separately so they still get ordinary discovery probes.
       pace.nextScrapeAt = getMonoTime() + initDuration(milliseconds = DhtScrapeRetryMs)
     if not client.dhtActive: break
-    if answers.len > 0:
+    var retry: CpsVoidFuture
+    var graceMs = 0
+    # offerContacts can have delivered every response during the round.
+    # Check the active request even when that leaves an empty batch.
+    let firstProbe = client.metadataProbe and round == 1
+    if answers.len > 0 or (firstProbe and discovery.found > 0):
       # Metadata can switch off DHT while a round is in flight. Serialize
       # both the announce and enqueue decisions with that transition.
       await lock(client.mtx)
       try:
-        discovery.acceptContacts(infoHash, answers)
+        if answers.len > 0: discovery.acceptContacts(infoHash, answers)
+        if firstProbe and lookup.candidates.len > 0 and
+            discovery.found < client.config.maxPeers and client.metadataWindow != nil and
+            client.metadataWindow.pending.len > 0:
+          # Only a real BEP 9 request earns a head start. Hold neither
+          # round permit during the wait. Rejects wake discovery early.
+          let age = max(0.0, epochTime() - client.metadataWindow.pending[0].sentAt)
+          graceMs = int(1000 * (MetadataAlternateSec - age))
+          if graceMs > 0:
+            retry = newCpsVoidFuture()
+            retry.ensureShared()
+            client.metadataWindow.probeRetry = retry
       finally:
         unlock(client.mtx)
+    if retry != nil:
+      await waitAllOrSignal([retry], graceMs, client.dhtStop)
     if client.metadataProbe and discovery.found >= client.config.maxPeers: break
   if client.metadataProbe:
     # One iterative search suffices. Leave the shared service while the
     # bounded outbound peer set finishes, without waiting to reannounce.
     client.signalDiscoveryStop()
-    if discovery.found == 0: client.stop()
+    # The only dial can fail while another DHT reply is still in flight.
+    # Recheck ownership under the same lock as connectLoop.
+    await lock(client.mtx)
+    try:
+      if client.exhaustedProbe: client.stop()
+    finally:
+      unlock(client.mtx)
   elif client.dhtActive:
     await lock(client.mtx)
     try:

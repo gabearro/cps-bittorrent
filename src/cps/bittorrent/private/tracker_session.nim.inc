@@ -67,7 +67,8 @@ proc removeTrackerRoute(client: TorrentClient, route: TrackerRoute): CpsVoidFutu
     var finalParams = client.stopParams()
     finalParams.infoHash = old.infoHash
     finalParams.trackerId = old.trackerId
-    finalParams.publicEndpointsOnly = old.exchanged or client.metainfo.sourceTrackerOnly(url)
+    finalParams.publicEndpointsOnly = client.config.publicTrackersOnly or old.exchanged or
+      client.metainfo.sourceTrackerOnly(url)
     let completed = client.trackerCompleted != nil and client.trackerCompleted.finished
     await closeTracker(url, finalParams, completed and not old.completionSent,
       client.shutdownSignal)

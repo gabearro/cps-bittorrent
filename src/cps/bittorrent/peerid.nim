@@ -13,7 +13,7 @@ import utils
 const
   ClientId* = "NC"
   cpsBtProduct {.strdefine.} = "NimCPS"
-  cpsBtVersion {.strdefine.} = "1.1.4"
+  cpsBtVersion {.strdefine.} = "1.1.5"
   ClientIdentification* = cpsBtProduct & "/" & cpsBtVersion
 
 func releaseNumbers(version: string): array[3, int] {.compileTime.} =

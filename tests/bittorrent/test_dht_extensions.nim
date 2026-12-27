@@ -512,6 +512,8 @@ proc featureRequests(): CpsVoidFuture {.cps.} =
   router.bindAddr(loopback, 0)
   let root = DhtNode(id: knownId(48), ip: loopback, port: router.localPort.uint16)
   let service = newDhtService(bindAddress = loopback, bootstrapNodes = @[root], features = restricted)
+  let disabled = await service.scrapeDhtSwarm(target)
+  doAssert disabled == DhtScrape() and service.subscribers.len == 0 and service.dhtSock == nil
   let lease = service.openDhtSampleLease()
   config.sharedDht = service
   config.dhtFeatures = DhtFeatures() # Shared service owns its policy.
@@ -565,9 +567,162 @@ proc featureRequests(): CpsVoidFuture {.cps.} =
     router.close()
   echo "PASS: standalone and shared DHT settings, seeder wire flags and explicit outbound sampling"
 
+proc collectPreview(log: ref seq[DhtScrape]): DhtScrapeUpdate =
+  result = proc(estimate: DhtScrape) = log[].add(estimate)
+
+proc checkSwarmPreview(): CpsVoidFuture {.cps.} =
+  let router = newUdpSocket()
+  router.bindAddr(loopback, 0)
+  let root = DhtNode(id: knownId(63), ip: loopback, port: router.localPort.uint16)
+  let service = newDhtService(bindAddress = loopback, bootstrapNodes = @[root])
+  let first = knownId(70)
+  let second = knownId(71)
+  try:
+    let updates = new(seq[DhtScrape])
+    let check = service.scrapeDhtSwarm(first, second, onUpdate = collectPreview(updates))
+    let ping = await router.recvFrom(4096)
+    let probe = decodeDhtMessage(ping.data)
+    doAssert probe.queryType == "ping"
+    doAssert router.trySendToAddr(encodePingResponse(probe.transactionId, root.id), loopback, ping.port)
+    var counts: DhtFilters
+    counts.peers.addScrapeIp("192.0.2.1")
+    counts.seeds.addScrapeIp("192.0.2.2")
+    var seen = 0
+    while seen < 2:
+      let packet = await router.recvFrom(4096)
+      let query = decodeDhtMessage(packet.data)
+      if query.queryType == "find_node":
+        doAssert router.trySendToAddr(encodeFindNodeResponse(query.transactionId, root.id, @[]),
+                                      loopback, packet.port)
+        continue
+      doAssert query.queryType == "get_peers" and query.scrape and not query.noSeed
+      doAssert query.infoHash == (if seen == 0: first else: second)
+      if seen == 1:
+        doAssert not check.finished and updates[].len == 1 and updates[][0].seeds == 1
+        counts.seeds.addScrapeIp("192.0.2.3")
+      let answer = encodeGetPeersResponse(query.transactionId, root.id, "token", filters = counts)
+      doAssert router.trySendToAddr(answer, loopback, packet.port)
+      inc seen
+    let lease = service.openDhtSampleLease()
+    let result1 = await check
+    doAssert result1.responses == 2 and result1.peers == 1 and result1.seeds == 2
+    doAssert updates[].len == 2 and updates[][^1] == result1
+    doAssert lease.active and service.subscribers.len == 1 and service.dhtHealth.ready
+    let plain = service.scrapeDhtSwarm(first)
+    let packet = await router.recvFrom(4096)
+    let query = decodeDhtMessage(packet.data)
+    doAssert query.queryType == "get_peers" and query.scrape # never announce_peer
+    let reply = encodeGetPeersResponse(query.transactionId, root.id, "token",
+      @[(ip: loopback, port: 6151'u16), (ip: loopback, port: 6152'u16)])
+    doAssert router.trySendToAddr(reply, loopback, packet.port)
+    let observed = await plain
+    doAssert observed.responses == 0 and observed.observed == 1
+    let interrupted = service.scrapeDhtSwarm(first)
+    let unanswered = await router.recvFrom(4096)
+    doAssert decodeDhtMessage(unanswered.data).queryType == "get_peers"
+    interrupted.cancel()
+    for i in 0 .. 99:
+      if service.subscribers.len == 1 and service.dhtHealth.pending == 0: break
+      await cpsSleep(5)
+    doAssert lease.active and service.subscribers.len == 1 and service.dhtHealth.pending == 0
+    let silent = newUdpSocket()
+    silent.bindAddr(loopback, 0)
+    doAssert service.dhtAddNode(DhtNode(id: knownId(65), ip: loopback,
+      port: silent.localPort.uint16, lastSeen: epochTime()))
+    let limited = service.scrapeDhtSwarm(first, timeoutMs = 400)
+    let fast = await router.recvFrom(4096)
+    let fastQuery = decodeDhtMessage(fast.data)
+    doAssert fastQuery.queryType == "get_peers" and fastQuery.scrape
+    doAssert router.trySendToAddr(encodeGetPeersResponse(fastQuery.transactionId, root.id,
+      "token", filters = counts), loopback, fast.port)
+    let partial = await limited
+    doAssert partial.responses == 1 and partial.seeds == 2 and partial.peers == 1
+    doAssert service.subscribers.len == 1 and service.dhtHealth.pending == 0
+    # Cold bootstrap nodes can give us several hops of referrals before
+    # anybody has the requested filters. Keep a silent sibling in the mix.
+    var hops = @[router]
+    for i in 1 .. 5:
+      let node = newUdpSocket()
+      node.bindAddr(loopback, 0)
+      hops.add(node)
+    let cold = service.scrapeDhtSwarm(first, timeoutMs = 3500)
+    for i in 0 .. 5:
+      let next = await withTimeout(hops[i].recvFrom(4096), 2200)
+      let request = decodeDhtMessage(next.data)
+      doAssert request.queryType == "get_peers" and request.scrape and request.infoHash == first
+      let id = if i == 0: root.id else: knownId(90 + i)
+      var referrals: seq[CompactNodeInfo]
+      if i < 5:
+        referrals.add(CompactNodeInfo(id: knownId(91 + i), ip: loopback,
+          port: hops[i + 1].localPort.uint16))
+      let response = encodeGetPeersResponse(request.transactionId, id, "token",
+        nodes = referrals, filters = (if i == 5: counts else: DhtFilters()))
+      doAssert hops[i].trySendToAddr(response, loopback, next.port)
+    let deep = await cold
+    silent.close()
+    for i in 1 .. 5: hops[i].close()
+    doAssert deep.responses == 1 and deep.seeds == 2 and deep.peers == 1
+    await lease.close()
+    let expired = await service.scrapeDhtSwarm(first, timeoutMs = 100)
+    doAssert expired == DhtScrape() and service.subscribers.len == 0 and service.dhtHealth.pending == 0
+  finally:
+    await service.shutdown()
+    router.close()
+  echo "PASS: one-shot DHT swarm checks, hybrid union, ordinary contacts and cancellation"
+
+proc checkPreviewReferral(): CpsVoidFuture {.cps.} =
+  # A cold bootstrap root supports ping and find_node but ignores get_peers.
+  # Its targeted referral should still finish a trackerless preview.
+  let router = newUdpSocket()
+  let second = newUdpSocket()
+  router.bindAddr(loopback, 0)
+  second.bindAddr(loopback, 0)
+  let root = DhtNode(id: knownId(107), ip: loopback, port: router.localPort.uint16)
+  let address = CompactNodeInfo(id: knownId(108), ip: loopback, port: second.localPort.uint16)
+  let service = newDhtService(bindAddress = loopback, bootstrapNodes = @[root])
+  let target = knownId(109)
+  try:
+    let check = service.scrapeDhtSwarm(target)
+    var requests = 0
+    var referred = false
+    while not referred:
+      let packet = await withTimeout(router.recvFrom(4096), 3000)
+      let query = decodeDhtMessage(packet.data)
+      let id = query.transactionId
+      case query.queryType
+      of "ping":
+        doAssert router.trySendToAddr(encodePingResponse(id, root.id), loopback, packet.port)
+      of "get_peers":
+        inc requests
+        doAssert requests == 1 and query.scrape and query.infoHash == target
+      of "find_node":
+        referred = query.targetId == target
+        let nodes = if referred: @[address] else: @[]
+        doAssert router.trySendToAddr(encodeFindNodeResponse(id, root.id, nodes), loopback, packet.port)
+      else: doAssert false, "unexpected query " & query.queryType
+    doAssert requests == 1
+    let packet = await withTimeout(second.recvFrom(4096), 1600)
+    let query = decodeDhtMessage(packet.data)
+    doAssert query.queryType == "get_peers" and query.scrape and query.infoHash == target
+    var counts: DhtFilters
+    counts.peers.addScrapeIp("192.0.2.1")
+    counts.seeds.addScrapeIp("192.0.2.2")
+    let reply = encodeGetPeersResponse(query.transactionId, address.id, "token", filters = counts)
+    doAssert second.trySendToAddr(reply, loopback, packet.port)
+    let estimate = await check
+    doAssert estimate.responses == 1 and estimate.seeds == 1 and estimate.peers == 1
+    doAssert service.subscribers.len == 0 and service.dhtHealth.pending == 0
+  finally:
+    await service.shutdown()
+    router.close()
+    second.close()
+  echo "PASS: a bootstrap node ignoring scrapes supplies a working preview referral"
+
 proc runAll(): CpsVoidFuture {.cps.} =
   featureReplies()
   await featureRequests()
+  await checkSwarmPreview()
+  await checkPreviewReferral()
   await portChecks()
   await exercise(loopback)
   await exercise("::1")

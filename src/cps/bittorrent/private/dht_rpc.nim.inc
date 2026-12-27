@@ -92,9 +92,10 @@ proc putDhtItem*(service: DhtService, item: DhtItem, cas = -1'i64): CpsFuture[Dh
     DhtRequest(afterSeq: -1, item: item, cas: cas))
 
 const
-  SamplePeriodSec = 10
+  SamplePeriodSec = 1
+  DefaultSampleIntervalMs = 10_000
   # Size this independently of the hash deduplication window. At the
-  # service rate a six-hour interval can cover 2160 different endpoints.
+  # fastest service rate a six-hour interval can cover 21600 endpoints.
   # Keep spare space for explicit requests. Never evict a live cooldown.
   DhtSampleCooldownLimit = DhtMaxSampleInterval div SamplePeriodSec + 128
 
@@ -102,7 +103,9 @@ proc claimSample(service: DhtService, key: string): bool =
   let now = epochTime()
   withSpinLock(service.dhtSpinLock):
     if service.sampleCooldown.getOrDefault(key) > now: return false
-    if service.sampleCooldown.len >= DhtSampleCooldownLimit:
+    if service.sampleCooldown.len >= DhtSampleCooldownLimit or
+        (service.sampleCooldown.len >= 256 and now >= service.samplePruneAt):
+      service.samplePruneAt = now + 60
       var expired: seq[string]
       for address, deadline in service.sampleCooldown:
         if deadline <= now: expired.add(address)

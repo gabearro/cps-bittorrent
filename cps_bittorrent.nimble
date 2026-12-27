@@ -1,4 +1,4 @@
-version = "1.1.4"
+version = "1.1.5"
 author = "Gabriel Arrouye"
 description = "BitTorrent client with DHT, uTP, trackers and disk storage for the CPS Nim runtime."
 license = "MIT"

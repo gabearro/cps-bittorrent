@@ -1026,6 +1026,10 @@
 <li><a class="reference external"
           data-doc-search-tag="dht: object DhtScrape" href="cps/bittorrent/dht.html#DhtScrape">dht: object DhtScrape</a></li>
           </ul></dd>
+<dt><a name="DhtScrapeUpdate" href="#DhtScrapeUpdate"><span>DhtScrapeUpdate:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: type DhtScrapeUpdate" href="cps/bittorrent/client.html#DhtScrapeUpdate">client: type DhtScrapeUpdate</a></li>
+          </ul></dd>
 <dt><a name="DhtService" href="#DhtService"><span>DhtService:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="client: type DhtService" href="cps/bittorrent/client.html#DhtService">client: type DhtService</a></li>
@@ -3964,7 +3968,11 @@
           </ul></dd>
 <dt><a name="sampleInfohashBatch" href="#sampleInfohashBatch"><span>sampleInfohashBatch:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
-          data-doc-search-tag="client: proc sampleInfohashBatch(lease: DhtSampleLease; limit = 8): CpsFuture[seq[NodeId]]" href="cps/bittorrent/client.html#sampleInfohashBatch%2CDhtSampleLease%2Cint">client: proc sampleInfohashBatch(lease: DhtSampleLease; limit = 8): CpsFuture[seq[NodeId]]</a></li>
+          data-doc-search-tag="client: proc sampleInfohashBatch(lease: DhtSampleLease; limit = 8;
+                    minIntervalMs = DefaultSampleIntervalMs): CpsFuture[
+    seq[NodeId]]" href="cps/bittorrent/client.html#sampleInfohashBatch%2CDhtSampleLease%2Cint">client: proc sampleInfohashBatch(lease: DhtSampleLease; limit = 8;
+                    minIntervalMs = DefaultSampleIntervalMs): CpsFuture[
+    seq[NodeId]]</a></li>
           </ul></dd>
 <dt><a name="sampleInfohashes" href="#sampleInfohashes"><span>sampleInfohashes:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3985,8 +3993,18 @@
 <dt><a name="scrape" href="#scrape"><span>scrape:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="tracker: proc scrape(announceUrl: string; infoHash: array[20, byte];
-       route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo]" href="cps/bittorrent/tracker.html#scrape%2Cstring%2Carray%5B%2Cbyte%5D%2CNetworkRoute">tracker: proc scrape(announceUrl: string; infoHash: array[20, byte];
-       route: NetworkRoute = NetworkRoute()): CpsFuture[ScrapeInfo]</a></li>
+       route: NetworkRoute = NetworkRoute(); publicEndpointsOnly = false): CpsFuture[
+    ScrapeInfo]" href="cps/bittorrent/tracker.html#scrape%2Cstring%2Carray%5B%2Cbyte%5D%2CNetworkRoute">tracker: proc scrape(announceUrl: string; infoHash: array[20, byte];
+       route: NetworkRoute = NetworkRoute(); publicEndpointsOnly = false): CpsFuture[
+    ScrapeInfo]</a></li>
+          </ul></dd>
+<dt><a name="scrapeDhtSwarm" href="#scrapeDhtSwarm"><span>scrapeDhtSwarm:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc scrapeDhtSwarm(service: DhtService; target: NodeId; alternate = default(NodeId);
+               timeoutMs = 5500; onUpdate: DhtScrapeUpdate = nil): CpsFuture[
+    DhtScrape]" href="cps/bittorrent/client.html#scrapeDhtSwarm%2CDhtService%2CNodeId%2Cint%2CDhtScrapeUpdate">client: proc scrapeDhtSwarm(service: DhtService; target: NodeId; alternate = default(NodeId);
+               timeoutMs = 5500; onUpdate: DhtScrapeUpdate = nil): CpsFuture[
+    DhtScrape]</a></li>
           </ul></dd>
 <dt><a name="scrapeFilters" href="#scrapeFilters"><span>scrapeFilters:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4899,6 +4917,10 @@
           data-doc-search-tag="ratelimit: proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture" href="cps/bittorrent/ratelimit.html#waitForBudget%2CBandwidthLimiter%2CDirection">ratelimit: proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture</a></li>
           <li><a class="reference external"
           data-doc-search-tag="ratelimit: proc waitForBudget(ticket: BandwidthReservation): CpsVoidFuture" href="cps/bittorrent/ratelimit.html#waitForBudget%2CBandwidthReservation">ratelimit: proc waitForBudget(ticket: BandwidthReservation): CpsVoidFuture</a></li>
+          </ul></dd>
+<dt><a name="waitForSampleBootstrap" href="#waitForSampleBootstrap"><span>waitForSampleBootstrap:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc waitForSampleBootstrap(lease: DhtSampleLease): CpsVoidFuture" href="cps/bittorrent/client.html#waitForSampleBootstrap%2CDhtSampleLease">client: proc waitForSampleBootstrap(lease: DhtSampleLease): CpsVoidFuture</a></li>
           </ul></dd>
 <dt><a name="waitingForReadCapacity" href="#waitingForReadCapacity"><span>waitingForReadCapacity:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"

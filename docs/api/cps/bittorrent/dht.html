@@ -120,7 +120,8 @@
   interval*, total*: int
   hashes*: seq[NodeId]">DhtSamples</a></li>
 <li><a class="reference" href="#DhtScrape" title="DhtScrape = object
-  peers*, seeds*, responses*: int">DhtScrape</a></li>
+  peers*, seeds*, responses*: int
+  observed*: int             ## Distinct IPs in a one-shot lookup's ordinary peer lists.">DhtScrape</a></li>
 <li><a class="reference" href="#NodeId" title="NodeId = array[20, byte]">NodeId</a></li>
 <li><a class="reference" href="#RoutingTable" title="RoutingTable = object
   ownId*: NodeId
@@ -605,7 +606,8 @@ Compare two values for equality.Compare two values using their inclusive protoco
 </div>
 <div id="DhtScrape">
   <dt><pre><a href="dht.html#DhtScrape"><span class="Identifier">DhtScrape</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">peers</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">seeds</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <span class="Identifier">peers</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">seeds</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">observed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>             <span class="Comment">## Distinct IPs in a one-shot lookup's ordinary peer lists.</span></pre></dt>
   <dd>
 
     Estimates from the union of valid filters, deduplicated by IP.
