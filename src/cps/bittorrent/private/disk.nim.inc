@@ -7,7 +7,12 @@ const
   MaxDiskPieces = 32
   MaxWriteBatch = 8
   MaxBatchBytes = 4 * 1024 * 1024
-  MaxDiskReads = 128
+  # Keep the original pressure threshold. A granted peer can send its
+  # advertised request window in one burst. Waiting entries are offsets
+  # and lengths only, with one active read and a separate payload budget.
+  DiskReadPressure = 128
+  MaxDiskReads = MaxUploadSlots * MaxQueuedUploads
+  DiskReadBurst = 4            # Keep short contiguous runs together on a shared drive.
   MaxPlaybackReads = 32
   ReadAheadBytes = 128 * 1024
   SharedWindowBytes = 2 * ReadAheadBytes
@@ -58,7 +63,16 @@ type
   DiskUpload = ref object
     peer: PeerConn
     index, offset, length: int
+    requestedAt: float
     cancelled: bool
+
+  UploadTurn = DoublyLinkedNode[Deque[DiskUpload]]
+  DiskUploads = object
+    # Each nonempty FIFO retains its peer. Identity, rather than address,
+    # keeps a reconnect independent of a read submitted by the old socket.
+    peers: Table[pointer, UploadTurn]
+    turns: DoublyLinkedList[Deque[DiskUpload]]
+    len, burst: int
 
   PlaybackTicket = ref object
     start: int64
@@ -76,7 +90,7 @@ type
     jobs: seq[DiskPiece]           # Bounded by both count and payload bytes.
     batch: seq[DiskPiece]
     writing: CpsFuture[BatchOutcome]
-    uploads: Deque[DiskUpload]
+    uploads: DiskUploads
     reading: CpsFuture[string]     # The head upload owns this read.
     playback: Deque[PlaybackTicket]
     playing: CpsFuture[string]
@@ -99,6 +113,106 @@ type
     sources: array[MaxRecentPieces, tuple[index: int, labels: seq[string]]]
     rates: array[4, DiskRate]
     started: MonoTime
+
+iterator items(uploads: DiskUploads): DiskUpload =
+  var turn = uploads.turns.head
+  while turn != nil:
+    for request in turn.value: yield request
+    turn = turn.next
+
+proc clear(uploads: var DiskUploads) =
+  reset(uploads)
+
+proc peekFirst(uploads: DiskUploads): DiskUpload {.inline.} =
+  uploads.turns.head.value.peekFirst()
+
+proc hasUploadRead(q: DiskQueue, peer: PeerConn): bool {.inline.} =
+  # A cancelled head still owns the submitted I/O, but no longer represents
+  # demand. Other cancellations are removed immediately.
+  if q == nil or q.uploads.len == 0: return false
+  let turn = q.uploads.peers.getOrDefault(cast[pointer](peer))
+  turn != nil and (turn.value.len > 1 or not turn.value.peekFirst().cancelled)
+
+proc canQueueDiskRead(q: DiskQueue, peer: PeerConn): bool =
+  if q == nil: return true
+  if q.uploads.len >= MaxDiskReads: return false
+  # A choked peer may still send allowed-fast requests. Keep the extra
+  # capacity for granted peers so two full windows can't choke the rest.
+  if peer.amChoking and q.uploads.len >= DiskReadPressure: return false
+  let turn = q.uploads.peers.getOrDefault(cast[pointer](peer))
+  peer.canAcceptUploadRequest(if turn == nil: 0 else: turn.value.len)
+
+proc addLast(uploads: var DiskUploads, request: DiskUpload) =
+  let key = cast[pointer](request.peer)
+  var turn = uploads.peers.getOrDefault(key)
+  if turn == nil:
+    turn = newDoublyLinkedNode(default(Deque[DiskUpload]))
+    uploads.peers[key] = turn
+    uploads.turns.add(turn)
+  turn.value.addLast(request)
+  inc uploads.len
+
+proc dropTurn(uploads: var DiskUploads, turn: UploadTurn, peer: PeerConn) =
+  if turn == uploads.turns.head: uploads.burst = 0
+  uploads.turns.remove(turn)
+  uploads.peers.del(cast[pointer](peer))
+
+proc discardReads(q: DiskQueue, peer: PeerConn) =
+  # A closed connection cannot consume a reply. Release the entire turn
+  # now, retaining only an in-flight head for finishRead to retire.
+  if q == nil or q.uploads.len == 0: return
+  let turn = q.uploads.peers.getOrDefault(cast[pointer](peer))
+  if turn == nil: return
+  dec q.uploads.len, turn.value.len
+  if q.reading != nil and turn == q.uploads.turns.head:
+    turn.value.peekFirst().cancelled = true
+    while turn.value.len > 1: discard turn.value.popLast()
+    inc q.uploads.len
+  else:
+    q.uploads.dropTurn(turn, peer)
+  q.wake.set()
+
+proc popFirst(uploads: var DiskUploads): DiskUpload =
+  # Rotate only when retiring a request. The head owns q.reading across
+  # cancellation, new arrivals, and storage fences until finishRead pops it.
+  let turn = uploads.turns.head
+  result = turn.value.popFirst()
+  dec uploads.len
+  if turn.value.len == 0:
+    uploads.dropTurn(turn, result.peer)
+  elif turn.next != nil:
+    inc uploads.burst
+    let following = turn.value.peekFirst()
+    if uploads.burst >= DiskReadBurst or following.index != result.index or
+        following.offset != result.offset + result.length:
+      uploads.turns.remove(turn)
+      uploads.turns.add(turn)
+      uploads.burst = 0
+  else:
+    uploads.burst = 0
+
+proc cancelRead(uploads: var DiskUploads, peer: PeerConn, index, offset, length: int,
+                reading: bool): bool =
+  let turn = uploads.peers.getOrDefault(cast[pointer](peer))
+  if turn == nil: return false
+  # Search only this connection's bounded FIFO. The only tombstone we
+  # need is the in-flight read, which still owns the file handles.
+  for i in 0 ..< turn.value.len:
+    let request = turn.value[i]
+    if request.cancelled or request.index != index or request.offset != offset or
+        request.length != length: continue
+    if reading and turn == uploads.turns.head and i == 0:
+      request.cancelled = true
+    else:
+      if i == 0:
+        discard turn.value.popFirst()
+      else:
+        for j in i + 1 ..< turn.value.len:
+          turn.value[j - 1] = move(turn.value[j])
+        discard turn.value.popLast()
+      dec uploads.len
+      if turn.value.len == 0: uploads.dropTurn(turn, peer)
+    return true
 
 proc newDiskQueue(limit, hashes: int, resources: DiskResources = nil): DiskQueue =
   result = DiskQueue(maxHashes: (if hashes > 0: min(hashes, 8) else: 2),

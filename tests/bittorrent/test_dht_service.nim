@@ -495,6 +495,148 @@ proc checkCacheSave(path: string): CpsVoidFuture {.cps.} =
 proc setAlternate(client: TorrentClient, second: NodeId) =
   for i, b in second: client.metainfo.info.infoHashV2[i] = b
 
+proc addContact(client: TorrentClient, n: int): PeerConn =
+  result = newPeerConn(Loopback, uint16(4100 + n), client.swarmHash(srPrimary),
+    client.peerId, client.peerEvents)
+  result.state = psActive
+  result.wasConnected = true
+  result.peerSupportsExtensions = true
+  discard result.extensions.registerExtension(UtPexName)
+  result.extensions.decodeExtHandshake("d1:md6:ut_pexi9eee")
+  client.setPeer(result.cachedAddr, result)
+  inc client.connectedPeerCount
+
+proc checkSeedPacing() =
+  let service = newDhtService(bindAddress = Loopback)
+  let client = service.torrent(4)
+  client.config.uploadSlots = 4
+  client.config.maxPeers = 40
+  client.config.enablePex = true
+  client.metadataExchange = nil
+  client.setAlternate(testId(5))
+  client.pieceMgr = newPieceManager(TorrentInfo(name: "test", totalLength: BlockSize,
+    pieceLength: BlockSize, pieces: repeat('x', 20)))
+  doAssert client.dhtLookupDelay(srPrimary) == 30_000
+  client.state = csSeeding
+  let first = client.addContact(1)
+  let second = client.addContact(2)
+  for i in 3..22: discard client.addContact(i)
+  doAssert not client.wantsSeedContacts(srPrimary) and client.wantsSeedContacts(srAlternate)
+  doAssert client.dhtLookupDelay(srPrimary) == 15_000
+  first.peerInterested = true
+  second.peerInterested = true
+  first.peerUploadOnly = true
+  second.peerBitfield = @[0x80'u8]
+  doAssert client.dhtLookupDelay(srPrimary) == 15_000
+  first.peerUploadOnly = false
+  second.peerBitfield = @[]
+  second.slotDraining = true
+  doAssert client.dhtLookupDelay(srPrimary) == 20_000
+  second.slotDraining = false
+  second.wasConnected = false
+  doAssert client.dhtLookupDelay(srPrimary) == 20_000
+  second.wasConnected = true
+  doAssert client.dhtLookupDelay(srPrimary) == 120_000
+  doAssert client.dhtLookupDelay(srAlternate) == 15_000
+  client.metainfo.announce = "https://tracker.example/announce"
+  doAssert not client.trackerlessPex
+  doAssert client.dhtLookupDelay(srAlternate) == 15_000
+  for i in 1..8:
+    client.pendingPeers.push(PendingPeer(port: i.uint16, swarm: srPrimary, source: srcDht))
+  doAssert client.dhtLookupDelay(srAlternate) == 15_000
+  first.peerInterested = false
+  doAssert client.dhtLookupDelay(srPrimary) == 60_000
+  client.config.maxPeers = client.connectedPeerCount
+  doAssert client.dhtLookupDelay(srPrimary) == 120_000
+  doAssert client.dhtLookupDelay(srAlternate) >= 60_000
+  var delays: HashSet[int]
+  for n in 1..15:
+    let ms = jitteredLookupDelay(15_000, testId(n), 6)
+    doAssert ms in 15_000..16_250 and ms == jitteredLookupDelay(15_000, testId(n), 6)
+    delays.incl(ms)
+  doAssert delays.len > 10
+  client.stop()
+  echo "PASS: seed lookups follow interested demand, hybrid route, queue capacity and stable jitter"
+
+proc checkPublication(): CpsVoidFuture {.cps.} =
+  let service = newDhtService(bindAddress = Loopback)
+  let client = service.torrent(9)
+  client.state = csSeeding
+  client.metadataExchange = nil
+  client.config.enablePex = true
+  let clock = DhtDiscoveryClock()
+  let nodes = [newLocalDht(), newLocalDht()]
+  let target = testId(9)
+  let tokens = DhtLookup()
+  doAssert service.setupDhtSocket()
+  service.receiver = service.dhtRecvDrainLoop()
+  try:
+    for i, node in nodes:
+      let contact = DhtNode(id: testId(40 + i), ip: Loopback,
+        port: node.socket.localPort.uint16, lastSeen: epochTime())
+      doAssert service.dhtAddNode(contact)
+      tokens.storageNodes.add(contact)
+      tokens.tokens[peerKey(contact.ip, contact.port)] = "retry"
+    client.finishLookup(DhtLookup(), target, clock)
+    doAssert clock.published[dpLocalV4].port == 0
+    # This IPv4-only socket cannot submit to the IPv6 loopback.
+    let failed = DhtLookup(storageNodes: @[DhtNode(ip: "::1", port: 6182)])
+    failed.tokens[peerKey("::1", 6182)] = "retry"
+    client.finishLookup(failed, target, clock)
+    doAssert clock.published[dpV6].port == 0
+    for attempt in 0..1:
+      if attempt == 1:
+        for i in 1..2: discard client.addContact(i)
+      let before = service.dhtTransIdCounter
+      let discovery = client.dhtIterativeGetPeers(target, clock = clock)
+      var scrapes = 0
+      for i, node in nodes:
+        let query = await node.nextRequest()
+        doAssert query.msg.queryType == "get_peers" and query.msg.noSeed == (attempt == 1)
+        if query.msg.scrape:
+          # Unsupported scrape, no values and no filters.
+          inc scrapes
+          node.reply(query, encodeGetPeersResponse(query.msg.transactionId, testId(40 + i), "token"))
+        else:
+          node.reply(query, encodeGetPeersResponse(query.msg.transactionId, testId(40 + i),
+            "token", peers = @[("203.0.113.8", 7111'u16)]))
+      let count = await discovery
+      doAssert count == 1 - attempt and scrapes == 1 - attempt
+      if attempt == 0:
+        for node in nodes:
+          let announced = await node.nextRequest()
+          doAssert announced.msg.queryType == "announce_peer" and announced.msg.seed
+      else:
+        doAssert service.dhtTransIdCounter == before + 2
+    let previous = clock.published[dpLocalV4]
+    doAssert previous.port == client.config.listenPort and previous.seed
+    doAssert clock.published[dpV6].port == 0 and clock.published[dpPublicV4].port == 0
+    doAssert not previous.publicationDue(target, previous.port, true,
+      previous.nextAt - initDuration(milliseconds = 1))
+    doAssert previous.publicationDue(target, previous.port, true, previous.nextAt)
+    doAssert previous.publicationDue(testId(8), previous.port, true, getMonoTime())
+    for step in 1..3:
+      if step == 1: inc client.config.listenPort
+      if step == 2: client.state = csDownloading
+      if step == 3: clock.published[dpLocalV4].nextAt = getMonoTime()
+      client.finishLookup(tokens, target, clock)
+      for node in nodes:
+        let sent = await node.nextRequest()
+        doAssert sent.msg.queryType == "announce_peer" and sent.msg.seed == (step == 1)
+        doAssert sent.msg.rawAnnouncePort == client.config.listenPort.int64
+    let retry = DhtDiscoveryClock()
+    client.config.listenPort = 0
+    client.finishLookup(tokens, target, retry)
+    doAssert retry.published[dpLocalV4].port == 0
+  finally:
+    client.stop()
+    service.dhtCleanup()
+    await service.receiver
+    service.receiver = nil
+    for node in nodes: node.socket.close()
+  service.checkIdle()
+  echo "PASS: ordinary discoveries and bounded scrapes, independent announce batches and immediate port/seed updates"
+
 proc checkSwarmRoutes(node: LocalDht, late: bool): CpsVoidFuture {.cps.} =
   let service = node.localService()
   let client = service.torrent(1)
@@ -534,6 +676,8 @@ proc checkSwarmRoutes(node: LocalDht, late: bool): CpsVoidFuture {.cps.} =
   service.checkIdle()
 
 proc runTests(path: string): CpsVoidFuture {.cps.} =
+  checkSeedPacing()
+  await checkPublication()
   await checkEarlyContacts(false)
   await checkEarlyContacts(true)
   await checkBusyClient()

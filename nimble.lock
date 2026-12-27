@@ -12,30 +12,30 @@
       }
     },
     "cps_runtime": {
-      "version": "2.1.2",
-      "vcsRevision": "d601c69f13c7de4fe99e8873778bddd2e7cb0fc3",
+      "version": "2.1.3",
+      "vcsRevision": "1555dfaab3b54fa63ed2b180d5333e124a743755",
       "url": "https://github.com/gabearro/cps-runtime",
       "downloadMethod": "git",
       "dependencies": [],
       "checksums": {
-        "sha1": "43905791fb3fc5badd1507be0e94a4e38f918f17"
+        "sha1": "260c51f74ab14fab09cd2ee376eb994581e566c0"
       }
     },
     "cps_tls": {
-      "version": "2.1.2",
-      "vcsRevision": "00b0224bd4f1624ca92728a5f6081caee8a7fee3",
+      "version": "2.1.3",
+      "vcsRevision": "bda4e54b992224d24ee81f772d4867d6e577161f",
       "url": "https://github.com/gabearro/cps-tls",
       "downloadMethod": "git",
       "dependencies": [
         "cps_runtime"
       ],
       "checksums": {
-        "sha1": "ee3224a40ef61815fb7a943483152feab8cef2c7"
+        "sha1": "f02bd530db6ba0f37f51af7c6679d570cf855aa5"
       }
     },
     "cps_quic": {
-      "version": "2.1.2",
-      "vcsRevision": "5ab83c206aa94bc37eeb6c29fee7231049d314dc",
+      "version": "2.1.3",
+      "vcsRevision": "c430d1627d984305ce51dc141abc627c46dad639",
       "url": "https://github.com/gabearro/cps-quic",
       "downloadMethod": "git",
       "dependencies": [
@@ -43,7 +43,7 @@
         "cps_tls"
       ],
       "checksums": {
-        "sha1": "77d802cea65525f397e297d1d9b06c69ec6ced24"
+        "sha1": "10be307f1093941ab0a1acd8162a7504d942ca5d"
       }
     },
     "zippy": {
@@ -57,8 +57,8 @@
       }
     },
     "cps_http": {
-      "version": "2.1.3",
-      "vcsRevision": "ba7148badaef0e4a5c99d823583d57bdf5ff4814",
+      "version": "2.1.4",
+      "vcsRevision": "bc6db1a9b8f9f5cff1b77401f9326f5f4617ca00",
       "url": "https://github.com/gabearro/cps-http",
       "downloadMethod": "git",
       "dependencies": [
@@ -69,7 +69,7 @@
         "zippy"
       ],
       "checksums": {
-        "sha1": "9c7f9f478a44705ab6e063f743e0cca8e9905554"
+        "sha1": "15dc0bc5ebe810e4aea6470ae9756d079f3148e5"
       }
     }
   },

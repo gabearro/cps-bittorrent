@@ -6,6 +6,12 @@ const
   KnownSeederTtlSec = 3600.0
   SeedRetryDelaySec = 60.0
   MaxRetiredSeeders = 512
+  UsefulPexGraceSec = 150.0  # Allow two ordinary BEP 11 updates.
+  SeedHalfOpen = 6
+  # Independent token buckets. A full roster must not spend the first
+  # live referral's credit. Only charge dials that actually started.
+  SeedBurst = [sdkExplore: 16, sdkReferral: 4, sdkSeed: 2]
+  SeedSpacingMs = [sdkExplore: 1250, sdkReferral: 400, sdkSeed: 15000]
 
 proc trackerlessPex(client: TorrentClient): bool =
   if not client.config.enablePex or client.isPrivate or client.config.metadataOnly or
@@ -25,6 +31,10 @@ proc usablePex(peer: PeerConn): bool {.inline.} =
     not peer.slotDraining and not peer.commands.isClosed and peer.peerSupportsExtensions and
     peer.extensions.localId(UtPexName) != 0 and peer.extensions.remoteId(UtPexName) != 0
 
+proc usefulPex(peer: PeerConn, now: float): bool {.inline.} =
+  peer.lastUsefulPexAt > 0 and now >= peer.lastUsefulPexAt and
+    now - peer.lastUsefulPexAt < UsefulPexGraceSec and peer.usablePex
+
 proc wantsSeedContacts(client: TorrentClient, swarm: SwarmRoute): bool =
   if client.state != csSeeding or client.config.maxPeers <= 0 or not client.trackerlessPex: return false
   # Even a one-slot client may ask for seeds when completely isolated.
@@ -37,12 +47,115 @@ proc wantsSeedContacts(client: TorrentClient, swarm: SwarmRoute): bool =
       if missing == 0: return false
   true
 
-proc deferKnownSeed(client: TorrentClient, key: string, now = epochTime()): bool =
+proc seedOnlyHint(candidate: PendingPeer): bool {.inline.} =
+  # Only trust the flag on this referral. Historical endpoint flags may
+  # belong to a different connection, port mapping or swarm.
+  (candidate.pexFlags and uint8(pexSeedOnly)) != 0
+
+proc dialKind(p: PendingPeer): SeedDialKind {.inline.} =
+  if p.seedOnlyHint: sdkSeed
+  elif p.downloaderHint or p.recentReferral or p.roster == prSample: sdkReferral
+  else: sdkExplore
+
+proc seedBudgetWait(client: TorrentClient, kind: SeedDialKind, now: MonoTime,
+                    reserve = 0): int =
+  if client.halfOpenCount >= SeedHalfOpen + (if kind == sdkReferral: 2 else: 0): return 1000
+  if client.nextSeedDial[kind] <= now: return 0
+  let credit = (SeedBurst[kind] - 1 - reserve) * SeedSpacingMs[kind]
+  max(0, (client.nextSeedDial[kind] - now).inMilliseconds.int - credit)
+
+proc spareReferralWait(client: TorrentClient, now: MonoTime): int =
+  # Let the rest of a second roster borrow idle capacity. Never spend the
+  # last two referral credits or compete when several dials are pending.
+  if client.halfOpenCount >= SeedHalfOpen div 2: return high(int)
+  client.seedBudgetWait(sdkReferral, now, reserve = 2)
+
+proc preferredSeedDial(client: TorrentClient, now = getMonoTime()): int =
+  # Never infer demand from a missing flag byte. Preserve BEP 40 and FIFO
+  # within each group and the first contacts of an isolated swarm.
+  let first {.cursor.} = client.pendingPeers[0]
+  let reserved = client.rendezvousSlots.len > 0
+  if not reserved and (client.pendingPeers.len == 1 or first.source == srcManual or
+      first.tcpOnly or client.isPrivate): return 0
+  # A depleted bucket must not stall the other classes. Compute the waits
+  # once per class, even if the heap contains hundreds of endpoints.
+  var waits: array[SeedDialKind, int]
+  for kind in SeedDialKind: waits[kind] = client.seedBudgetWait(kind, now)
+  if not reserved and waits[first.dialKind] == 0 and (first.recentReferral or
+      (first.seedOnlyHint and client.wantsSeedContacts(first.swarm))): return 0
+  let boostedDelay = min(waits[sdkReferral], waits[sdkExplore])
+  let rosterDelay = min(waits[sdkExplore], client.spareReferralWait(now))
+  # Sample a new batch before spending the rest of the exploration
+  # budget on an old tracker roster. Never skip the head twice in a row.
+  let exploreNew = not client.lastExploredFresh and client.seedExploredThrough > 0 and
+    client.nextPendingOrder > client.seedExploredThrough and client.pendingPeers.len > SeedHalfOpen
+  template rank(p: PendingPeer): tuple[waitMs, tier: int] =
+    (if p.source == srcManual or p.tcpOnly: (0, 0)
+     elif p.seedOnlyHint: (waits[sdkSeed], 6)
+     elif p.recentReferral: (boostedDelay, 1)
+     elif p.downloaderHint: (waits[sdkReferral], 2)
+     elif p.roster == prSample: (boostedDelay, 3)
+     elif p.roster == prBacklog: (rosterDelay, 5)
+     elif exploreNew and p.order > client.seedExploredThrough: (waits[sdkExplore], 4)
+     else: (waits[sdkExplore], 5))
+  result = -1
+  var best: tuple[waitMs, tier: int]
+  for i in 0 ..< client.pendingPeers.len:
+    let candidate {.cursor.} = client.pendingPeers[i]
+    if reserved:
+      # An exact match can join its introduction without a budget wait.
+      # Rank every other dial normally within the remaining capacity.
+      if not client.fitsRendezvous(candidate.key, candidate.ip, candidate.tcpOnly): continue
+      for slot in client.rendezvousSlots:
+        if slot.key == candidate.key: return i
+    let score = rank(candidate)
+    if result < 0 or score < best:
+      best = score
+      result = i
+      continue
+    if score != best: continue
+    let current {.cursor.} = client.pendingPeers[result]
+    let better = if score[1] == 4 and candidate.priority == current.priority:
+                   candidate.order > current.order
+                 else: candidate < current
+    if better: result = i
+
+proc seedDialPlan(client: TorrentClient, candidate: PendingPeer,
+                  now: MonoTime): tuple[budget: SeedDialKind, waitMs: int] =
+  # Bootstrap promptly. Once established, keep learning new endpoints even
+  # when speculative SYNs and failed handshakes need to slow down. Manual
+  # peers, reserved introductions and a working route's retry take priority.
+  result.budget = candidate.dialKind
+  if client.state != csSeeding or candidate.source == srcManual or candidate.tcpOnly or
+      client.metadataWindow != nil or client.layerExchange != nil: return
+  for slot in client.rendezvousSlots:
+    if slot.key == candidate.key: return
+  result.waitMs = client.seedBudgetWait(result.budget, now)
+  # A boost may accelerate admission, never delay it. Capture the chosen
+  # bucket before the dial changes the half-open count.
+  if result.waitMs > 0 and (candidate.recentReferral or candidate.roster == prSample):
+    let ordinaryDelay = client.seedBudgetWait(sdkExplore, now)
+    if ordinaryDelay < result.waitMs:
+      result = (sdkExplore, ordinaryDelay)
+  elif result.waitMs > 0 and candidate.roster == prBacklog:
+    let spare = client.spareReferralWait(now)
+    if spare < result.waitMs: result = (sdkReferral, spare)
+
+proc recordSeedDial(client: TorrentClient, candidate: PendingPeer, now: MonoTime,
+                    kind = candidate.dialKind) =
+  if candidate.source == srcManual or candidate.tcpOnly: return
+  client.nextSeedDial[kind] = max(now, client.nextSeedDial[kind]) +
+    initDuration(milliseconds = SeedSpacingMs[kind])
+  if kind == sdkExplore:
+    client.lastExploredFresh = candidate.order > client.seedExploredThrough
+    client.seedExploredThrough = client.nextPendingOrder
+
+proc deferKnownSeed(client: TorrentClient, key: string, now = epochTime(), freshHint = false): bool =
   if client.state != csSeeding or client.knownSeeders.len == 0: return false
   client.knownSeeders.withValue(key, retired):
     let age = now - retired[].time
     if age >= 0 and age < SeedRetryDelaySec: return true
-    if age >= 0 and age < KnownSeederTtlSec and not client.wantsSeedContacts(retired[].swarm):
+    if not freshHint and age >= 0 and age < KnownSeederTtlSec and not client.wantsSeedContacts(retired[].swarm):
       return true
     client.knownSeeders.del(key)
 
@@ -53,7 +166,7 @@ proc expireSeedHistory(client: TorrentClient, now: float) =
   for key in stale: client.knownSeeders.del(key)
 
 proc rememberRetiredSeed(client: TorrentClient, peer: PeerConn, now: float) =
-  if client.knownSeeders.len >= MaxRetiredSeeders:
+  if client.knownSeeders.len >= MaxRetiredSeeders and peer.cachedAddr notin client.knownSeeders:
     var oldestKey = ""
     var oldest = Inf
     for key, retired in client.knownSeeders:
@@ -63,9 +176,17 @@ proc rememberRetiredSeed(client: TorrentClient, peer: PeerConn, now: float) =
     client.knownSeeders.del(oldestKey)
   client.knownSeeders[peer.cachedAddr] = (now, client.swarmFor(peer.infoHash))
 
-proc wakeSeedDiscovery(client: TorrentClient, swarm: SwarmRoute) =
+proc wakeSeedDiscovery(client: TorrentClient, swarm: SwarmRoute, lostDemand = false, completed = false) =
   # This is a one-shot, per-swarm wake. The DHT worker enforces its normal
   # minimum interval even when many connections close in the same batch.
-  if client.dhtRefresh[swarm] != nil and not client.dhtRefresh[swarm].finished and
-      client.wantsSeedContacts(swarm):
-    client.dhtRefresh[swarm].complete()
+  let wake = client.dhtRefresh[swarm]
+  if wake == nil or wake.finished or client.state != csSeeding or client.isPrivate: return
+  if not completed and not client.wantsSeedContacts(swarm):
+    if not lostDemand: return
+    for key in client.peerKeysCached:
+      let p = client.peers.getOrDefault(key)
+      if p != nil and p.state == psActive and p.wasConnected and not p.slotDraining and
+          not p.commands.isClosed and p.peerInterested and
+          not p.peerUploadOnly and p.markedSeedAt == 0 and client.swarmFor(p.infoHash) == swarm:
+        return
+  wake.complete()

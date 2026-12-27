@@ -108,6 +108,8 @@ proc adoptWebPeer(client: TorrentClient, session: WebSession, p: WebPending): bo
   client.setPeer(key, peer)
   inc client.halfOpenCount
   client.webHandshakes[key] = (p.remote, peer.connGeneration)
+  peer.timeline.channelAt = epochTime()
+  client.appendPeerEvent(peer.webEvent(true))
   p.phase = wpTransferred
   discard peer.runWebTorrent(stream.AsyncStream, p.remote)
   true
@@ -152,6 +154,21 @@ proc awaitWebPeer(client: TorrentClient, session: WebSession,
     # A stop, route edit or incoming-policy change is not a network failure.
     if pending.phase != wpRetired and client.eligibleWebSetup(session, pending):
       inc client.webCounters.failed
+      # Only matched signaling concerns a peer. An unclaimed outgoing
+      # offer expiring is routine. Never expose candidate addresses, SDP,
+      # offer IDs, tracker URLs or exception text from failed negotiations.
+      if pending.phase in {wpAnswering, wpNegotiating}:
+        let failure = PeerRecord(timestamp: epochTime(), transport: "WebRTC",
+          source: (if pending.incoming: "Incoming" else: "Outgoing"),
+          phase: (if pending.phase == wpAnswering: "Signaling" else: "Data channel setup"),
+          detail: (if pending.phase == wpAnswering: "Could not answer WebTorrent offer"
+                   else: "WebRTC connection failed"))
+        await lock(client.mtx)
+        try:
+          if client.eligibleWebSetup(session, pending):
+            client.appendPeerEvent(failure)
+        finally:
+          unlock(client.mtx)
 
 proc pruneWeb(session: WebSession) =
   for i in countdown(session.pending.high, 0):
@@ -261,7 +278,13 @@ proc webTransportBusy(client: TorrentClient, session: WebSession): bool =
     if pending.phase in {wpAnswering, wpNegotiating, wpOpen}: return true
   for key in client.peerKeysCached:
     let peer = client.peers.getOrDefault(key)
-    if peer != nil and peer.transport == ptWebRtc and peer.state != psDisconnected: return true
+    if peer == nil or peer.transport != ptWebRtc or peer.state == psDisconnected: continue
+    # An idle confirmed seed cannot consume our uploads. It can coexist
+    # with the single spare offer batch after the tracker's minimum.
+    if client.state == csSeeding and peer.wasConnected and peer.state == psActive and
+        not peer.peerInterested and (peer.peerUploadOnly or peer.markedSeedAt > 0) and
+        not peer.hasPendingUpload: continue
+    return true
 
 proc takeWebRetry(client: TorrentClient, session: WebSession, now, due: int64): bool =
   if session.retryAt == 0 or now < session.retryAt: return false

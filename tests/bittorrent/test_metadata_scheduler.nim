@@ -79,7 +79,7 @@ proc take(peer: PeerConn, kind = mtRequest): auto =
 proc checkBounds(tc: TorrentClient) =
   let window = tc.metadataWindow
   if window == nil: return
-  doAssert window.pending.len <= MetadataRequestLimit
+  doAssert window.pending.len + window.alternatesActive <= MetadataRequestLimit
   var seen: HashSet[int]
   for req in window.pending:
     doAssert not seen.containsOrIncl(req.piece)
@@ -88,7 +88,7 @@ proc checkBounds(tc: TorrentClient) =
   for source in window.sources:
     doAssert source.inFlight in 0 .. MetadataPerPeer
     count += source.inFlight
-  doAssert count == window.pending.len
+  doAssert count == window.pending.len + window.alternatesActive
 
 discard getEventLoop()
 let root = createTempDir("cps-metadata-", "")
@@ -209,6 +209,93 @@ try:
     tc.releaseTransfers()
     doAssert tc.metadataWindow == nil
     echo "PASS: rejects, disconnects and disabled extensions release only their own requests"
+
+  block alternateWake:
+    let info = sampleInfo()[0 .. ^2] & "7:privatei1ee"
+    let tc = magnet(info, root)
+    let original = tc.connect(5813)
+    original.source = srcPex
+    let helper = tc.connect(5814)
+    helper.source = srcTracker
+    let wait = tc.waitForRefresh()
+    let wake = tc.requestWake
+    tc.announce(original, info.len)
+    doAssert original.take().piece == 0 and not wake.finished
+    let window = tc.metadataWindow
+    let at = window.pending[0].sentAt + MetadataAlternateSec
+    tc.announce(helper, info.len)
+    doAssert wake.finished and window.wakeAt == at
+    runCps(wait)
+    tc.refreshRequests(at - 0.1)
+    doAssert helper.commands.len == 0
+    tc.refreshRequests(at)
+    doAssert helper.take().piece == 0 and window.alternatesActive == 1
+    tc.checkBounds()
+    tc.refreshRequests(at + MetadataAlternateSec)
+    doAssert helper.commands.len == 0 and original.commands.len == 0
+    tc.message(helper, encodeMetadataData(0, info.len, info))
+    doAssert tc.rawInfoDict == info and tc.isPrivate and tc.metadataWindow == nil
+    doAssert original.commands.isClosed and window.pending.len == 0
+    doAssert window.alternatesActive == 0 and window.sources[0].retryAt == 0
+    tc.releaseTransfers()
+    echo "PASS: a new provider wakes BEP 9, wins a bounded backup and enforces private discovery"
+
+  block originalWins:
+    let info = sampleInfo()
+    for failure in 0 .. 4:
+      let tc = magnet(info, root)
+      let a = tc.connect(5815)
+      let b = tc.connect(5816)
+      let c = tc.connect(5817)
+      tc.announce(a, info.len)
+      tc.announce(b, info.len)
+      tc.announce(c, info.len + 1)
+      let window = tc.metadataWindow
+      let at = window.pending[0].sentAt + MetadataAlternateSec
+      tc.refreshRequests(at)
+      doAssert a.take().piece == 0 and b.take().piece == 0
+      tc.message(c, encodeMetadataData(0, info.len, info))
+      doAssert window.alternatesActive == 1
+      case failure
+      of 0: tc.message(b, encodeMetadataReject(0))
+      of 1: tc.message(b, encodeMetadataData(0, info.len, repeat('z', info.len)))
+      of 2: tc.send(b, PeerEvent(kind: pekDisconnected))
+      of 3: tc.announce(b, info.len, enabled = false)
+      else: discard
+      tc.refreshRequests(at + MetadataAlternateSec)
+      doAssert c.commands.len == 0 and window.alternatesSent == 1
+      tc.checkBounds()
+      tc.message(a, encodeMetadataData(0, info.len, info))
+      doAssert tc.rawInfoDict == info and window.pending.len == 0
+      doAssert window.sources[0].retryAt == 0 and window.alternatesActive == 0
+      tc.message(b, encodeMetadataReject(0))
+      doAssert tc.rawInfoDict == info
+      tc.releaseTransfers()
+    echo "PASS: slow originals survive corrupt, unsolicited, disabled and disconnected alternates"
+
+  block alternateBounds:
+    for pieces in [4, MetadataRequestLimit - 1]:
+      let info = sampleInfo(pieces - 1)
+      let tc = magnet(info, root)
+      var peers: seq[PeerConn]
+      for i in 0 .. 5:
+        peers.add(tc.connect(uint16(5900 + i)))
+        tc.announce(peers[^1], info.len)
+      let window = tc.metadataWindow
+      let first = window.pending[0].source
+      let sent = window.pending[^1].sentAt
+      tc.refreshRequests(sent + MetadataAlternateSec)
+      tc.checkBounds()
+      doAssert window.alternatesActive == min(MetadataAlternateLimit, MetadataRequestLimit - pieces)
+      let backup = window.pending[0].alternate
+      doAssert backup != nil
+      tc.refreshRequests(sent + MetadataTimeoutSec)
+      tc.checkBounds()
+      doAssert first.inFlight == 0 and first.retryAt > sent + MetadataTimeoutSec
+      doAssert window.pending[0].source == backup and backup.retryAt == 0
+      doAssert window.alternatesActive == 0 and window.alternatesSent <= MetadataAlternateLimit
+      tc.releaseTransfers()
+    echo "PASS: alternate ownership honors request caps and independent timeout deadlines"
 
   block timeoutHandoff:
     let info = sampleInfo()

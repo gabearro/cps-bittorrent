@@ -23,7 +23,8 @@ That keeps protocol helpers testable without joining a public swarm.
 | `webseed`, `private/http_redirect.nim` | File mirrors, HTTP seed scripts and redirect rules |
 | `dht`, `dht_cache`, `private/dht_*.nim.inc` | KRPC codecs, routing, items, samples, shared lookups and persistence |
 | `private/seeding.nim.inc` | Super-seeding offers and share-mode demand |
-| `private/seed_discovery.nim.inc` | Live PEX contacts for trackerless public seeds |
+| `private/seed_discovery.nim.inc` | Seed discovery, dial pacing and retention of useful PEX contacts |
+| `private/pex_transport.nim.inc` | Per-source transport hints and withdrawal on disconnect |
 | `utp`, `utp_stream` | uTP packet and stream transport |
 | `extensions`, `metadata`, `pex` | Extension protocol, metadata, and peer exchange |
 | `mse` | Message-stream encryption |
@@ -339,8 +340,17 @@ active uploads, relays and sole providers of needed pieces.
 
 The disk pipeline admits at most 32 pieces per transfer and reserves space
 for one full piece. Batch up to eight writes within 4 MiB, allowing one
-larger piece. Upload reads and playback requests have separate queue limits
-of 128 and 32. Shared resources use FIFO permits for hashes and batch writes.
+larger piece. Playback has a separate queue of 32 requests. Upload reads
+signal pressure at 128 outstanding descriptors. Beyond this point only
+unchoked peers can add requests. Bound each peer's pending reads plus
+queued replies to its advertised 64 requests and the torrent to 4,096
+read descriptors. Each descriptor holds a peer and a range. The worker
+issues one read at a time, in turns of up to four contiguous requests per
+connection. A cancellation removes its descriptor immediately except when
+that request owns a submitted read. A full 8 MiB payload queue parks upload
+reads until a writer returns space. Playback and writes can continue.
+
+Shared resources use FIFO permits for hashes and batch writes.
 Scans also take a scan permit so incoming data retains a verification lane
 when two or more are available. Return grants even when cancellation races
 handoff. The shared cache adapts upload read-ahead from 16 to 256 KiB as
@@ -428,10 +438,24 @@ benchmarks/utp_burst
 benchmarks/utp_burst 1024 3
 benchmarks/utp_burst 8188 3
 benchmarks/utp_burst 0 0 120000000
+benchmarks/utp_burst --requests 1400 1 0
+benchmarks/utp_burst --requests 2800 1 0
+benchmarks/utp_burst --requests 0 4 0
+benchmarks/utp_burst --requests 0 2 0 256 3
+benchmarks/utp_burst --requests 0 1 4
 ```
 
 The optional arguments set the first loss offset in KiB, the number of
 first transmissions to suppress and the receiver clock offset in µs.
+
+Prefix the arguments with `--requests WINDOW_BYTES MIB_PER_WRITER READER_MS`
+to simulate 17-byte requests in one direction and 16,397-byte writes in
+the other. Each reader pipelines up to nine requests. A zero window argument
+leaves the advertised window unchanged. A positive value caps it in bytes.
+Choose 1–8 MiB per writer and 0–20 ms of reader delay per 16 KiB. Compare
+`cpu_ms`, `elapsed_ms`, `tiny_data` (forward DATA below 150 payload bytes)
+and `request_packets` (reverse DATA datagrams). Check `repair_us` and
+`other_at_first_pct` for changes in loss recovery and fairness.
 
 For sustained TCP transfers with shared disk budgets, use the same release
 binary for capped and uncapped measurements. The default sustained run
@@ -451,6 +475,58 @@ interval can include a startup burst and the final one can be partial.
 The 10 ms scheduler timer reports its longest gap. Request samples of
 `-1` mean the meter skipped a busy mutex. Cache occupancy covers retained
 payload bytes. Use the process's peak RSS to measure total memory.
+
+### Measuring seed utilization
+
+Read `client.uploadScheduling()` under `client.mtx`. It returns a value
+snapshot of the most recent decision. Before the first decision the
+interval is zero. Keep the distinction between interest and requests.
+
+| Field | Observation |
+| --- | --- |
+| `interested`, `granted`, `waiting` | Eligible peers at the start of the decision. Granted plus waiting equals interested. |
+| `sending`, `pending`, `idle` | Granted peers with completed payload, queued work only or two silent observations. A first silent observation is still in the grace period. |
+| `untried`, `returning` | Waiting peers without a sampled grant, and previously sampled waiters that received payload or need a retry after local overload. Peers whose latest grant went silent count only toward `waiting`. |
+| `deferred` | Additional peers waiting for queue capacity after a legacy overload. |
+| `payloadBytes`, `intervalSeconds` | Completed payload over a monotonic interval, including writes to a peer that has left. |
+| `rateLimited`, `queuePressure` | Near the configured cap or waiting for bandwidth during automatic seeding, and local writer or read queue pressure. |
+| `target`, `chokes`, `unchokes`, `probing` | Chosen budget, successfully enqueued transitions from this decision and whether a short follow-up is due. |
+
+Track positive transport reports for at most 2,000 endpoints and six
+sources per endpoint. Check the current reports at dial time. A PEX
+drop removes only the reporting source. A missing flags string leaves
+existing evidence intact. Refresh BEP 55 reservations before choosing
+the next dial. An exact endpoint can join its introduction while a
+ready downloader on another IP can use any spare capacity.
+
+During seeding, prefer potential downloaders to PEX referrals marked
+seed-only once trackerless discovery has enough contacts. Keep those
+referrals available if other candidates run out. Preserve manual dials,
+reserved introductions and metadata scheduling.
+
+Run the same loopback driver and compiler flags on both revisions. The
+first case puts silent peers first. The second isolates disk queue
+admission with eight fixed grants. The third fills the writer queue on a
+paced link. The last two exercise optimistic rotation at the cap and
+ramp-up on an 8 MiB/s link. No public swarm, user files or gateway
+mappings are needed.
+
+```sh
+nim c --threads:on --mm:atomicArc -d:release -d:useMalloc -o:/tmp/cps-seed benchmarks/seed_upload.nim
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --repeat 3 --idle 4 0 2
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --seconds 12 --idle 0 --slots 8 --depth 32 --rate-kib 1024
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --seconds 12 --idle 0 --peers 16 --slots 16 --depth 64 --rate-kib 1024 --cap-kib 2048
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --seconds 55 --idle 4 --rate-kib 256 --cap-kib 1024
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --seconds 12 --idle 0 --peers 16 --depth 16 --rate-kib 1024 --cap-kib 8192
+```
+
+Each receiver validates unique block IDs and contents. Compare the JSON
+records on stdout for verified payload in the measurement window, grants
+and first-payload delay per peer. The driver cancels outstanding requests
+and drains replies before reconciling all received bytes with the seed's
+counter. Short capped runs can include the token bucket's initial burst.
+For long simulated runs, `benchmarks/unchoke.nim` measures utilization
+against the smaller of receiver demand and link capacity.
 
 ### Measuring download scheduling
 

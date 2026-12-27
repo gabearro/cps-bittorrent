@@ -311,6 +311,12 @@ proc policy() =
   cold.setPeer("rtc", PeerConn(state: psActive, transport: ptWebRtc, amChoking: true))
   let checkAt = session.retryAt
   doAssert not cold.takeWebRetry(session, checkAt, due) and session.retryAt > checkAt
+  cold.peers["rtc"].wasConnected = true
+  cold.peers["rtc"].markedSeedAt = 1
+  doAssert cold.takeWebRetry(session, session.retryAt, due)
+  session.retryAt = 35_000
+  cold.peers["rtc"].peerInterested = true
+  doAssert not cold.takeWebRetry(session, session.retryAt, due)
   cold.delPeer("rtc")
   doAssert cold.takeWebRetry(session, session.retryAt, due)
   doAssert not cold.takeWebRetry(session, 90_000, due)
@@ -394,8 +400,28 @@ proc staleSignals() =
   client.finishWebHandshake(next, key)
   client.finishWebHandshake(next, key)
   doAssert client.webTorrentStats.pending == 0 and client.webTorrentStats.handshakes == 1
+  doAssert client.recentPeerEvents.len == 1
+  doAssert client.recentPeerEvents[0].detail == WebPeerConnected
+  doAssert client.recentPeerEvents[0].generation == 2
   client.delPeer(key)
   echo "PASS: stale answers, exact-once identity handoff and late disconnect protection"
+
+proc checkWebHistory(client: TorrentClient, generation: uint32, direction: string) =
+  var channels, connected: int
+  for entry in client.recentPeerEvents():
+    if entry.transport == "WebRTC" and entry.generation == generation:
+      doAssert entry.source == direction and entry.endpoint.startsWith(Local & ":")
+      doAssert entry.via.len == 0
+      if entry.detail == WebChannelOpened: inc channels
+      if entry.detail == WebPeerConnected: inc connected
+  doAssert channels == 1 and connected == 1
+  for p in client.activePeers:
+    if p.connGeneration != generation: continue
+    var milestones = 0
+    for entry in client.peerEventsFor(p):
+      if entry.generation == generation and entry.detail in [WebChannelOpened, WebPeerConnected]:
+        inc milestones
+    doAssert milestones == 2
 
 proc transfer(root: string): CpsVoidFuture {.cps.} =
   let tracker = tcpListen(Local, 0)
@@ -502,6 +528,9 @@ proc transfer(root: string): CpsVoidFuture {.cps.} =
   doAssert stats.skipped >= 2 and stats.failed == expected.int - 1
   doAssert uploaded.offersReceived >= 2 and uploaded.answersSent == expected.int
   doAssert uploaded.skipped >= 1
+  target.checkWebHistory(expected, "Outgoing")
+  seed.checkWebHistory(expected, "Incoming")
+  echo "PASS: channel and BitTorrent handshake appear once in both directions and both histories"
   doAssert target.replaceTrackers(@[])
   let stopped = await second.request()
   doAssert stopped["event"].getStr == "stopped"

@@ -123,6 +123,12 @@ proc utpLog*(msg: string) {.inline.} =
   when utpDebug:
     echo "[uTP] ", msg
 
+template traceUtp(msg: untyped) =
+  # A disabled proc still formats all its arguments. Keep the public
+  # logger callable, but compile its hot-path inputs out entirely.
+  when utpDebug:
+    utpLog(msg)
+
 proc pktTypeName(t: uint8): string =
   case t
   of StData: "DATA"
@@ -140,6 +146,16 @@ proc extractAddr(srcAddr: Sockaddr_storage, addrLen: SockLen): (string, int) =
   ## Extract IP string and port from a sockaddr.
   ## Normalizes IPv4-mapped IPv6 addresses (::ffff:x.x.x.x → x.x.x.x)
   ## so connection keys match regardless of socket domain.
+  let family = srcAddr.ss_family.cint
+  if family == toInt(AF_INET) and addrLen.int >= sizeof(Sockaddr_in):
+    return udp.extractEndpoint(cast[ptr SockAddr](unsafeAddr srcAddr), addrLen)
+  if family != toInt(AF_INET6) or addrLen.int < sizeof(Sockaddr_in6):
+    return ("", 0)
+  let addr6 = cast[ptr Sockaddr_in6](unsafeAddr srcAddr)
+  if addr6.sin6_scope_id == 0:
+    let (ip, port) = udp.extractEndpoint(cast[ptr SockAddr](unsafeAddr srcAddr), addrLen)
+    return (unmapIpv4(ip), port)
+  # Retain interface zones for scoped IPv6. inet_ntop omits the scope.
   var host = newString(256)
   var portStr = newString(32)
   let rc = getnameinfo(cast[ptr SockAddr](unsafeAddr srcAddr), addrLen,
@@ -184,19 +200,13 @@ proc allocConnId(mgr: UtpManager): uint16 =
     if result != 0: break
 
 proc sendPacket(mgr: UtpManager, data: string, ip: string, port: int) =
-  ## Fire-and-forget UDP send.
-  ## When the socket is AF_INET6 dual-stack and the target is an IPv4 address,
-  ## map it to ::ffff:x.x.x.x so sendto() gets an AF_INET6 sockaddr.
-  let sendIp = if mgr.domain == AF_INET6 and ':' notin ip:
-      "::ffff:" & ip
-    else:
-      ip
+  ## The runtime maps IPv4 directly into the dual-stack socket address.
   try:
-    let ok = mgr.udpSock.trySendToAddr(data, sendIp, port)
+    let ok = mgr.udpSock.trySendToAddr(data, ip, port)
     if not ok:
-      utpLog("SEND EAGAIN to " & ip & ":" & $port & " len=" & $data.len)
+      traceUtp("SEND EAGAIN to " & ip & ":" & $port & " len=" & $data.len)
   except CatchableError as e:
-    utpLog("SEND ERROR to " & ip & ":" & $port & " len=" & $data.len & " err=" & e.msg)
+    traceUtp("SEND ERROR to " & ip & ":" & $port & " len=" & $data.len & " err=" & e.msg)
 
 proc dispatchDeferred(mgr: UtpManager, cb: proc() {.closure.}) {.inline.} =
   if mgr != nil and mgr.reactorLoop != nil:
@@ -220,7 +230,12 @@ proc ensureOnReactor(mgr: UtpManager, cb: proc() {.closure.}) {.inline.} =
 
 proc utpConnKey*(connId: uint16, ip: string, port: int): string =
   ## Composite key for connection table: (connectionId, remoteIp, remotePort).
-  $connId & ":" & ip & ":" & $port
+  result = newStringOfCap(ip.len + 12)
+  result.addInt(int(connId))
+  result.add(':')
+  result.add(ip)
+  result.add(':')
+  result.addInt(port)
 
 proc removeConnection(mgr: UtpManager, connId: uint16, ip: string, port: int) {.inline.} =
   if mgr != nil:
@@ -389,22 +404,29 @@ proc writeBudgetAvailable(mgr: UtpManager): bool {.inline.} =
   mgr.writePackets < SendBurstPackets and
     (getMonoTime() - mgr.writeStart).inMicroseconds < MaxBurstUs
 
+proc nextChunk(sock: UtpSocket, remaining: int): int {.inline.} =
+  # Avoid splitting an unfinished write to fill a sliver of the congestion
+  # or receive window. Wait for an ACK only when DATA is in flight.
+  # Never delay a write that fits, a final tail or a lone small window.
+  let available = sock.sendWindowAvailable()
+  if available < MinPacketSize and available < remaining and sock.curWindow > 0:
+    return 0
+  min(min(UtpMaxPayload, available), remaining)
+
 proc sendBurst(stream: UtpStream, data: string, offset: int): int =
   let mgr = stream.manager
   result = offset
   while result < data.len and mgr.writeBudgetAvailable():
-    let avail = stream.sock.sendWindowAvailable()
-    if avail <= 0: break
+    let chunkLen = stream.sock.nextChunk(data.len - result)
+    if chunkLen <= 0: break
     if mgr.reactorLoop != nil:
       if mgr.writePackets == 0 or mgr.writeTick != mgr.reactorLoop.stats.tickCount:
         mgr.writeTick = mgr.reactorLoop.stats.tickCount
         mgr.writeStart = getMonoTime()
         mgr.writePackets = 0
       inc mgr.writePackets
-    let chunkLen = min(min(UtpMaxPayload, avail), data.len - result)
-    let chunk = data.substr(result, result + chunkLen - 1)
-    let pkt = stream.sock.makeDataPacket(chunk)
-    stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
+    stream.sock.queueDataPacket(data.toOpenArray(result, result + chunkLen - 1))
+    mgr.sendPacket(stream.sock.outBuffer.peekLast().data, stream.remoteIp, stream.remotePort)
     result += chunkLen
 
 proc schedulePendingWrite(stream: UtpStream)
@@ -445,7 +467,7 @@ proc schedulePendingWrite(stream: UtpStream) =
   if stream.writeOffset == stream.writePending.len:
     # A final byte sent as a zero-window probe must be acknowledged first.
     if stream.sock.curWindow > 0: return
-  elif stream.sock.sendWindowAvailable() <= 0:
+  elif stream.sock.nextChunk(stream.writePending.len - stream.writeOffset) == 0:
     return
   stream.writeScheduled = true
   stream.manager.writers.addLast(stream)
@@ -459,9 +481,9 @@ proc probeClosedWindow(stream: UtpStream) =
   if stream.writeWaiter != nil and stream.writeOffset < stream.writePending.len and
       sock.state == usConnected and sock.wndSize == 0 and sock.outBuffer.len == 0 and
       epochTime() - sock.lastRecvTime >= max(1.0, sock.rto.float / 1000.0):
-    let pkt = sock.makeDataPacket(stream.writePending.substr(stream.writeOffset, stream.writeOffset))
+    sock.queueDataPacket(stream.writePending.toOpenArray(stream.writeOffset, stream.writeOffset))
     inc stream.writeOffset
-    stream.manager.sendPacket(pkt, stream.remoteIp, stream.remotePort)
+    stream.manager.sendPacket(sock.outBuffer.peekLast().data, stream.remoteIp, stream.remotePort)
 
 proc forgetClosing(mgr: UtpManager, key: string) =
   var route: ClosingRoute
@@ -540,6 +562,13 @@ proc flush(ack: var BurstAck) {.inline.} =
     s.manager.sendPacket(ack.packet, s.remoteIp, s.remotePort)
     ack = default(BurstAck)
 
+proc deliverAccepted(mgr: UtpManager, stream: UtpStream) =
+  # Closure capture here would allocate on *every* packet if this lived
+  # inside dispatchPacket. Only a new SYN with an acceptor needs it.
+  let waiter = mgr.acceptWaiter
+  mgr.acceptWaiter = nil
+  mgr.dispatchDeferred(proc() = waiter.complete(stream))
+
 proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
                     pending: var BurstAck, originalSynAt = 0.0) =
   ## Route an incoming UDP packet to the correct UtpStream by connection ID.
@@ -549,7 +578,7 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
 
   let hdr = decodeHeader(data)
 
-  utpLog("RECV " & pktTypeName(hdr.packetType) & " connId=" & $hdr.connectionId &
+  traceUtp("RECV " & pktTypeName(hdr.packetType) & " connId=" & $hdr.connectionId &
     " seq=" & $hdr.seqNr & " ack=" & $hdr.ackNr &
     " wnd=" & $hdr.windowSize & " len=" & $(data.len - UtpHeaderSize) &
     " from " & srcIp & ":" & $srcPort)
@@ -572,10 +601,10 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
       res = stream.sock.processIncoming(data, bufferPayload = true)
     except CatchableError as e:
       pending.flush()
-      utpLog("processIncoming ERROR: " & e.msg)
+      traceUtp("processIncoming ERROR: " & e.msg)
       return
 
-    utpLog("  state=" & $stream.sock.state & " curWnd=" & $stream.sock.curWindow &
+    traceUtp("  state=" & $stream.sock.state & " curWnd=" & $stream.sock.curWindow &
       " maxWnd=" & $stream.sock.maxWindow & " peerWnd=" & $stream.sock.wndSize &
       " ackNr=" & $stream.sock.ackNr & " seqNr=" & $stream.sock.seqNr &
       " outBuf=" & $stream.sock.outBuffer.len &
@@ -672,7 +701,7 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
     # Compare every pending SYN at this endpoint. Table iteration order
     # cannot decide which of several torrents owns the connection.
     var crossed: seq[UtpStream]
-    for (_, s) in mgr.connections.snapshotPairs():
+    for s in mgr.connections.snapshotValues():
       if s.remoteIp == srcIp and s.remotePort == srcPort and
          s.connectWaiter != nil and not s.connectWaiter.finished and s.sock.state == usSynSent and
          s.sock.outBuffer.len > 0:
@@ -711,7 +740,7 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
       # normal utpAccept → handleIncomingPeer path. The handleIncomingPeer
       # race handler will detect the stale outgoing peer and replace it.
       let existingOutgoing = crossed[0]
-      utpLog("SIMULTANEOUS-OPEN: incoming SYN from " & srcIp & ":" & $srcPort &
+      traceUtp("SIMULTANEOUS-OPEN: incoming SYN from " & srcIp & ":" & $srcPort &
         " cancelling outgoing connId=" & $existingOutgoing.sock.connectionId)
       existingOutgoing.sock.state = usReset
       existingOutgoing.failConnectWaiter("uTP simultaneous open — incoming wins", incomingWins = true)
@@ -724,11 +753,7 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
         if dial.crossedBy == nil and dial.routeGraceMs > 0:
           dial.crossedBy = newStream
     if mgr.acceptWaiter != nil:
-      let aw = mgr.acceptWaiter
-      mgr.acceptWaiter = nil
-      dispatchDeferred(mgr, proc() =
-        aw.complete(newStream)
-      )
+      mgr.deliverAccepted(newStream)
     else:
       # Queue for a future accept call.
       mgr.acceptBacklog.addLast(newStream)
@@ -824,7 +849,7 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
   # Persistent UDP read callback
   let loop = getEventLoop()
   mgr.reactorLoop = loop
-  utpLog("START manager port=" & $mgr.port & " fd=" & $mgr.udpSock.fd.int)
+  traceUtp("START manager port=" & $mgr.port & " fd=" & $mgr.udpSock.fd.int)
   var pending: BurstAck
   proc receivePacket(data: string, srcAddr: Sockaddr_storage, addrLen: SockLen) =
     try:
@@ -897,7 +922,7 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
       stream.probeClosedWindow()
       let retransmits = stream.sock.checkTimeouts()
       if retransmits.len > 0:
-        utpLog("TIMEOUT retransmit " & $retransmits.len & " pkts to " &
+        traceUtp("TIMEOUT retransmit " & $retransmits.len & " pkts to " &
           stream.remoteIp & ":" & $stream.remotePort &
           " state=" & $stream.sock.state &
           " outBuf=" & $stream.sock.outBuffer.len &
@@ -1105,17 +1130,17 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
   ensureOnReactor(stream.manager, proc() =
     stream.finishRouting()
     if stream.closed or stream.sock.state != usConnected:
-      utpLog("WRITE FAIL: not connected state=" & $stream.sock.state &
+      traceUtp("WRITE FAIL: not connected state=" & $stream.sock.state &
         " to " & stream.remoteIp & ":" & $stream.remotePort)
       fut.fail(newException(AsyncIoError, "uTP stream not connected"))
       return
 
     if stream.writeWaiter != nil:
-      utpLog("WRITE FAIL: concurrent write to " & stream.remoteIp & ":" & $stream.remotePort)
+      traceUtp("WRITE FAIL: concurrent write to " & stream.remoteIp & ":" & $stream.remotePort)
       fut.fail(newException(AsyncIoError, "uTP concurrent write not supported"))
       return
 
-    utpLog("WRITE " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort &
+    traceUtp("WRITE " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort &
       " avail=" & $stream.sock.sendWindowAvailable() &
       " curWnd=" & $stream.sock.curWindow & " maxWnd=" & $stream.sock.maxWindow &
       " peerWnd=" & $stream.sock.wndSize)
@@ -1125,11 +1150,11 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
 
     if offset >= dataCopy.len:
       # All data sent
-      utpLog("WRITE complete " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort)
+      traceUtp("WRITE complete " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort)
       fut.complete()
     else:
       # Continue after this burst, or wait for ACKs if the window filled.
-      utpLog("WRITE partial " & $offset & "/" & $dataCopy.len & "B, buffering rest to " &
+      traceUtp("WRITE partial " & $offset & "/" & $dataCopy.len & "B, buffering rest to " &
         stream.remoteIp & ":" & $stream.remotePort)
       stream.writeWaiter = fut
       stream.writePending = move(dataCopy)

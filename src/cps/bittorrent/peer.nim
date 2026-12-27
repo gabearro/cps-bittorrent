@@ -15,6 +15,7 @@ import cps/io/timeouts
 when defined(cpsWebTorrent):
   import cps/http/shared/webrtc
 import cps/concurrency/channels
+from cps/concurrency/sync import AsyncEvent, set
 import cps/private/spinlock
 import peer_protocol
 from peerid import ClientIdentification
@@ -31,12 +32,14 @@ import utils
 const
   MaxPendingRequests* = 512     ## Max outstanding block requests per peer
   MaxQueuedUploads* = 64        ## Advertised BEP 10 request queue per peer
+  RecentPeerBlockCount* = 16      ## Block metadata only, never retain a payload for inspection.
   MaxQueuedUploadBytes* = 8 * 1024 * 1024  ## Payload waiting to write across a torrent
   MaxQueuedHashBytes* = 1024 * 1024  ## BEP 52 replies waiting on one socket
   KeepAliveIntervalMs* = 90000  ## Send keep-alive every 90s
   PeerTimeoutMs* = 120000       ## Disconnect after 120s of silence
   MaxMessageSize* = 2 * 1024 * 1024  ## 2 MiB max message size
   UtpFallbackTimeoutMs* = 2000  ## uTP connect timeout before TCP fallback
+  StartupUtpLeadMs* = 250       ## Only the first ordinary download dials can overlap TCP
   UtpPreferredTimeoutMs* = 5000 ## uTP connect timeout for peers known to support uTP (from PEX)
   ReadQuantum = BlockSize + 13  ## One normal PIECE frame including its header
 
@@ -132,6 +135,7 @@ type
       blockIndex*: uint32
       blockBegin*: uint32
       blockRequestClock*: float  ## Arrival before waiting for the client inbox or disk queue
+      blockReceivedAt*: float    ## Wall clock for the inspector. Never feed into rate estimates.
       blockBudgetWait*: float    ## Time waiting for this frame's download grants only
       blockData*: string
     of pekRequest, pekCancel, pekRejectRequest:
@@ -156,17 +160,54 @@ type
   UploadBudget* = ref object
     ## Shared by a torrent's writers, including choked peers using allowed-fast.
     queued: Atomic[int]
+    waiting: Atomic[bool]
+    diskWake: AsyncEvent
 
   UploadHistory* = object
-    ## Owned by the torrent's unchoke loop, never touched by the writer.
+    ## Owned by the torrent under its lock, never touched by the writer.
     offered*, chosen*: uint64
     contributed*: int64
     sentRate*, receivedRate*: float
     dryRounds*: int
+    sampled*: bool             ## This stretch of interest has had a chance to request.
+    retrying*: bool            ## A legacy request needs a new grant after local overload.
 
   UploadSlot = object
     index, offset, length: uint32
     cancelled: bool
+    requestedAt: float
+
+  PeerUploadBlock* = object
+    piece*, offset*, length*: int
+    stage*: string
+    requestedAt*, sentAt*: float
+
+  PeerUploadSnapshot* = object
+    ## Pending includes reads, writer queue and the current stream write.
+    ## Recent contains only complete PIECE writes, newest first.
+    requested*, sent*, declined*, cancelled*: int64
+    firstRequestAt*, firstSentAt*: float
+    pending*, recent*: seq[PeerUploadBlock]
+
+  BlockReceipt = object
+    piece, offset, length: uint32
+    requestedAt, finishedAt: float
+
+  BlockReceipts = ref object
+    count: int64
+    firstAt: float
+    recent: array[RecentPeerBlockCount, BlockReceipt]
+
+  PeerTransition* = enum
+    ptUploadOpen, ptUploadChoked, ptDownloadOpen, ptDownloadChoked,
+    ptInterested, ptNotInterested
+
+  PeerTimeline* = object
+    ## Owned by the torrent under its lock. Keep milestones even if a
+    ## busy swarm rotates the transfer-wide failure log many times.
+    channelAt*, establishedAt*, firstRequestAt*: float
+    changes*: Deque[tuple[at: float, state: PeerTransition]]
+    requested*, declined*, cancelled*: int64
 
   PeerSchedulingStats* = object
     ## Owned snapshot for a peer connection. Counters reflect matched block
@@ -275,7 +316,7 @@ type
     remoteListenPort*: uint16   ## Remote listen port from BEP 10 "p"
     localUtpPort*: uint16       ## BEP 10 "p" is the TCP listen port. Legacy field name.
     peerSupportsExtensions*: bool
-    handledExtHandshake*: bool    ## Only the first BEP 10 event may trigger a transport change
+    handledExtHandshake*: bool    ## Received and processed a BEP 10 handshake
     peerShareMode*: bool          ## A selective uploader is not a potential full download.
     availabilityKnown*: bool     ## Received a bitfield, availability shorthand or HAVE.
     superSeedHidden*: bool       ## This connection started with an empty availability map.
@@ -294,6 +335,7 @@ type
     # uTP transport
     utpManager*: UtpManager       ## Shared uTP manager (nil = TCP only)
     utpConnectTimeoutMs*: int     ## Per-peer uTP connect timeout
+    startupRace*: bool           ## One logical peer, one handshake, bounded TCP fallback
     pendingUtp: CpsFuture[UtpStream]
     pendingTcp: CpsFuture[TcpStream]
     stopHeartbeat: CpsVoidFuture
@@ -330,7 +372,7 @@ type
     incomingSynAt*: float  ## Original uTP SYN arrival, independent of handshake routing time
     reconnectedAt*: float  ## Start of the replacement transport after a TCP upgrade
     markedSeedAt*: float   ## When peer was marked as seeder for eviction (0 = not marked)
-    pexCountAtMark*: int   ## PEX peers received at time of marking (for conditional eviction)
+    lastUsefulPexAt*: float ## Last accepted referral to a possible downloader from this connection
     connGeneration*: uint32 ## Monotonic generation counter to distinguish replaced peers
     # Global bandwidth limiter (shared across all peers)
     bandwidthLimiter*: BandwidthLimiter
@@ -344,6 +386,10 @@ type
     # Control commands consume no slots and never block the client's mutex.
     uploadLock: SpinLock
     uploads: Deque[UploadSlot]
+    writingBlock: UploadSlot
+    receipts: BlockReceipts  ## Completed uploads, owned by the writer under uploadLock.
+    receivedBlocks: BlockReceipts  ## Matched downloads, owned by the torrent under its lock.
+    timeline*: PeerTimeline
     queuedHashBytes: int
     writingPayload: Atomic[bool]  ## The writer has taken a PIECE or HASHES frame out of the queue.
     charge: array[Direction, BandwidthReservation]
@@ -411,6 +457,9 @@ proc roundTripMs*(peer: PeerConn): float =
   let stream = peer.stream.transportStream()
   if stream == nil: return 0
   if stream of UtpStream: return UtpStream(stream).roundTripMs()
+  when defined(cpsWebTorrent):
+    when compiles(WebRtcStream(stream).roundTripMs()):
+      if stream of WebRtcStream: return WebRtcStream(stream).roundTripMs()
   when defined(macosx) or defined(linux):
     if stream of TcpStream: return socketRttMs(cint(TcpStream(stream).fd))
 
@@ -426,6 +475,69 @@ proc queuedUploadBlocks*(peer: PeerConn): seq[tuple[piece, offset, length: int]]
     for slot in peer.uploads:
       if not slot.cancelled:
         result.add((slot.index.int, slot.offset.int, slot.length.int))
+
+proc noteTransition*(peer: PeerConn, state: PeerTransition) =
+  ## Called on real changes only, under the torrent lock.
+  if peer.timeline.changes.len >= 12: discard peer.timeline.changes.popFirst()
+  peer.timeline.changes.addLast((epochTime(), state))
+
+proc remember(log: var BlockReceipts, item: BlockReceipt) {.inline.} =
+  if log == nil: log = BlockReceipts(firstAt: item.finishedAt)
+  log.recent[(log.count mod RecentPeerBlockCount).int] = item
+  inc log.count
+
+iterator latest(entries: array[RecentPeerBlockCount, BlockReceipt], count: int64): BlockReceipt =
+  for i in 0 ..< min(count, RecentPeerBlockCount.int64).int:
+    yield entries[((count - 1 - i.int64) mod RecentPeerBlockCount).int]
+
+proc noteReceivedBlock*(peer: PeerConn, piece, offset, length: uint32, at: float) =
+  ## Called once per correctly sized, matched block. No payload retained.
+  peer.receivedBlocks.remember(BlockReceipt(piece: piece, offset: offset,
+    length: length, finishedAt: at))
+
+proc firstReceivedAt*(peer: PeerConn): float =
+  ## Receipt time of the first matching block, or zero before one arrives.
+  if peer.receivedBlocks != nil: result = peer.receivedBlocks.firstAt
+
+proc recentDownloads*(peer: PeerConn): seq[tuple[piece, offset, length: int, receivedAt: float]] =
+  ## Called with the torrent lock held only for the open inspector.
+  let log = peer.receivedBlocks
+  if log == nil: return
+  for item in latest(log.recent, log.count):
+    result.add((item.piece.int, item.offset.int, item.length.int, item.finishedAt))
+
+proc uploadStatus*(peer: PeerConn): PeerUploadSnapshot =
+  ## Caller holds the torrent lock. Copy scalars under the writer lock,
+  ## then allocate the inspector's sequences after releasing it.
+  var pending: array[MaxQueuedUploads + 1, UploadSlot]
+  var count = 0
+  var writing = false
+  var recent: array[RecentPeerBlockCount, BlockReceipt]
+  result.requested = peer.timeline.requested
+  result.firstRequestAt = peer.timeline.firstRequestAt
+  result.cancelled = peer.timeline.cancelled
+  result.declined = peer.timeline.declined
+  withSpinLock(peer.uploadLock):
+    if peer.writingBlock.length > 0:
+      writing = true
+      pending[count] = peer.writingBlock
+      inc count
+    for slot in peer.uploads:
+      if not slot.cancelled:
+        pending[count] = slot
+        inc count
+    if peer.receipts != nil:
+      result.sent = peer.receipts.count
+      result.firstSentAt = peer.receipts.firstAt
+      recent = peer.receipts.recent
+  for i in 0 ..< count:
+    let slot = pending[i]
+    result.pending.add(PeerUploadBlock(piece: slot.index.int, offset: slot.offset.int,
+      length: slot.length.int, requestedAt: slot.requestedAt,
+      stage: if writing and i == 0: "Writing" else: "Queued"))
+  for r in latest(recent, result.sent):
+    result.recent.add(PeerUploadBlock(piece: r.piece.int, offset: r.offset.int,
+      length: r.length.int, requestedAt: r.requestedAt, stage: "Sent", sentAt: r.finishedAt))
 
 proc waitingForReadCapacity*(peer: PeerConn): bool {.inline.} =
   ## True only while the reader is parked on its budget or a full inbox.
@@ -764,16 +876,42 @@ proc contributedBytes*(peer: PeerConn): int64 {.inline.} =
   ## Matched deliveries, excluding duplicate endgame blocks and unsolicited data.
   peer.usefulBytes
 
+proc newUploadBudget*(diskWake: AsyncEvent = nil): UploadBudget =
+  ## Wake a parked disk worker when a writer returns payload capacity.
+  UploadBudget(diskWake: diskWake)
+
 proc queuedBytes*(budget: UploadBudget): int {.inline.} =
   ## Snapshot the bytes reserved for queued piece and hash replies across a torrent.
   if budget == nil: 0 else: budget.queued.load(moRelaxed)
 
-proc canQueueUpload*(peer: PeerConn, length: int): bool =
-  ## Check payload capacity before performing an upload read from disk.
-  if length <= 0 or length > MaxBlockSize or peer.commands.isClosed: return false
+proc canAcceptUploadRequest*(peer: PeerConn, diskReads: int): bool =
+  ## Count outstanding descriptors and queued replies against one BEP 10 window.
+  if diskReads notin 0 ..< MaxQueuedUploads or peer.commands.isClosed: return false
   withSpinLock(peer.uploadLock):
-    result = peer.state == psActive and peer.uploads.len < MaxQueuedUploads and
-      (peer.uploadBudget == nil or peer.uploadBudget.queued.load(moRelaxed) <= MaxQueuedUploadBytes - length)
+    result = peer.state == psActive and peer.uploads.len < MaxQueuedUploads - diskReads
+
+proc canQueueUpload*(peer: PeerConn, length: int): bool =
+  ## Check both the per-peer window and the shared payload budget.
+  length > 0 and length <= MaxBlockSize and peer.canAcceptUploadRequest(0) and
+    peer.uploadBudget.queuedBytes <= MaxQueuedUploadBytes - length
+
+proc canReadUpload*(budget: UploadBudget, length: int): bool =
+  ## Check the payload budget before reading queued metadata. The disk
+  ## worker is the sole waiter. Publish interest before rechecking so a
+  ## concurrent refund can neither be missed nor require periodic polling.
+  if length notin 1 .. MaxBlockSize: return false
+  if budget.queuedBytes <= MaxQueuedUploadBytes - length: return true
+  if budget.diskWake == nil: return false
+  budget.waiting.store(true)
+  result = budget.queued.load() <= MaxQueuedUploadBytes - length
+  if result: budget.waiting.store(false)
+
+proc releaseBytes(budget: UploadBudget, bytes: int) =
+  # Waking the worker can run code immediately. Never hold a peer lock.
+  if budget == nil or bytes <= 0: return
+  let prior = budget.queued.fetchSub(bytes)
+  if prior > MaxQueuedUploadBytes - MaxBlockSize and budget.waiting.exchange(false):
+    budget.diskWake.set()
 
 proc hasPendingUpload*(peer: PeerConn): bool =
   ## A choked connection can still have outstanding allowed-fast or hash
@@ -792,12 +930,13 @@ proc reserveBytes(peer: PeerConn, length: int): bool =
       return false
   true
 
-proc reserveUpload(peer: PeerConn, index, offset, length: uint32): bool =
+proc reserveUpload(peer: PeerConn, index, offset, length: uint32, requestedAt: float): bool =
   # The client serializes producers, but any peer's writer can free space.
   withSpinLock(peer.uploadLock):
     if peer.state != psActive or peer.uploads.len >= MaxQueuedUploads: return false
     if not peer.reserveBytes(length.int): return false
-    peer.uploads.addLast(UploadSlot(index: index, offset: offset, length: length))
+    peer.uploads.addLast(UploadSlot(index: index, offset: offset, length: length,
+                                    requestedAt: requestedAt))
     result = true
 
 proc canQueueHashes*(peer: PeerConn, length: int): bool =
@@ -809,12 +948,12 @@ proc canQueueHashes*(peer: PeerConn, length: int): bool =
       (peer.uploadBudget == nil or peer.uploadBudget.queued.load(moRelaxed) <= MaxQueuedUploadBytes - length)
 
 proc releaseHashBytes(peer: PeerConn, length: int) =
+  var refund: int
   withSpinLock(peer.uploadLock):
     # A simultaneous disconnect may have refunded the entire queue.
-    let refund = min(peer.queuedHashBytes, length)
+    refund = min(peer.queuedHashBytes, length)
     peer.queuedHashBytes -= refund
-    if peer.uploadBudget != nil:
-      discard peer.uploadBudget.queued.fetchSub(refund, moRelaxed)
+  peer.uploadBudget.releaseBytes(refund)
 
 proc tryQueueHashes*(peer: PeerConn, request: HashRequest, data: sink string): bool =
   ## Reserve space until the writer has obtained bandwidth or disconnected.
@@ -828,7 +967,7 @@ proc tryQueueHashes*(peer: PeerConn, request: HashRequest, data: sink string): b
                                              hashes: move(data)))
   if not result: peer.releaseHashBytes(length)
 
-proc cancelUpload*(peer: PeerConn, index, offset, length: uint32) =
+proc cancelUpload*(peer: PeerConn, index, offset, length: uint32): bool {.discardable.} =
   ## Cancel one matching request. Its writer owns the sole BEP 6 response.
   var refund: BandwidthReservation
   withSpinLock(peer.uploadLock):
@@ -836,6 +975,7 @@ proc cancelUpload*(peer: PeerConn, index, offset, length: uint32) =
       let slot = peer.uploads[i]
       if not slot.cancelled and slot.index == index and slot.offset == offset and slot.length == length:
         peer.uploads[i].cancelled = true
+        result = true
         if i == 0 and peer.chargingPiece: refund = move(peer.charge[Upload])
         break
   refund.refund()
@@ -869,16 +1009,37 @@ proc finishCharge(peer: PeerConn, dir: Direction) =
 proc takeUpload(peer: PeerConn): bool =
   # The final cancellation check immediately precedes writing the frame.
   var refund: BandwidthReservation
+  var released: int
   withSpinLock(peer.uploadLock):
     peer.chargingPiece = false
     if peer.uploads.len == 0: return false
     let slot = peer.uploads.popFirst()
-    if peer.uploadBudget != nil:
-      discard peer.uploadBudget.queued.fetchSub(slot.length.int, moRelaxed)
+    released = slot.length.int
     result = not slot.cancelled
     if slot.cancelled: refund = move(peer.charge[Upload])
-    else: peer.charge[Upload] = nil
+    else:
+      peer.charge[Upload] = nil
+      peer.writingBlock = slot
+  peer.uploadBudget.releaseBytes(released)
   refund.refund()
+
+proc finishUpload(peer: PeerConn, complete: bool) =
+  # Exactly one writer. A failed or interrupted frame is never a receipt.
+  let now = if complete: epochTime() else: 0.0
+  withSpinLock(peer.uploadLock):
+    if complete and peer.writingBlock.length > 0:
+      let slot = peer.writingBlock
+      peer.receipts.remember(BlockReceipt(piece: slot.index, offset: slot.offset,
+        length: slot.length, requestedAt: slot.requestedAt, finishedAt: now))
+    peer.writingBlock = default(UploadSlot)
+
+proc lastSentBlockAt*(peer: PeerConn): float =
+  ## A slow receiver can still be draining a large queue without sending
+  ## another message. Count only complete frames as forward progress.
+  withSpinLock(peer.uploadLock):
+    let log {.cursor.} = peer.receipts
+    if log != nil and log.count > 0:
+      result = log.recent[((log.count - 1) mod RecentPeerBlockCount).int].finishedAt
 
 proc stopPeerWork(peer: PeerConn) =
   var bytes = 0
@@ -894,8 +1055,7 @@ proc stopPeerWork(peer: PeerConn) =
     peer.queuedHashBytes = 0
     while peer.uploads.len > 0: bytes += peer.uploads.popFirst().length.int
   for ticket in charges: ticket.refund()
-  if bytes > 0 and peer.uploadBudget != nil:
-    discard peer.uploadBudget.queued.fetchSub(bytes, moRelaxed)
+  peer.uploadBudget.releaseBytes(bytes)
   # Cancelling the loop wrappers does not wake the pending channel receive
   # or timer. An idle writer would retain the entire peer through its own
   # command channel. Complete both waits outside the lock, even with no uploads.
@@ -1013,12 +1173,15 @@ proc sendMessage(peer: PeerConn, msg: PeerMessage): CpsVoidFuture {.cps.} =
       await control.waitForBudget()
       peer.finishCharge(Upload)
     if msg.id == msgHashes: peer.releaseHashBytes(msg.hashes.len)
-  peer.checkWritable()
   let payload = sendingBlock or msg.id == msgHashes
+  var complete = false
   if payload: peer.writingPayload.store(true, moRelaxed)
   try:
+    peer.checkWritable()
     await peer.stream.write(data)
+    complete = true
   finally:
+    if sendingBlock: peer.finishUpload(complete)
     if payload: peer.writingPayload.store(false, moRelaxed)
   peer.trackWireUpload(data.len)
   # Count only complete stream writes. An extension ID can be reassigned
@@ -1248,6 +1411,7 @@ proc readLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
                                      blockIndex: msg.blockIndex,
                                      blockBegin: msg.blockBegin,
                                      blockRequestClock: peer.lastActivity,
+                                     blockReceivedAt: peer.lastPieceTime,
                                      blockBudgetWait: peer.readWaited - beforeFrame,
                                      blockData: move(msg.blockData)))
     of msgRequest:
@@ -1430,8 +1594,10 @@ proc keepAliveLoop(peer: PeerConn, intervalMs: int = KeepAliveIntervalMs): CpsVo
     await sleepOrSignal(intervalMs, stop)
     if peer.state != psActive:
       break
-    let idle = peer.requestClock(epochTime()) - peer.lastActivity
-    if idle > PeerTimeoutMs.float / 1000.0:
+    let now = epochTime()
+    let idle = peer.requestClock(now) - peer.lastActivity
+    if idle > PeerTimeoutMs.float / 1000.0 and
+        now - peer.lastSentBlockAt > PeerTimeoutMs.float / 1000.0:
       peer.closeReason = "Peer timed out while idle"
       peer.closeStream()
       break
@@ -1481,14 +1647,7 @@ proc connectTcp(peer: PeerConn): CpsVoidFuture {.cps.} =
   finally:
     peer.clearDial(dial)
 
-proc tryUtpConnect(peer: PeerConn): CpsFuture[bool] {.cps.} =
-  ## Try uTP connection. Returns true on success, false on failure.
-  ## On success, peer.stream and peer.transport are set.
-  peer.checkDialOpen()
-  peer.connectionStep = stepUtpConnect
-  let dial = utpConnect(peer.utpManager, peer.ip, peer.port.int, peer.utpConnectTimeoutMs,
-                        preferIncoming = peer.source == srcHolepunch)
-  peer.trackDial(dial)
+proc finishUtpDial(peer: PeerConn, dial: CpsFuture[UtpStream]): CpsFuture[bool] {.cps.} =
   try:
     let utpStream: UtpStream = await dial
     peer.stream = utpStream.AsyncStream
@@ -1511,6 +1670,59 @@ proc tryUtpConnect(peer: PeerConn): CpsFuture[bool] {.cps.} =
     return false
   peer.clearDial(dial)
   return true
+
+proc discardDial[T](dial: CpsFuture[T]) =
+  # Completion can beat cancellation, including an in-progress handoff
+  # on another worker. Dispose its stream even if the callback runs late.
+  dial.cancel()
+  if dial.isCancelled: return
+  dial.addCallback(proc() =
+    if dial.hasError or dial.isCancelled: return
+    try:
+      let stream = dial.read()
+      when T is UtpStream: stream.abort()
+      else: stream.close()
+    except CatchableError: discard
+  )
+
+proc raceStartupTcp(peer: PeerConn, udp: CpsFuture[UtpStream]): CpsVoidFuture {.cps.} =
+  # One peer slot and one BitTorrent handshake. Never let a quick TCP
+  # refusal defeat a slow uTP success, or vice versa.
+  peer.checkDialOpen()
+  let tcp = peer.route.routedTcpConnect(peer.ip, peer.port.int)
+  peer.trackDial(tcp)
+  var tookTcp = false
+  var tookUtp = false
+  try:
+    let deadline = withTimeout(tcp, 5000)
+    await waitAllOrSignal([udp], 5000, waitAll([deadline]))
+    if udp.finished or not deadline.finished or deadline.hasError or
+        peer.duringRendezvous or peer.matchedConnect:
+      tookUtp = await peer.finishUtpDial(udp)
+    if not tookUtp:
+      peer.connectionStep = stepTcpConnect
+      let stream = await deadline
+      peer.stream = stream.AsyncStream
+      peer.transport = ptTcp
+      tookTcp = true
+  finally:
+    peer.clearDial(tcp)
+    peer.clearDial(udp)
+    if not tookUtp: discardDial(udp)
+    if not tookTcp: discardDial(tcp)
+
+proc tryUtpConnect(peer: PeerConn, startup = false): CpsFuture[bool] {.cps.} =
+  peer.checkDialOpen()
+  peer.connectionStep = stepUtpConnect
+  let dial = utpConnect(peer.utpManager, peer.ip, peer.port.int, peer.utpConnectTimeoutMs,
+                        preferIncoming = peer.source == srcHolepunch)
+  peer.trackDial(dial)
+  if startup and not dial.finished:
+    await waitAllOrTimeout([dial], StartupUtpLeadMs)
+    if not dial.finished and not peer.duringRendezvous and not peer.matchedConnect:
+      await peer.raceStartupTcp(dial)
+      return true
+  return await peer.finishUtpDial(dial)
 
 proc tryMseHandshake(peer: PeerConn, requireRc4: bool = false): CpsFuture[bool] {.cps.} =
   ## Try MSE/PE handshake. Returns true on success, false on failure.
@@ -1545,7 +1757,7 @@ proc run*(peer: PeerConn): CpsVoidFuture {.cps.} =
     if allowUtp:
       if peer.pexHasUtp and peer.utpConnectTimeoutMs <= UtpFallbackTimeoutMs:
         peer.utpConnectTimeoutMs = UtpPreferredTimeoutMs
-      connected = await tryUtpConnect(peer)
+      connected = await tryUtpConnect(peer, peer.startupRace)
     peer.checkDialOpen()
     if not connected:
       # BEP 55: holepunch peers are behind NAT — TCP will never reach them.
@@ -1802,10 +2014,11 @@ proc sendCancel*(peer: PeerConn, index, begin, length: uint32): CpsVoidFuture {.
   ## Send cancel through the active transport.
   await peer.commands.send(cancelMsg(index, begin, length))
 
-proc sendPieceBlock*(peer: PeerConn, index, begin: uint32, data: string): CpsVoidFuture =
+proc sendPieceBlock*(peer: PeerConn, index, begin: uint32, data: string,
+                     requestedAt = 0.0): CpsVoidFuture =
   ## Enqueue a payload without letting a slow peer block the client event loop.
   let length = data.len.uint32
-  if data.len > 0 and data.len <= MaxBlockSize and peer.reserveUpload(index, begin, length):
+  if data.len > 0 and data.len <= MaxBlockSize and peer.reserveUpload(index, begin, length, requestedAt):
     if not peer.commands.trySend(pieceMsg(index, begin, data)):
       # The unbounded command channel can only fail when disconnected.
       peer.stopPeerWork()

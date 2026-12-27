@@ -226,6 +226,10 @@
     stateChanged: bool]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">queueDataPacket
+  <li><a class="reference" href="#queueDataPacket%2CUtpSocket%2CopenArray%5Bchar%5D" title="queueDataPacket(sock: UtpSocket; payload: openArray[char])">queueDataPacket(sock: UtpSocket; payload: openArray[char])</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">readableBytes
   <li><a class="reference" href="#readableBytes%2CUtpSocket" title="readableBytes(sock: UtpSocket): int">readableBytes(sock: UtpSocket): int</a></li>
 
@@ -583,7 +587,7 @@
     <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Before processing a datagram, identify ordinary, in-order DATA only. A cumulative ACK can cover two such packets within a single UDP burst. Keep startup, probes, window changes, gaps, extensions and FIN immediate.
+    Before processing a datagram, identify ordinary, in-order DATA only. A cumulative ACK can cover two such packets within a single UDP burst. A short control message can pair too. Keep sub-prefix payloads (including one-byte probes), startup, window changes, gaps, extensions and FIN immediate.
 
   </dd>
 </div>
@@ -688,7 +692,7 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Create a DATA packet.
+    Create a DATA packet and return a copy independent of the send queue.
 
   </dd>
 </div>
@@ -776,6 +780,18 @@
   <dd>
 
     Process an incoming uTP packet. Returns: response packet to send (if any), extracted payload, whether state changed. Send any takeFastRetransmits results after this response. By default returned payload is considered consumed. For a slow low-level reader pass bufferPayload=true to queue it instead, charging it against the advertised receive window until takeReceived consumes it.
+
+  </dd>
+</div>
+
+</div>
+<div id="queueDataPacket-procs-all">
+  <div id="queueDataPacket,UtpSocket,openArray[char]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#queueDataPacket%2CUtpSocket%2CopenArray%5Bchar%5D"><span class="Identifier">queueDataPacket</span></a><span class="Other">(</span><span class="Identifier">sock</span><span class="Other">:</span> <a href="utp.html#UtpSocket"><span class="Identifier">UtpSocket</span></a><span class="Other">;</span> <span class="Identifier">payload</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">char</span><span class="Other">]</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Place a DATA packet in the retransmission queue. The newest entry owns the wire bytes so a synchronous send can borrow them directly.
 
   </dd>
 </div>

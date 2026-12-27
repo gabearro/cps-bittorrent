@@ -17,8 +17,8 @@ proc makeClient(pieceCount = 1, blocksPerPiece = 1, partialBytes = 0): TorrentCl
   result = newTorrentClient(TorrentMetainfo(info: info), config)
   result.state = csDownloading
 
-proc addTestPeer(tc: TorrentClient, port: uint16, limit = 1): PeerConn =
-  result = newPeerConn("127.0.0.1", port, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
+proc addTestPeer(tc: TorrentClient, port: uint16, limit = 1, ip = "127.0.0.1"): PeerConn =
+  result = newPeerConn(ip, port, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
   result.state = psActive
   result.peerChoking = false
   result.extensions.reqq = limit
@@ -725,7 +725,7 @@ block pressureEviction:
   tc.state = csSeeding
   var sockets: seq[BufferStream]
   for i in 0 ..< 5:
-    let p = tc.addTestPeer(uint16(6000 + i))
+    let p = tc.addTestPeer(uint16(6000 + i), ip = "127.0.0." & $(1 + i))
     p.wasConnected = true
     p.markedSeedAt = 1
     let stream = newBufferStream()
@@ -733,7 +733,7 @@ block pressureEviction:
     sockets.add(stream)
     inc tc.connectedPeerCount
   doAssert tc.evictIdleSeeders(500) == 0
-  doAssert tc.queuePeerIfNeeded("127.0.0.1", 7000, srcLsd)
+  doAssert tc.queuePeerIfNeeded("127.0.0.21", 7000, srcLsd)
   doAssert tc.evictIdleSeeders(30) == 0  # PEX grace period
   doAssert tc.evictIdleSeeders(500) == 1
   doAssert tc.knownSeeders.len == 1 and sockets[0].closed and not sockets[1].closed
@@ -743,13 +743,19 @@ block pressureEviction:
   tc.sendEvent(closing, PeerEvent(kind: pekDisconnected))
   doAssert tc.connectedPeerCount == 4 and tc.hasPeerSlot
   doAssert tc.evictIdleSeeders(502) == 0  # the waiting peer already fits
-  doAssert tc.queuePeerIfNeeded("127.0.0.1", 7001, srcLsd)
-  doAssert tc.evictIdleSeeders(503) == 1
+  doAssert tc.queuePeerIfNeeded("127.0.0.22", 7001, srcLsd)
+  doAssert tc.evictIdleSeeders(503) == 0  # fill the vacancy before retiring anyone else
+  let replacement = tc.addTestPeer(7000, ip = "127.0.0.21")
+  replacement.wasConnected = true
+  inc tc.connectedPeerCount
+  tc.removePendingPeer(replacement.cachedAddr)
+  doAssert tc.evictIdleSeeders(529) == 0
+  doAssert tc.evictIdleSeeders(530) == 1
   doAssert tc.knownSeeders.len == 2
   echo "PASS: seeder eviction closes only the needed sockets and accounts for pending disconnects"
 
 proc pexSeed(tc: TorrentClient, port: uint16, exchange: bool): PeerConn =
-  result = tc.addTestPeer(port)
+  result = tc.addTestPeer(port, ip = "127.0.0." & $(port.int mod 200 + 2))
   result.wasConnected = true
   result.markedSeedAt = 1.0
   if exchange:
@@ -779,6 +785,8 @@ block trackerlessContacts:
   tc.dhtRefresh[srPrimary] = newCpsVoidFuture()
   tc.sendEvent(second, PeerEvent(kind: pekDisconnected))
   doAssert tc.dhtRefresh[srPrimary].finished and tc.wantsSeedContacts(srPrimary)
+  doAssert second.cachedAddr in tc.knownSeeders and second.ip notin tc.failedIps
+  tc.knownSeeders.del(second.cachedAddr)
   doAssert tc.deferKnownSeed(key, 500 + SeedRetryDelaySec - 1)
   doAssert not tc.deferKnownSeed(key, 500 + SeedRetryDelaySec) and tc.knownSeeders.len == 0
   tc.rememberRetiredSeed(first, 4000)
@@ -837,3 +845,50 @@ block oneSlotEviction:
   doAssert tc.evictIdleSeeders(500) == 1
   doAssert p.state == psDisconnected and p.commands.isClosed
   echo "PASS: a one-slot seeder can make room for a downloader"
+
+block trackedRotation:
+  let tc = makeClient()
+  tc.metainfo.announce = "https://tracker.invalid/announce"
+  tc.config.maxPeers = 50
+  tc.state = csSeeding
+  let now = epochTime()
+  var incumbents: seq[PeerConn]
+  for i in 0 ..< tc.config.maxPeers:
+    let p = tc.pexSeed(uint16(9000 + i), i < 3)
+    p.connectedAt = now - 240
+    incumbents.add(p)
+  incumbents[0].lastUsefulPexAt = now - 10
+  incumbents[3].source = srcManual
+  incumbents[4].peerInterested = true
+  tc.hp.recordAttempt("203.0.113.188:6881", incumbents[5].cachedAddr, now)
+  doAssert tc.queuePeerIfNeeded("203.0.113.51", 6881, srcPex, uint8(pexSeedOnly))
+  doAssert tc.evictIdleSeeders(now) == 0
+  doAssert tc.queuePeerIfNeeded("203.0.113.52", 6881, srcTracker)
+  tc.failedIps["203.0.113.52"] = (IpFailThreshold, now)
+  doAssert tc.queuePeerIfNeeded(incumbents[4].ip, 9070, srcLsd)
+  doAssert tc.evictIdleSeeders(now) == 0  # no replacement can use an eligible slot
+  for i in 1 .. 11:
+    doAssert tc.queuePeerIfNeeded("203.0.113." & $i, 6881, srcTracker)
+  doAssert tc.evictIdleSeeders(now) == 1
+  doAssert tc.knownSeeders.len == 1
+  for i in 0 .. 5: doAssert not incumbents[i].slotRotated
+  doAssert incumbents[6].slotRotated
+  doAssert tc.evictIdleSeeders(now + 31) == 0 # still awaiting confirmation
+  echo "PASS: full tracked pools keep donors and relays and rotate one seed against a usable address"
+
+block usefulPex:
+  let tc = makeClient()
+  tc.state = csSeeding
+  tc.config.maxPeers = 3
+  tc.metainfo.announce = "https://tracker.invalid/announce"
+  let p = tc.pexSeed(8411, true)
+  let other = tc.pexSeed(8412, true)
+  let spare = tc.pexSeed(8413, true)
+  let hint: CompactPeer = (ip: "203.0.113.190", port: 6881'u16)
+  tc.processPexPeers(@[hint], @[0'u8], p.cachedAddr, 460)
+  tc.processPexPeers(@[hint], @[0'u8], other.cachedAddr, 490)
+  doAssert p.usefulPex(500) and not other.usefulPex(500)
+  doAssert not p.usefulPex(460 + UsefulPexGraceSec)
+  doAssert tc.evictIdleSeeders(500) == 1 and not p.slotRotated
+  doAssert other.slotRotated xor spare.slotRotated
+  echo "PASS: only new possible downloader referrals protect their sender from rotation"

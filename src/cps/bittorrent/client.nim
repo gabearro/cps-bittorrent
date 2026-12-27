@@ -74,6 +74,9 @@ import peer_cache
 import ratelimit
 import network_route
 export network_route
+
+const MaxUploadSlots* = 64  ## Per-torrent bound, independent of download requests
+
 include "./private/disk.nim.inc"
 
 template btDebug(args: varargs[string, `$`]) =
@@ -116,6 +119,8 @@ const
   MetadataRequestLimit = 16
   MetadataPerPeer = 4
   MetadataTimeoutSec = 10.0
+  MetadataAlternateSec = 1.25
+  MetadataAlternateLimit = 4  # At most 64 KiB of extra requests per magnet.
   # Include the in-flight hash in both bounds. Big pieces fall back to the
   # ordinary commit path instead of retaining multiple large buffers.
   MaxOptimisticPieces = 4
@@ -132,9 +137,10 @@ const
   MaxHalfOpen* = 50           ## Maximum concurrent connection attempts
   MaxPerIp* = 1               ## Max connections to the same IP (prevent DHT spam)
   ReannounceIntervalMs* = 20000  ## Initial retry delay after tracker failure
-  UnchokeIntervalMs* = 10000    ## Re-evaluate choking every 10s
+  UnchokeIntervalMs* = 10000    ## Normal upload ranking and rotation interval
+  UploadProbeMs = 1000          # Batch new demand before reconsidering upload slots
+  ReciprocalCooldownSec = 5.0  # Bound extra ranking rounds on busy downloads
   MaxUnchokedPeers* = 4        ## Classic count and automatic starting point
-  MaxUploadSlots* = 64         ## Per-torrent bound, independent of download requests
   OptimisticUnchokeSec = 30.0
   StaleRequestTimeoutSec* = 30.0  ## Reclaim requests from peers silent for >30s
   UtpReconnectCooldownSec* = 300.0  ## 5-minute cooldown between uTP reconnect attempts per peer
@@ -158,6 +164,10 @@ type
 
   SwarmRoute = enum
     srPrimary, srAlternate
+
+  PexTransportReports = object
+    direct: uint8
+    sources: seq[tuple[via: string, flags: uint8]]
 
   PexRoster = ref object
     swarm: SwarmRoute
@@ -288,9 +298,23 @@ type
     uspFastest      ## Favor peers receiving the most payload from us
 
   UploadControl = object
-    target, baselineSlots, settle, backoff, quiet: int
+    target, baselineSlots, baselineSending, lastSending, settle, backoff, quiet: int
     lastSample, baselineRate, lastRate, lastLimit: float
-    seeding, narrowing: bool
+    lastUploaded: int64
+    seeding, narrowing, stalledProbe: bool
+
+  UploadSchedulingStats* = object
+    ## Last completed decision for this torrent. Counts cover eligible
+    ## interested peers before the decision. Grants include the optimistic
+    ## recipient. Deferred peers are waiting for queue space. Payload also
+    ## includes completed uploads to peers that have since left.
+    interested*, granted*, sending*, pending*, idle*: int
+    waiting*, untried*, returning*, deferred*: int
+    payloadBytes*: int64
+    intervalSeconds*: float
+    rateLimited*, queuePressure*: bool
+    target*, chokes*, unchokes*: int
+    probing*: bool
 
   ClientConfig* = object
     route*: NetworkRoute
@@ -360,11 +384,17 @@ type
     optimisticMinAgreePeers*: int        ## Min total peers that must agree (default 2)
     optimisticMinAgreeBlocks*: int       ## Min absolute number of agreed blocks needed (default 3)
 
+  SeedDialKind = enum sdkExplore, sdkReferral, sdkSeed
+  PexProbe = enum prNone, prBacklog, prSample
+
   PendingPeer = object
     ip, key: string
     port: uint16
     source: PeerSource
     pexFlags: uint8
+    downloaderHint: bool # Explicit non-seed report, independent of the authorizing source.
+    recentReferral: bool # Small PEX delta, including one without added.f.
+    roster: PexProbe # A newly advertised, unclassified list behind a backlog.
     swarm: SwarmRoute
     tcpOnly: bool # Restore a previously working TCP route after a failed uTP upgrade.
     priority: uint32
@@ -440,9 +470,16 @@ type
     retryAt: float
     contributed: bool
 
+  MetadataRequest = object
+    source, alternate: MetadataSource
+    piece: int
+    sentAt, alternateAt: float
+
   MetadataWindow = ref object
     sources: seq[MetadataSource]
-    pending: seq[tuple[source: MetadataSource, piece: int, sentAt: float]]
+    pending: seq[MetadataRequest]
+    alternatesSent, alternatesActive: int
+    wakeAt: float
     nextSource, nextPiece: int
     isolate: bool
     hasExplicitPeers: bool
@@ -528,6 +565,7 @@ type
     peers: Table[string, PeerConn]  ## addr -> PeerConn
     peerKeysCached: seq[string]    ## Shadow list of peers keys (avoids table iterator assertion in MT)
     peerHistory: Deque[PeerRecord]
+    olderWebEvents: Deque[PeerRecord]  ## Small overflow for quiet WebRTC sessions amid DHT churn.
     dhtDials*: DhtPeerDials
     disconnectedUntil: Table[string, float] ## Short cooldown after an explicit disconnect
     peerEvents: AsyncChannel[PeerEvent]
@@ -569,6 +607,8 @@ type
     pexWake: CpsVoidFuture      # Published and consumed under mtx.
     # BEP 55: cached peer hints from inbound PEX
     pexPeerFlags: Table[string, uint8]  ## canonical peer key -> added.f flags
+    pexReports: Table[string, PexTransportReports]
+    pexTargets: Table[string, HashSet[string]]
     hp*: HolepunchState              ## BEP 55: consolidated holepunch bookkeeping
     rendezvousSlots: seq[tuple[key, ip: string, via: RelayRef, sent: float, accepting: bool]]
     raceWindow, lastDhtProbe: float
@@ -586,6 +626,18 @@ type
     optimisticPeerKey: string  ## Current optimistic unchoke peer
     uploadRound: uint64
     uploadControl: UploadControl
+    uploadDecision: UploadSchedulingStats
+    uploadWake: CpsVoidFuture   # One wake per batch of missed grants, under mtx.
+    dialWake: CpsVoidFuture     # Arm after draining a slice under mtx. Coalesce arrivals.
+    startupRaces: int
+    nextSeedDial: array[SeedDialKind, MonoTime]
+    seedExploredThrough: uint64
+    lastExploredFresh: bool
+    lastSeedRotation: float
+    emptyReplacements: int
+    lastEmptyScan, emptyScanUntil: float
+    uploadCheckSoon: bool
+    nextReciprocalCheck: float
     lastPeerRotation: float
     lastRotationScan: float
     rotationCursor: int
@@ -613,6 +665,7 @@ type
     # Seeder eviction: addresses of peers evicted as seeders (prevents reconnection)
     knownSeeders: Table[string, tuple[time: float, swarm: SwarmRoute]]
     dhtRefresh: array[SwarmRoute, CpsVoidFuture]
+    nextSeedRefill: array[SwarmRoute, MonoTime]  # Shared across trackers for one info hash
     # PEX peer discovery counter: total unique peers received via PEX (monotonically increasing)
     pexPeersReceived*: int
     # Internal stop signal used to interrupt sleeps promptly during shutdown.
@@ -1198,11 +1251,21 @@ proc sleepOrStop(client: TorrentClient, ms: int): CpsVoidFuture {.inline.} =
 # Extracted helpers — reduce duplication across the 4800+ line orchestrator.
 # ---------------------------------------------------------------------------
 
+proc wakeDials(client: TorrentClient) {.inline.} =
+  if client.dialWake != nil and client.pendingPeers.len > 0 and
+      client.halfOpenCount < MaxHalfOpen and
+      client.connectedPeerCount + client.halfOpenCount < client.config.maxPeers:
+    let wake = move(client.dialWake)
+    if not wake.finished: wake.complete()
+
 proc releaseRendezvous(client: TorrentClient, key: string) =
   for i in countdown(client.rendezvousSlots.high, 0):
     if client.rendezvousSlots[i].key == key:
       client.rendezvousSlots.del(i)
+      client.wakeDials()
       break
+
+include "./private/pex_transport.nim.inc"
 
 proc setPeer(client: TorrentClient, key: string, peer: PeerConn) =
   ## Insert or replace a peer, keeping the cached key list in sync.
@@ -1213,6 +1276,10 @@ proc setPeer(client: TorrentClient, key: string, peer: PeerConn) =
   if key notin client.peers:
     client.peerKeysCached.add(key)
   else:
+    let replaced = client.peers[key]
+    if replaced != peer:
+      client.forgetPexTransport(key)
+      client.disk.discardReads(replaced)
     client.sentPex.del(key)
     when defined(cpsWebTorrent):
       if client.webHandshakes.len != 0: client.webHandshakes.del(key)
@@ -1220,17 +1287,22 @@ proc setPeer(client: TorrentClient, key: string, peer: PeerConn) =
   peer.trackInboxBlocks = true
   client.peers[key] = peer
 
-proc refillUploads(client: TorrentClient)
+proc refillUploads(client: TorrentClient, decision: ptr UploadSchedulingStats = nil)
 
 proc delPeer(client: TorrentClient, key: string) =
   ## Remove a peer, keeping the cached key list in sync.
   let removed = client.peers.getOrDefault(key)
+  if removed != nil: client.disk.discardReads(removed)
   if removed != nil and removed.superSeedOffer > 0:
     client.seedClaims.del(removed.superSeedOffer - 1)
     removed.superSeedOffer = 0
   when defined(cpsWebTorrent):
     if client.webHandshakes.len != 0: client.webHandshakes.del(key)
   client.peers.del(key)
+  client.forgetPexTransport(key)
+  client.pexReports.withValue(key, reports):
+    reports[].direct = 0
+    client.refreshPexTransport(key)
   client.sentPex.del(key)
   client.otherPeerRoutes.del(key)
   let idx = client.peerKeysCached.find(key)
@@ -1252,6 +1324,7 @@ proc releasePeerSlot(client: TorrentClient, key: string) =
     client.connectedPeerCount = max(0, client.connectedPeerCount - 1)
   else:
     client.halfOpenCount = max(0, client.halfOpenCount - 1)
+  client.wakeDials()
 
 proc snapshotPeerKeys(client: TorrentClient): seq[string] =
   ## Snapshot peer keys without iterating the hash table (MT-safe).
@@ -1378,9 +1451,9 @@ proc initClientCommon(client: TorrentClient, config: ClientConfig) =
       raise newException(ValueError, "Local discovery dispatcher and socket do not match")
     client.config.sharedLsdSock = client.config.sharedLsd.socket
   if client.config.partialBytes <= 0: client.config.partialBytes = DefaultPartialBytes
-  client.uploadBudget = UploadBudget()
   if config.enableDiskPipeline or config.sharedDisk != nil:
     client.disk = newDiskQueue(config.diskQueueBytes, config.diskHashWorkers, config.sharedDisk)
+  client.uploadBudget = newUploadBudget(if client.disk == nil: nil else: client.disk.wake)
   client.bandwidthLimiter = newBandwidthLimiter(
     uploadBps = config.uploadBandwidth,
     downloadBps = config.downloadBandwidth,
@@ -1572,6 +1645,14 @@ proc selfDial(own: set[TransportKind], source: PeerSource, flags: uint8): bool =
   ptTcp in own or (ptUtp in own and
     (flags and (uint8(pexUtp) or uint8(pexHolepunch))) != 0)
 
+proc queuedSelfDial(client: TorrentClient, own: set[TransportKind], key: string,
+                    source: PeerSource, flags: uint8, tcpOnly: bool): bool {.inline.} =
+  # A gateway lease can change while the referral waits. Only a PEX dial
+  # should inherit its current transport report for the self check.
+  if source == srcPex and not tcpOnly and ptUtp in own:
+    return own.selfDial(source, flags or client.pexPeerFlags.getOrDefault(key))
+  own.selfDial(source, flags)
+
 proc closePeerStream(client: TorrentClient, key: string) =
   ## Close a peer's stream safely (non-CPS helper to avoid field access in CPS env).
   if key in client.peers:
@@ -1660,6 +1741,18 @@ proc peerSourceAllowed(client: TorrentClient, source: PeerSource): bool {.inline
   not (client.isPrivate and source in DiscoverySources) and
     not (source == srcMagnet and client.config.disableMagnetPeers)
 
+proc freePeerSlots(client: TorrentClient): int {.inline.} =
+  min(MaxHalfOpen - client.halfOpenCount,
+      client.config.maxPeers - client.connectedPeerCount - client.halfOpenCount)
+
+proc fitsRendezvous(client: TorrentClient, key, ip: string, tcpOnly: bool, incoming = false): bool {.inline.} =
+  # Call only after checking physical capacity. Protect both the pending
+  # handshake and its one-per-IP allowance, including when slots are spare.
+  for slot in client.rendezvousSlots:
+    if key == slot.key: return not tcpOnly and (incoming or not slot.accepting)
+    if ip == slot.ip: return false
+  client.freePeerSlots > client.rendezvousSlots.len
+
 include "./private/peer_policy.nim.inc"
 include "./private/seed_discovery.nim.inc"
 
@@ -1694,7 +1787,8 @@ proc probeEndpoint(client: TorrentClient, ip: string): bool =
 
 proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
                        source: PeerSource, pexFlags: uint8 = 0'u8,
-                       swarm = srPrimary, tcpOnly = false): bool =
+                       swarm = srPrimary, tcpOnly = false, flagsPresent = false,
+                       smallUpdate = false, roster = prNone): bool =
   ## Queue a peer for connection. Rejects invalid ports, non-routable IPs
   ## (except LSD which discovers local peers), and enforces MaxPendingPeers cap.
   if port == 0:
@@ -1718,9 +1812,11 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
     return false  # Non-routable IP — would fail to connect
   let endpoint = canonicalPeerAddress(ip, port)
   let pKey = endpoint.key
+  let hasReport = source == srcPex and (flagsPresent or pexFlags != 0)
+  let downloaderHint = hasReport and (pexFlags and uint8(pexSeedOnly)) == 0
   # Skip known seeders when seeding — prevents re-queuing evicted seeders
   # that tracker/DHT/PEX keep rediscovering (the main source of churn).
-  if source != srcManual and client.deferKnownSeed(pKey):
+  if source != srcManual and client.deferKnownSeed(pKey, freshHint = downloaderHint):
     return false
   if pKey in client.failedOn(swarm) and epochTime() - client.failedOn(swarm)[pKey] < PeerBackoffSec:
     return false
@@ -1728,6 +1824,33 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
   if live != nil or pKey in client.pendingPeerKeys:
     let existing = if live != nil: client.swarmFor(live.infoHash)
                    else: client.pendingPeerKeys[pKey]
+    if live == nil and source == srcPex and (hasReport or smallUpdate) and
+        swarm == existing and client.state == csSeeding:
+      # A tracker or DHT can get there first. Keep its authorization,
+      # priority and FIFO position while updating the referral evidence.
+      for i in 0 ..< client.pendingPeers.len:
+        if client.pendingPeers[i].key == pKey:
+          var entry = client.pendingPeers[i]
+          let previousKind = entry.dialKind
+          if hasReport:
+            let recent = downloaderHint and (smallUpdate or entry.recentReferral)
+            if entry.downloaderHint == downloaderHint and entry.pexFlags == pexFlags and
+                entry.recentReferral == recent: break
+            entry.downloaderHint = downloaderHint
+            entry.pexFlags = pexFlags
+            entry.recentReferral = recent
+          elif not entry.seedOnlyHint and not entry.recentReferral:
+            # A newly reported contact can already be deep in a DHT or
+            # tracker roster. Missing flags never erase explicit evidence.
+            entry.recentReferral = true
+          else:
+            break
+          entry.roster = prNone
+          client.pendingPeers.del(i)
+          client.pendingPeers.push(entry)
+          if entry.dialKind != previousKind or entry.dialKind == sdkReferral:
+            client.wakeDials()
+          break
     if source == srcTracker and swarm == existing and
         ((client.metadataWindow != nil and client.metadataWindow.hasExplicitPeers) or
          (client.peerHints.len != 0 and (ip, port) in client.peerHints)):
@@ -1754,12 +1877,21 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
   if client.pendingPeers.len >= MaxPendingPeers:
     # A single tracker reply can fill the entire heap. Keep one place for
     # the first endpoint in the other swarm without increasing the bound.
-    if not client.hasAlternate: return false
+    let favorReferral = client.state == csSeeding and downloaderHint and not client.isPrivate
+    if not client.hasAlternate and not favorReferral: return false
     var worst = -1
+    var sameRoute = false
+    var fallback = -1
     for i in 0 ..< client.pendingPeers.len:
-      if client.pendingPeers[i].swarm == swarm: return false
-      if client.pendingPeers[i].source == srcManual: continue
-      if worst < 0 or client.pendingPeers[worst] < client.pendingPeers[i]: worst = i
+      let candidate {.cursor.} = client.pendingPeers[i]
+      if candidate.swarm == swarm:
+        sameRoute = true
+        if not favorReferral: return false
+        if candidate.seedOnlyHint and candidate.source != srcManual and not candidate.tcpOnly and
+            (worst < 0 or client.pendingPeers[worst] < candidate): worst = i
+      elif candidate.source != srcManual and
+          (fallback < 0 or client.pendingPeers[fallback] < candidate): fallback = i
+    if not sameRoute and client.hasAlternate: worst = fallback
     if worst < 0: return false
     let replaced = client.pendingPeers[worst].key
     client.removePendingPeer(replaced)
@@ -1768,8 +1900,11 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
   inc client.nextPendingOrder
   client.pendingPeers.push(PendingPeer(ip: endpoint.host, port: port, source: source,
     pexFlags: pexFlags, swarm: swarm, tcpOnly: tcpOnly, key: pKey,
+    downloaderHint: downloaderHint, recentReferral: smallUpdate and (not hasReport or downloaderHint),
+    roster: roster,
     priority: priority, order: client.nextPendingOrder))
   client.pendingPeerKeys[pKey] = swarm
+  client.wakeDials()
   true
 
 include "./private/client_peer_cache.nim.inc"
@@ -1803,6 +1938,11 @@ proc processPexPeers(client: TorrentClient, peers: seq[CompactPeer],
   let swarm = if relay != nil: client.swarmFor(relay.infoHash) else: srPrimary
   let canRelay = client.holepunchEnabled and relay != nil and relay.state == psActive and
     relay.extensions.supportsExtension(UtHolepunchName)
+  # A second large roster can sit behind minutes of speculative dials.
+  # Probe both ends and the middle within the existing referral budget.
+  # Do not let a repeated bulk list promote all its previous endpoints.
+  let sampleRoster = client.state == csSeeding and flags.len == 0 and
+    peers.len > 4 and client.pendingPeers.len >= SeedHalfOpen
   var pidx = 0
   while pidx < peers.len:
     let added = peers[pidx]
@@ -1813,18 +1953,24 @@ proc processPexPeers(client: TorrentClient, peers: seq[CompactPeer],
         not validRelayEndpoint(ip, added.port, relay) or
         client.ownTransports(ip, added.port).selfDial(srcPex, pFlags): continue
     let pk = peerKey(ip, added.port)
-    if pk in client.pexPeerFlags:
-      client.pexPeerFlags[pk] = client.pexPeerFlags[pk] or pFlags
-    else:
-      client.pexPeerFlags[pk] = pFlags
+    if pidx <= flags.len and relay != nil and relay.state == psActive:
+      client.updatePexTransport(pk, relayKey, pFlags)
     if canRelay and (pFlags and uint8(pexHolepunch)) != 0:
       client.hp.recordRelay(pk, relayKey, nowTs)
     elif pidx <= flags.len and client.hp.hasRelay(pk):
       client.hp.removeRelay(pk, relayKey)
     # A dial can be in flight on the other hash. Let the queue remember
     # its alternative without counting a duplicate endpoint as a new peer.
-    if client.queuePeerIfNeeded(ip, added.port, srcPex, pFlags, swarm):
+    let roster = if not sampleRoster: prNone
+                 elif pidx == 1 or pidx == (peers.len + 1) div 2 or pidx == peers.len: prSample
+                 else: prBacklog
+    # Resolve transport hints at dial time. A queued copy could survive
+    # a flag withdrawal, a PEX drop or the reporting peer's disconnect.
+    if client.queuePeerIfNeeded(ip, added.port, srcPex, pFlags and not PexTransportMask, swarm,
+        flagsPresent = pidx <= flags.len, smallUpdate = peers.len <= 4, roster = roster):
       client.pexPeersReceived += 1
+      if relay != nil and (pFlags and uint8(pexSeedOnly)) == 0:
+        relay.lastUsefulPexAt = nowTs
 
 proc canUseTransportPort(peer: PeerConn): bool =
   # Incoming TCP uses a temporary source port. Only BEP 10's p tells us
@@ -2044,6 +2190,8 @@ proc applyPrivateProtocolGating(client: TorrentClient) =
   client.hp = initHolepunchState()
   client.rendezvousSlots.setLen(0)
   client.pexPeerFlags.clear()
+  client.pexReports.clear()
+  client.pexTargets.clear()
   reset(client.lastPex)
   client.sentPex.clear()
   client.wakePex()
@@ -2154,10 +2302,6 @@ const
   HolepunchDirectUtpTimeoutMs = 8000 ## Give rendezvous attempts longer than normal uTP fallback
   RendezvousSlotSec = 1.5  # Leave most of each five-second interval for ordinary dials.
 
-proc freePeerSlots(client: TorrentClient): int {.inline.} =
-  min(MaxHalfOpen - client.halfOpenCount,
-      client.config.maxPeers - client.connectedPeerCount - client.halfOpenCount)
-
 proc hasPeerSlot(client: TorrentClient): bool {.inline.} =
   ## Reserve a slot at dial/accept time. All outstanding handshakes could
   ## complete before the next connection loop or peer event runs.
@@ -2177,14 +2321,6 @@ proc refreshRendezvous(client: TorrentClient, now: float) =
     if now < slot.sent or now - slot.sent >= RendezvousSlotSec or not active or
         not client.holepunchEnabled or client.utpMgr == nil or client.utpMgr.closed:
       client.rendezvousSlots.del(i)
-
-proc fitsRendezvous(client: TorrentClient, key, ip: string, tcpOnly: bool, incoming = false): bool {.inline.} =
-  # Call only after checking physical capacity. Protect both the pending
-  # handshake and its one-per-IP allowance, including when slots are spare.
-  for slot in client.rendezvousSlots:
-    if key == slot.key: return not tcpOnly and (incoming or not slot.accepting)
-    if ip == slot.ip: return false
-  client.freePeerSlots > client.rendezvousSlots.len
 
 proc canAdmitPeer(client: TorrentClient, key: string, ip = "", tcpOnly = false,
                   incoming = false): bool =
@@ -2279,7 +2415,7 @@ proc addPeer(client: TorrentClient, address: string, port: uint16,
     return false
   # The gateway may have granted or changed a lease since queue admission.
   let own = client.ownTransports(ip, port)
-  if own.selfDial(source, pexFlags): return false
+  if client.queuedSelfDial(own, key, source, pexFlags, tcpOnly): return false
   # A relay-assisted dial bypasses ordinary backoff, never the slot limits.
   if not bypassBackoff or source == srcHolepunch:
     var ipCount: int = 0
@@ -2336,9 +2472,7 @@ proc addPeer(client: TorrentClient, address: string, port: uint16,
     peer.utpConnectTimeoutMs = utpConnectTimeoutMs
   peer.localUtpPort = client.advertisedPort(ip)
   # Old PEX hints must not prevent a new TCP-only dial after a remap.
-  let flags = pexFlags or client.pexPeerFlags.getOrDefault(key)
-  if flags != 0:
-    client.pexPeerFlags[key] = flags
+  let flags = client.dialPexFlags(key, pexFlags)
   peer.pexFlags = flags
   peer.pexHasUtp = (flags and uint8(pexUtp)) != 0
   peer.pexHasHolepunch = (flags and uint8(pexHolepunch)) != 0
@@ -2347,6 +2481,17 @@ proc addPeer(client: TorrentClient, address: string, port: uint16,
     inc client.dhtDials.attempts
     peer.pendingDhtDial = true
   client.raceIntroduction(peer, epochTime())
+  # Overlap a TCP fallback only for a few unknown endpoints at startup.
+  # Preserve explicit transport choices and simultaneous opens. Exhausted
+  # budgets never replenish on a series of failed dials.
+  if client.state == csDownloading and not client.metadataProbe and
+      not client.config.metadataOnly and client.startupRaces < 4 and
+      client.connectedPeerCount + client.halfOpenCount < 4 and
+      peer.utpManager != nil and not peer.route.isProxied and not bypassBackoff and
+      peer.utpConnectTimeoutMs == UtpFallbackTimeoutMs and source != srcHolepunch and
+      not peer.duringRendezvous and not peer.pexHasUtp and not peer.pexHasHolepunch:
+    peer.startupRace = true
+    inc client.startupRaces
   client.setPeer(key, peer)
   client.halfOpenCount += 1
 
@@ -2362,10 +2507,13 @@ proc peerIsSeed(client: TorrentClient, peer: PeerConn): bool =
 
 proc markPeerAsSeed(client: TorrentClient, peer: PeerConn) =
   ## Mark a peer for seeder eviction if we're seeding and it's not already marked.
-  ## Records the current PEX count so eviction can check if PEX yielded new peers.
   if client.state == csSeeding and peer.markedSeedAt == 0.0:
     peer.markedSeedAt = epochTime()
-    peer.pexCountAtMark = client.pexPeersReceived
+
+proc clearSeedMark(client: TorrentClient, peer: PeerConn) =
+  if not peer.peerUploadOnly:
+    peer.markedSeedAt = 0.0
+    client.knownSeeders.del(peer.cachedAddr)
 
 proc cacheMagnetPiece(peer: PeerConn, index: int, available: bool) =
   # With no piece count yet, a bit records a change from the last HAVE_ALL
@@ -2456,6 +2604,10 @@ proc queueChoke(peer: PeerConn, choke: bool): bool =
   if peer.amChoking == choke: return true
   if not peer.commands.trySend(if choke: chokeMsg() else: unchokeMsg()): return false
   peer.amChoking = choke
+  peer.noteTransition(if choke: ptUploadChoked else: ptUploadOpen)
+  if not choke:
+    peer.uploadHistory.dryRounds = 0
+    peer.uploadHistory.retrying = false
   true
 
 proc unchokedPeerCount*(client: TorrentClient): int =
@@ -2470,18 +2622,59 @@ proc slotCeiling(limit: float): int {.inline.} =
   if limit <= 0: MaxUploadSlots
   else: clamp(int(limit / BlockSize.float), 2, MaxUploadSlots)
 
-proc uploadSlotLimit*(client: TorrentClient): int =
-  ## Current grant budget. The bandwidth limiter still governs every write.
+proc uploadSlotLimit(client: TorrentClient, limit: float): int {.inline.} =
   if client.config.uploadSlots > 0: return min(client.config.uploadSlots, MaxUploadSlots)
   let target = client.uploadControl.target
-  min(if target > 0: target else: MaxUnchokedPeers,
-      slotCeiling(client.bandwidthLimiter.effectiveRate(Upload)))
+  min(if target > 0: target else: MaxUnchokedPeers, slotCeiling(limit))
 
-proc refillUploads(client: TorrentClient) =
+proc uploadSlotLimit*(client: TorrentClient): int =
+  ## Current grant budget. The bandwidth limiter still governs every write.
+  client.uploadSlotLimit(client.bandwidthLimiter.effectiveRate(Upload))
+
+proc uploadScheduling*(client: TorrentClient): UploadSchedulingStats =
+  ## Return the most recent upload decision. Call with client.mtx held.
+  client.uploadDecision
+
+proc adaptiveSeed(client: TorrentClient): bool {.inline.} =
+  client.state == csSeeding and client.config.uploadSlots == 0 and
+    client.config.uploadPolicy != uspRoundRobin
+
+proc wakeUploadCheck(client: TorrentClient) =
+  # Batch new demand. Never rank peers inline on the I/O path.
+  if client.uploadCheckSoon: return
+  client.uploadCheckSoon = true
+  let wake = move(client.uploadWake)
+  if wake != nil: wake.complete()
+
+proc requestUploadCheck(client: TorrentClient) =
+  if client.adaptiveSeed: client.wakeUploadCheck()
+
+proc considerReciprocity(client: TorrentClient, peer: PeerConn) =
+  # An interested peer that just delivered its first useful block may be
+  # evaluating us in its next unchoke round. Let the usual ranking decide
+  # after one short sample. Leave the slot cap and optimistic turn intact.
+  if client.state != csDownloading or client.config.uploadSlots != 0 or
+      client.config.uploadPolicy != uspReciprocal or client.uploadCheckSoon or
+      not peer.amChoking or not peer.peerInterested or peer.peerChoking or
+      not peer.amInterested or not peer.uploadOpen or peer.slotDraining or
+      peer.uploadRetrySize != 0 or peer.uploadHistory.contributed != 0 or
+      peer.contributedBytes == 0: return
+  let now = getMonoTime().ticks.float / 1e9
+  if now < client.nextReciprocalCheck: return
+  client.nextReciprocalCheck = now + ReciprocalCooldownSec
+  client.wakeUploadCheck()
+
+proc preferSeedOffer(peer: PeerConn): bool {.inline.} =
+  # Try new interest and previously productive receivers before repeating
+  # a silent offer. A request we could not admit also demonstrated demand.
+  not peer.uploadHistory.sampled or peer.uploadHistory.retrying or
+    (peer.uploadHistory.dryRounds == 0 and peer.bytesUploaded > 0)
+
+proc refillUploads(client: TorrentClient, decision: ptr UploadSchedulingStats = nil) =
   # Fill vacancies between rounds without changing the rate snapshots.
   # Proactive seed unchokes yield to peers that actually want data.
   if client.state notin {csDownloading, csSeeding}: return
-  var free = client.uploadSlotLimit
+  var free = if decision != nil: decision.target else: client.uploadSlotLimit
   var idle: array[MaxUploadSlots, PeerConn]
   var idleCount = 0
   for key in client.peerKeysCached:
@@ -2491,15 +2684,34 @@ proc refillUploads(client: TorrentClient) =
       if not peer.peerInterested and idleCount < idle.len:
         idle[idleCount] = peer
         inc idleCount
-  for key in client.peerKeysCached:
-    if free <= 0 and idleCount == 0: break
-    let peer = client.peers.getOrDefault(key)
-    if not peer.uploadOpen or peer.slotDraining or not peer.peerInterested or not peer.amChoking: continue
-    if peer.uploadRetrySize > 0: continue
-    while free <= 0 and idleCount > 0:
-      dec idleCount
-      if idle[idleCount].queueChoke(true): inc free
-    if free > 0 and peer.queueChoke(false): dec free
+  let seed = client.adaptiveSeed
+  var skipped = false
+  for fallback in [false, true]:
+    if fallback and not skipped: break
+    for key in client.peerKeysCached:
+      if free <= 0 and idleCount == 0 and (not seed or client.uploadCheckSoon): return
+      let peer = client.peers.getOrDefault(key)
+      if not peer.uploadOpen or peer.slotDraining or not peer.peerInterested or not peer.amChoking: continue
+      if free <= 0 and idleCount == 0:
+        client.requestUploadCheck()
+        return
+      if peer.uploadRetrySize > 0:
+        client.requestUploadCheck()
+        continue
+      if seed and not peer.preferSeedOffer:
+        if not fallback:
+          skipped = true
+          continue
+      elif fallback: continue
+      while free <= 0 and idleCount > 0:
+        dec idleCount
+        if idle[idleCount].queueChoke(true):
+          inc free
+          if decision != nil: inc decision.chokes
+      if free > 0 and peer.queueChoke(false):
+        dec free
+        if decision != nil: inc decision.unchokes
+      else: client.requestUploadCheck()
 
 proc requestLimit(peer: PeerConn): int {.inline.} =
   # BEP 10 reqq is a ceiling for the entire pipeline, including races.
@@ -3205,8 +3417,19 @@ proc deferRequest(client: TorrentClient, peer: PeerConn, pi, offset: int,
   if best != nil:
     discard client.queueBlock(best, best.cachedAddr, pi, offset, pm.blockLength(pi, offset))
 
-proc releaseMetadata(window: MetadataWindow, i: int, retry = true) =
+proc releaseMetadata(window: MetadataWindow, i: int, retry = true, failed: MetadataSource = nil) =
   let req = window.pending[i]
+  if req.alternate != nil:
+    dec window.alternatesActive
+    if failed != nil:
+      # Preserve the other owner's original deadline after a reject or disconnect.
+      dec failed.inFlight
+      if failed == req.source:
+        window.pending[i].source = req.alternate
+        window.pending[i].sentAt = req.alternateAt
+      window.pending[i].alternate = nil
+      return
+    dec req.alternate.inFlight
   dec req.source.inFlight
   if retry: window.nextPiece = req.piece
   window.pending.del(i)
@@ -3221,7 +3444,8 @@ proc updateMetadataSource(window: MetadataWindow, key: string,
       source.extensionId = id
       return
     for j in countdown(window.pending.high, 0):
-      if window.pending[j].source == source: window.releaseMetadata(j)
+      if window.pending[j].source == source or window.pending[j].alternate == source:
+        window.releaseMetadata(j, failed = source)
     if window.preferred == source: window.preferred = nil
     if usable:
       source.extensionId = id
@@ -3265,12 +3489,56 @@ proc nextMetadataPiece(window: MetadataWindow, exchange: MetadataExchange): int 
     if not pending: return piece
   -1
 
+proc checkMetadataTail(client: TorrentClient, now: float) =
+  # Give every missing piece a first owner before using spare request slots.
+  # Keep the original in flight. A late valid reply can still win.
+  let window = client.metadataWindow
+  let exchange = client.metadataExchange
+  let tail = not window.isolate and window.sources.len > 1 and
+    exchange.receivedCount + window.pending.len == exchange.numPieces
+  var deadline = now + 5.0
+  for req in window.pending.mitems:
+    deadline = min(deadline, req.sentAt + MetadataTimeoutSec)
+    if not tail or req.alternateAt != 0 or window.alternatesSent >= MetadataAlternateLimit or
+        window.pending.len + window.alternatesActive >= MetadataRequestLimit: continue
+    let at = req.sentAt + MetadataAlternateSec
+    if at > now:
+      deadline = min(deadline, at)
+      continue
+    # Prefer an idle provider to a peer already holding other overdue pieces.
+    var alternate: MetadataSource
+    for other in window.sources:
+      if other == req.source or other.size != exchange.totalSize or
+          other.inFlight >= MetadataPerPeer or other.retryAt > now or
+          (alternate != nil and other.inFlight >= alternate.inFlight): continue
+      let peer = client.peers.getOrDefault(other.key)
+      if peer == nil or peer.state != psActive or peer.slotDraining or
+          peer.commands.isClosed or not client.peerSourceAllowed(peer.source): continue
+      alternate = other
+      if other.inFlight == 0: break
+    if alternate == nil: continue
+    let peer = client.peers[alternate.key]
+    if not peer.commands.trySend(extendedMsg(alternate.extensionId, encodeMetadataRequest(req.piece))):
+      alternate.retryAt = now + RequestRetrySec
+      continue
+    req.alternate = alternate
+    req.alternateAt = now
+    inc alternate.inFlight
+    inc window.alternatesSent
+    inc window.alternatesActive
+  # Reuse the transfer's single refresh timer. A second source can appear
+  # long after the first request and must shorten an already armed wait.
+  let earlier = deadline < now + 5.0 and (window.wakeAt == 0 or deadline < window.wakeAt)
+  window.wakeAt = deadline
+  if earlier: client.wakeScheduler()
+
 proc requestMetadata(client: TorrentClient, now: float) =
   ## Called with mtx held. Queue commands without awaiting a blocked writer.
   let window = client.metadataWindow
   if window == nil or client.state != csDownloading: return
   var exchange = client.metadataExchange
-  while window.pending.len < MetadataRequestLimit:
+  defer: client.checkMetadataTail(now)
+  while window.pending.len + window.alternatesActive < MetadataRequestLimit:
     if exchange.numPieces > 0 and
        exchange.receivedCount + window.pending.len >= exchange.numPieces:
       return
@@ -3298,7 +3566,7 @@ proc requestMetadata(client: TorrentClient, now: float) =
       continue
     if window.isolate: window.preferred = source
     inc source.inFlight
-    window.pending.add((source, piece, now))
+    window.pending.add(MetadataRequest(source: source, piece: piece, sentAt: now))
 
 proc handleMetadataReply(client: TorrentClient, key: string, piece, size: int,
                          data: string, now: float): bool =
@@ -3307,11 +3575,16 @@ proc handleMetadataReply(client: TorrentClient, key: string, piece, size: int,
   let exchange = client.metadataExchange
   if window == nil or client.state != csDownloading: return false
   for i, req in window.pending:
-    if req.piece != piece or req.source.key != key: continue
-    let source = req.source
-    let complete = size == exchange.totalSize and exchange.receivePiece(piece, data)
+    if req.piece != piece: continue
+    let source = if req.source.key == key: req.source else: req.alternate
+    if source == nil or source.key != key: return false
+    var complete = size == exchange.totalSize and exchange.receivePiece(piece, data)
+    # A one-piece reply can be authenticated before retiring the other
+    # source. A failed hash clears the received flag, like a bad length.
+    if complete and req.alternate != nil and exchange.numPieces == 1:
+      complete = exchange.assembleAndVerify().len != 0
     let accepted = exchange.received[piece]
-    window.releaseMetadata(i, retry = not accepted)
+    window.releaseMetadata(i, retry = not accepted, failed = if accepted: nil else: source)
     if accepted:
       source.contributed = true
     else:
@@ -4178,7 +4451,7 @@ proc onPieceVerified(client: TorrentClient, pieceIdx: int,
 
   if client.state == csDownloading and client.pieceMgr.isComplete:
     client.state = csSeeding
-    for swarm in SwarmRoute: client.wakeSeedDiscovery(swarm)
+    for swarm in SwarmRoute: client.wakeSeedDiscovery(swarm, completed = true)
     if client.trackerCompleted != nil: client.trackerCompleted.complete()
     await client.events.send(ClientEvent(kind: cekCompleted))
     # Keep upload slots already granted while downloading.
@@ -4509,13 +4782,12 @@ proc handleHolepunch(client: TorrentClient, relay: PeerConn,
 proc updateUploadOnly(client: TorrentClient, peer: PeerConn, enabled: bool) =
   # A partial seed may start downloading again. Keep the seeder mark
   # if the peer's bitfield independently shows it has every piece.
+  let wasEnabled = peer.peerUploadOnly
+  peer.peerUploadOnly = enabled
   if enabled:
     client.markPeerAsSeed(peer)
-  elif peer.peerUploadOnly and not client.peerIsSeed(peer):
-    peer.markedSeedAt = 0.0
-    peer.pexCountAtMark = 0
-    client.knownSeeders.del(peer.cachedAddr)
-  peer.peerUploadOnly = enabled
+  elif wasEnabled and not client.peerIsSeed(peer):
+    client.clearSeedMark(peer)
 
 proc updatePeerCapabilities(client: TorrentClient, key: string, peer: PeerConn,
                             registry: ExtensionRegistry) =
@@ -4534,8 +4806,11 @@ proc updatePeerCapabilities(client: TorrentClient, key: string, peer: PeerConn,
   # A browser's ICE address is not a TCP/uTP listen endpoint. Do not mix
   # it with the address advertised by an extension handshake.
   peer.remoteListenPort = if peer.transport == ptWebRtc: 0'u16 else: registry.remoteListenPort
-  if peer.remoteListenPort > 0 and key in client.pexPeerFlags:
-    client.pexPeerFlags[peerKey(peer.ip, peer.remoteListenPort)] = client.pexPeerFlags[key]
+  if peer.remoteListenPort > 0 and key in client.pexPeerFlags and key notin client.pexReports:
+    # Never copy third-party hints across endpoints or overwrite another report.
+    let advertised = peerKey(peer.ip, peer.remoteListenPort)
+    if advertised notin client.pexReports:
+      client.pexPeerFlags[advertised] = client.pexPeerFlags[key]
 
 proc acceptPeerBlock(client: TorrentClient, peer: PeerConn, pi, offset: int,
                      data: sink string, arrivalClock: float,
@@ -4558,6 +4833,8 @@ proc acceptPeerBlock(client: TorrentClient, peer: PeerConn, pi, offset: int,
   # Keep the adaptive pipeline tied to actual delivered throughput.
   if client.sampleAdvance > 0: dec client.sampleAdvance
   peer.recordDelivery(arrivalClock, data.len)
+  if peer.amChoking and peer.contributedBytes == data.len:
+    client.considerReciprocity(peer)
   let others = pm.getRacingPeers(pi, offset)
   var keep: seq[string]
   if others.len > 0 and not (client.playback.window.streaming and client.inPlayback(pi)) and
@@ -4704,6 +4981,7 @@ proc finishMetainfo(client: TorrentClient): CpsVoidFuture {.cps.} =
     if client.state in {csStopping, csStopped}: return
   if client.pieceMgr.isComplete:
     client.state = csSeeding
+    for swarm in SwarmRoute: client.wakeSeedDiscovery(swarm, completed = true)
     # Mark all connected seeders for eviction
     let markKeys = client.snapshotPeerKeys()
     var mki = 0
@@ -4899,6 +5177,8 @@ when defined(cpsWebTorrent):
     client.webHandshakes.del(key)
     if peer.handshakeComplete:
       inc client.webCounters.handshakes
+      peer.timeline.establishedAt = epochTime()
+      client.appendPeerEvent(peer.webEvent(false))
     elif not peer.closedByPolicy and not peer.slotRotated and
         client.state in {csDownloading, csSeeding}:
       inc client.webCounters.failed
@@ -4958,8 +5238,11 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     if client.halfOpenCount > 0:
       client.halfOpenCount -= 1
     client.connectedPeerCount += 1
+    client.wakeDials()
     if key in client.peers:
       client.peers[key].wasConnected = true
+      if client.peers[key].timeline.establishedAt == 0:
+        client.peers[key].timeline.establishedAt = epochTime()
       # The mapping may have changed during the handshake.
       if client.natMgr != nil: client.refreshPeerPort(client.peers[key])
     # Restore state from uTP reconnection snapshot if available.
@@ -5083,35 +5366,37 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       freedBlocks = client.releaseRequests(peer, key)
       if peer.peerBitfield.len > 0:
         client.updateAvailability(peer.peerBitfield, false)
-      # Track failed peer for backoff — skip for peers that transferred data,
-      # holepunch peers (gated by holepunchBackoff), and uTP reconnection
-      # disconnects (deliberate transport upgrade, not a failure).
+      # A successful seed-to-seed session often closes at the remote end.
+      # Remember it too, otherwise the next tracker list repeats that work.
+      let lostSwarm = client.swarmFor(peer.infoHash)
+      let lostDemand = peer.peerInterested and not peer.peerUploadOnly and peer.markedSeedAt == 0
+      if client.state == csSeeding and peer.wasConnected and not peer.closedByPolicy and
+          not peer.slotRotated and not peer.peerInterested and peer.transport != ptWebRtc and
+          peer.source != srcManual and key notin client.utpReconnectInProgress and
+          (peer.peerUploadOnly or client.peerIsSeed(peer)):
+        client.rememberRetiredSeed(peer, epochTime())
+      # Cool down an empty session at this endpoint. Only an actual failed
+      # handshake warrants dropping a cached contact or penalizing the IP.
       if not peer.slotRotated and not peer.closedByPolicy and
          peer.bytesDownloaded == 0 and peer.bytesUploaded == 0 and
          not client.peerIpBlocked(peer.ip) and
          peer.source != srcHolepunch and peer.transport != ptWebRtc and
          not (peer.duringRendezvous and peer.dialingUtp) and
          key notin client.utpReconnectInProgress:
-        client.failedOn(client.swarmFor(peer.infoHash))[key] = epochTime()
-        if client.peerHints.len > 0 and not peer.inbound:
-          client.dropHint(historyAddress(peer.ip, peer.port))
-        # Track IP-level failures
-        let peerIp: string = peer.ip
-        if peerIp in client.failedIps:
-          var ipf = client.failedIps[peerIp]
-          ipf.count += 1
-          ipf.lastFail = epochTime()
-          client.failedIps[peerIp] = ipf
-        else:
-          client.failedIps[peerIp] = (count: 1, lastFail: epochTime())
+        let ended = epochTime()
+        client.failedOn(lostSwarm)[key] = ended
+        if failedDial:
+          if client.peerHints.len > 0 and not peer.inbound:
+            client.dropHint(historyAddress(peer.ip, peer.port))
+          let priorFailures = client.failedIps.getOrDefault(peer.ip)
+          client.failedIps[peer.ip] = (count: priorFailures.count + 1, lastFail: ended)
       let disconnPeerIp: string = peer.ip
       let disconnPeerPort: uint16 = peer.port
       let other = client.otherPeerRoutes.getOrDefault(key)
       let retryRoute = key in client.otherPeerRoutes and other.swarm != client.swarmFor(peer.infoHash)
-      let lostSwarm = client.swarmFor(peer.infoHash)
       client.releasePeerSlot(key)
       if peer.wasConnected and not peer.slotRotated and not peer.closedByPolicy:
-        client.wakeSeedDiscovery(lostSwarm)
+        client.wakeSeedDiscovery(lostSwarm, lostDemand)
       # Handle uTP reconnection failure: re-queue for TCP connection
       if key in client.utpReconnectInProgress:
         btDebug "[UTP-RECON] uTP reconnect failed for ", key, " — falling back to TCP"
@@ -5142,7 +5427,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
         client.hp.removeTarget(key)
         client.utpReconnectInProgress.excl(key)
         client.utpReconnectState.del(key)
-        client.pexPeerFlags.del(key)
+        client.forgetPexTarget(key)
         client.closePeerStream(key)
         client.releasePeerSlot(key)
         # Add to failed peers to prevent immediate reconnection
@@ -5152,6 +5437,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
   of pekChoke:
     if key in client.peers:
       let peer = client.peers[key]
+      if not peer.peerChoking: peer.noteTransition(ptDownloadChoked)
       peer.peerChoking = true
       if client.releaseRequests(peer, key, keepAllowed = true):
         client.refillPeerQueues()
@@ -5161,19 +5447,33 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
   of pekUnchoke:
     if key in client.peers:
       let peer = client.peers[key]
-      if peer.peerChoking: peer.unchokedAt = peer.requestClock(epochTime())
+      if peer.peerChoking:
+        peer.noteTransition(ptDownloadOpen)
+        peer.unchokedAt = peer.requestClock(epochTime())
       peer.peerChoking = false
       peer.requestRetryAt = 0
       client.requestBlocks(peer)
 
   of pekInterested:
     let peer = client.peers[key]
+    if peer.peerInterested and client.adaptiveSeed: return
+    if not peer.peerInterested: peer.noteTransition(ptInterested)
     peer.peerInterested = true
-    if peer.amChoking: client.refillUploads()
+    if peer.amChoking:
+      client.refillUploads()
+      if peer.amChoking: client.considerReciprocity(peer)
 
   of pekNotInterested:
     let peer = client.peers[key]
-    peer.peerInterested = false
+    if peer.peerInterested:
+      peer.noteTransition(ptNotInterested)
+      peer.peerInterested = false
+      client.wakeSeedDiscovery(client.swarmFor(peer.infoHash), lostDemand = true)
+    peer.uploadHistory.offered = 0
+    peer.uploadHistory.dryRounds = 0
+    peer.uploadHistory.sampled = false
+    peer.uploadHistory.retrying = false
+    peer.uploadRetrySize = 0
     if key == client.optimisticPeerKey: client.optimisticPeerKey = ""
     if not peer.amChoking:
       discard peer.queueChoke(true)
@@ -5241,6 +5541,8 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       # Check if peer is a seeder (has all pieces)
       if peerHave == client.pieceMgr.totalPieces:
         client.markPeerAsSeed(peer)
+      else:
+        client.clearSeedMark(peer)
 
   of pekBlock:
     let peer = client.peers[key]
@@ -5262,6 +5564,8 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     if not validLength:
       client.deferRequest(peer, pi, offset)
       return
+    peer.noteReceivedBlock(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32,
+      if evt.blockReceivedAt > 0: evt.blockReceivedAt else: handledAt)
     # Measure response before local dispatch delay, but restart the
     # silence timeout only once the inbox is making progress again.
     peer.requestProgressAt = peer.requestClock(handledAt)
@@ -5285,7 +5589,11 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       let reqBegin = evt.reqBegin.int
       let reqLength = evt.reqLength.int
       let isAllowedFast = evt.reqIndex in peer.outboundAllowedFast
+      let requestedAt = epochTime()
+      inc peer.timeline.requested
+      if peer.timeline.firstRequestAt == 0: peer.timeline.firstRequestAt = requestedAt
       if peer.slotDraining or (peer.amChoking and not isAllowedFast):
+        inc peer.timeline.declined
         # BEP 6: explicitly reject choked requests (only if peer supports fast ext).
         btDebug "[SEED-DBG] Rejecting REQUEST from ", key, ": we are choking (amChoking=true, allowedFast=false)"
         if peer.peerSupportsFastExt:
@@ -5302,19 +5610,13 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
         if not validBounds or client.pieceMgr.pieces[pieceIdx].state != psVerified or
             (peer.superSeedHidden and peer.superSeedOffer != pieceIdx + 1):
           # Never read from disk for requests we cannot serve.
+          inc peer.timeline.declined
           if peer.peerSupportsFastExt:
             discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
-        elif not peer.canQueueUpload(reqLength):
-          if peer.peerSupportsFastExt:
-            discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
-          elif peer.queueChoke(true):
-            # Legacy peers need CHOKE to retire outstanding requests. Yield
-            # this grant until a later round has capacity for their retry.
-            peer.uploadRetrySize = reqLength
-            if client.optimisticPeerKey == key: client.optimisticPeerKey = ""
-            client.refillUploads()
         elif client.disk != nil:
-          client.queueDiskRead(peer, pieceIdx, reqBegin, reqLength)
+          client.queueDiskRead(peer, pieceIdx, reqBegin, reqLength, requestedAt)
+        elif not peer.canQueueUpload(reqLength):
+          client.rejectUpload(peer, pieceIdx, reqBegin, reqLength)
         else:
           # Storage shares file positions with writes and rechecks.
           let peerSupportsFast = peer.peerSupportsFastExt
@@ -5327,6 +5629,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
           if client.state in {csStopping, csStopped}:
             discard
           elif readError.len > 0:
+            inc peer.timeline.declined
             # Do not keep advertising verified data that can no longer be read.
             if peerSupportsFast and key in client.peers:
               discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
@@ -5336,12 +5639,13 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
             # sendPieceBlock only queues a command. An interrupted or throttled
             # write must not count towards the tracker upload total or ratio.
             if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
-            await peer.sendPieceBlock(evt.reqIndex, evt.reqBegin, blockData)
+            await peer.sendPieceBlock(evt.reqIndex, evt.reqBegin, blockData, requestedAt)
 
   of pekCancel:
     let peer = client.peers[key]
-    if not client.cancelQueuedRead(peer, evt.reqIndex, evt.reqBegin, evt.reqLength):
-      peer.cancelUpload(evt.reqIndex, evt.reqBegin, evt.reqLength)
+    if client.cancelQueuedRead(peer, evt.reqIndex, evt.reqBegin, evt.reqLength) or
+        peer.cancelUpload(evt.reqIndex, evt.reqBegin, evt.reqLength):
+      inc peer.timeline.cancelled
 
   of pekError:
     # Keep one reason per connection, even if terminal events waited on disk.
@@ -5361,12 +5665,14 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     else:
       client.advertiseMetadata(client.peers[key])
     let peer = client.peers[key]
-    let initial = not peer.handledExtHandshake
+    # BEP 10's p is a TCP listen port. A capability update must not tear
+    # down the socket that just won the race or restored a working route.
     peer.handledExtHandshake = true
     client.updatePeerCapabilities(key, peer, evt.extRegistry)
-    if evt.extRegistry.remoteId(UtPexName) == 0 and key in client.sentPex:
+    if evt.extRegistry.remoteId(UtPexName) == 0:
+      client.forgetPexTransport(key)
       # Re-negotiating the extension resets its view, never the send clock.
-      client.sentPex[key].roster = nil
+      if key in client.sentPex: client.sentPex[key].roster = nil
     client.wakePex()
     peer.peerShareMode = evt.extRegistry.shareMode
     let shareId = evt.extRegistry.remoteId(ExtShareMode)
@@ -5381,13 +5687,6 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
         peer.sentTrackers.setLen(0)
       else:
         client.sendTex(peer, epochTime())
-    # BEP 10's p is a TCP listen port. It neither promises uTP nor
-    # identifies the ephemeral source port of an inbound TCP relay.
-    # A subsequent capability update should never tear down a live peer.
-    if initial and client.metadataWindow == nil and peer.transport == ptTcp and
-        peer.pexHasUtp and peer.remoteListenPort == peer.port and
-        not peer.pexHasHolepunch:
-      await client.tryUtpReconnect(key)
 
   of pekExtMessage:
     case evt.extName
@@ -5436,9 +5735,13 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
           client.processPexPeers(pexMsg.added, pexMsg.addedFlags, key)
           client.processPexPeers(pexMsg.added6, pexMsg.added6Flags, key)
           for endpoint in pexMsg.dropped:
-            client.hp.removeRelay(peerKey(endpoint.ip, endpoint.port), key)
+            let target = peerKey(endpoint.ip, endpoint.port)
+            client.updatePexTransport(target, key, 0)
+            client.hp.removeRelay(target, key)
           for endpoint in pexMsg.dropped6:
-            client.hp.removeRelay(peerKey(endpoint.ip, endpoint.port), key)
+            let target = peerKey(endpoint.ip, endpoint.port)
+            client.updatePexTransport(target, key, 0)
+            client.hp.removeRelay(target, key)
 
     of UtHolepunchName:
       let relay = client.peers[key]
@@ -5470,6 +5773,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
         if pieceIdx >= 0 and pieceIdx < client.pieceMgr.totalPieces and
            p.peerBitfield.len > 0 and hasPiece(p.peerBitfield, pieceIdx):
           clearPiece(p.peerBitfield, pieceIdx)
+          client.clearSeedMark(p)
           if pieceIdx.uint32 in p.deferredHaves: p.flushHaves()
           if p.pieceInventory.total == client.pieceMgr.totalPieces:
             dec p.pieceInventory.have
@@ -5517,6 +5821,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
         client.updateAvailability(peer.peerBitfield, false)
         peer.peerBitfield.setLen(0)
       peer.pieceInventory = (0, 0)
+      client.clearSeedMark(peer)
       peer.interestCandidate = -1
       if client.releaseRequests(peer, key, cancel = true): client.refillPeerQueues()
       if peer.amInterested: peer.queueInterest(false)
@@ -5715,17 +6020,48 @@ proc waitTrackerDelay(seconds: int, wake: CpsVoidFuture): CpsVoidFuture {.cps.} 
 proc activeRoute(client: TorrentClient, route: TrackerRoute): bool {.inline.} =
   client.state in {csDownloading, csSeeding} and not route.interrupted.finished
 
+proc seedRefillDelay(seconds, minimum: int): int =
+  # No explicit minimum means no automatic early request. Only check
+  # when there is time for a useful extra round before the regular one.
+  let earliest = max(300, minimum)
+  if minimum > 0 and seconds - earliest >= 60: earliest else: seconds
+
+proc takeSeedRefill(client: TorrentClient, swarm: SwarmRoute, now: MonoTime, interval: int): bool =
+  # Re-evaluate the *current* demand under mtx. All public trackers for
+  # this hash share a single extra opportunity per normal interval.
+  if client.state != csSeeding or client.isPrivate or client.config.metadataOnly or
+      client.freePeerSlots <= client.rendezvousSlots.len or client.halfOpenCount != 0 or
+      client.pendingPeers.len >= MaxPendingPeers or now < client.nextSeedRefill[swarm]:
+    return false
+  for i in 0 ..< client.pendingPeers.len:
+    let candidate {.cursor.} = client.pendingPeers[i]
+    if candidate.swarm == swarm and not candidate.seedOnlyHint: return false
+  for p in client.activePeers:
+    if p.wasConnected and not p.slotDraining and client.swarmFor(p.infoHash) == swarm and
+        (p.peerInterested or p.hasPendingUpload): return false
+  client.nextSeedRefill[swarm] = now + initDuration(seconds = min(interval, 86400))
+  true
+
 proc waitAnnounce(client: TorrentClient, route: TrackerRoute, seconds, minimum: int,
-                  watchCompletion: bool): CpsVoidFuture {.cps.} =
+                  watchCompletion: bool, allowRefill = false): CpsVoidFuture {.cps.} =
   # Completion, explicit reannounce, tracker removal and quit all wake the
   # same per-route task. Never start a second request to force a refresh.
   let start = getMonoTime()
+  var regular = if allowRefill: seedRefillDelay(seconds, minimum) else: seconds
   while client.activeRoute(route):
     if watchCompletion and client.trackerCompleted != nil and client.trackerCompleted.finished:
       break
     let ms = (getMonoTime() - start).inMilliseconds
-    let limit = if route.forced: minimum else: seconds
-    if ms div 1000 >= limit: break
+    let limit = if route.forced: minimum else: regular
+    if ms div 1000 >= limit:
+      if route.forced or regular == seconds or ms div 1000 >= seconds: break
+      regular = seconds
+      await lock(client.mtx)
+      let refill = client.activeRoute(route) and
+        client.takeSeedRefill(route.swarm, getMonoTime(), seconds)
+      unlock(client.mtx)
+      if refill: break
+      continue
     if route.forced and minimum < seconds:
       # The forced request still owes the tracker's minimum interval.
       # Publish that deadline instead of the superseded regular interval.
@@ -5876,7 +6212,9 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
           group.privateAttempts = 0
     # Start the clock at the response, even if a disk check holds the
     # client lock while we deliver the returned peers.
-    let next = client.waitAnnounce(route, delay, minimum, started and not completed)
+    let next = client.waitAnnounce(route, delay, minimum, started and not completed,
+      allowRefill = success and completed and not route.exchanged and
+        not client.isPrivate and client.state == csSeeding)
     var added = 0
     if success and response.peers.len > 0:
       await lock(client.mtx)
@@ -5992,10 +6330,8 @@ proc preferredDial(client: TorrentClient): int =
 
 proc nextDial(client: TorrentClient): int =
   let preferred = client.preferredDial()
-  if preferred < 0 or client.rendezvousSlots.len == 0: return preferred
-  client.refreshRendezvous(epochTime())
-  let top {.cursor.} = client.pendingPeers[preferred]
-  if client.fitsRendezvous(top.key, top.ip, top.tcpOnly): return preferred
+  if preferred < 0: return preferred
+  if client.rendezvousSlots.len > 0: client.refreshRendezvous(epochTime())
   # Keep the blocked candidate in its heap position. With no spare slots
   # there is nothing to scan unless a new hint matches an exact target.
   if client.freePeerSlots <= client.rendezvousSlots.len:
@@ -6003,6 +6339,12 @@ proc nextDial(client: TorrentClient): int =
     for slot in client.rendezvousSlots:
       if not slot.accepting and slot.key in client.pendingPeerKeys: match = true
     if not match: return -1
+  if preferred == 0 and client.state == csSeeding and
+      client.metadataWindow == nil and client.layerExchange == nil:
+    return client.preferredSeedDial()
+  if client.rendezvousSlots.len == 0: return preferred
+  let top {.cursor.} = client.pendingPeers[preferred]
+  if client.fitsRendezvous(top.key, top.ip, top.tcpOnly): return preferred
   result = -1
   for i in 0 ..< client.pendingPeers.len:
     let candidate {.cursor.} = client.pendingPeers[i]
@@ -6034,12 +6376,15 @@ proc enforcePeerLimit(client: TorrentClient) =
     for read in client.disk.uploads:
       if not read.cancelled: pending.incl(read.peer.cachedAddr)
   if client.metadataWindow != nil:
-    for req in client.metadataWindow.pending: pending.incl(req.source.key)
+    for req in client.metadataWindow.pending:
+      pending.incl(req.source.key)
+      if req.alternate != nil: pending.incl(req.alternate.key)
   if client.layerExchange != nil:
     for slot in client.layerExchange.slots:
       if slot.source.len != 0: pending.incl(slot.source)
 
-  let favorPex = client.state == csSeeding and client.trackerlessPex
+  let favorPex = client.state == csSeeding and client.config.enablePex and not client.isPrivate
+  let now = epochTime()
   type Candidate = tuple[peer: PeerConn, busy: bool, rank: int]
   var candidates: seq[Candidate]
   for key in client.peerKeysCached:
@@ -6048,11 +6393,15 @@ proc enforcePeerLimit(client: TorrentClient) =
     # again here would evict more peers on every tick under backpressure.
     if p == nil or p.state == psDisconnected or p.commands.isClosed: continue
     let busy = p.pendingRequests > 0 or p.localReadPaused or
-      key in pending or p.hasPendingUpload
+      key in pending or p.hasPendingUpload or client.hp.hasRelayWork(key, now)
     let rank = if p.slotDraining: -2
                elif not p.wasConnected: -1
                elif not p.peerInterested and (p.peerChoking or not p.amInterested):
-                 (if favorPex and p.usablePex: 1 else: 0)
+                 (if p.source == srcManual: 4
+                  elif favorPex and p.usefulPex(now): 3
+                  elif favorPex and p.usablePex: 2
+                  elif client.state == csSeeding and p.markedSeedAt == 0: 1
+                  else: 0)
                else: 1 + p.deliveryStats(0).score + (if p.peerInterested and not p.amChoking: 100 else: 0)
     candidates.add((p, busy, rank))
   let excess = candidates.len - limit
@@ -6080,35 +6429,62 @@ proc enforcePeerLimit(client: TorrentClient) =
     client.refillUploads()
     client.refillPeerQueues()
 
+proc rotateStalePeer(client: TorrentClient, now: float, startup = false)
+
 proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
-  ## Periodically drain the pending peers queue, connecting to new peers
-  ## as slots open up. Runs frequently when starving for peers, slower when healthy.
-  var more = false
+  ## Start restored peers immediately and wake on discovery or freed capacity.
+  ## The timer covers policy changes and expired rendezvous reservations.
   while client.state in {csDownloading, csSeeding}:
-    # addPeer can run the initial SYN inline. Release the transfer lock
-    # between slices and let the reactor poll before resuming the batch.
-    let sleepMs: int = if more: 1 elif client.connectedPeerCount < MinPeers: 250 else: 1000
-    await cpsSleep(sleepMs)
-    more = false
+    var wake: CpsVoidFuture
+    var more = false
+    var delay = 1000
     await lock(client.mtx)
+    if client.state notin {csDownloading, csSeeding}:
+      unlock(client.mtx)
+      return
     try:
-      if client.state in {csDownloading, csSeeding}: client.enforcePeerLimit()
+      client.dialWake = nil
+      client.enforcePeerLimit()
+      if client.state == csDownloading and client.pendingPeers.len > 0 and
+          client.connectedPeerCount == client.config.maxPeers and client.emptyReplacements < 4:
+        client.rotateStalePeer(epochTime(), startup = true)
       let sliceStart = getMonoTime()
       var attempts = 0
       while client.state in {csDownloading, csSeeding} and
           client.connectedPeerCount + client.halfOpenCount <= client.config.maxPeers:
         let index = client.nextDial()
         if index < 0: break
+        let plan = client.seedDialPlan(client.pendingPeers[index], getMonoTime())
+        if plan.waitMs > 0:
+          delay = min(delay, plan.waitMs)
+          break
         let pp = client.nextPeer(index)
         let started = await client.addPeer(pp.ip, pp.port, pp.source, pp.pexFlags,
           swarm = pp.swarm, tcpOnly = pp.tcpOnly)
+        if started and client.state == csSeeding:
+          client.recordSeedDial(pp, getMonoTime(), plan.budget)
         if not started and pp.key notin client.peers: client.otherPeerRoutes.del(pp.key)
         inc attempts
         if attempts >= 8 or (getMonoTime() - sliceStart).inMicroseconds >= 2000:
-          more = client.pendingPeers.len > 0
+          more = client.pendingPeers.len > 0 and client.hasPeerSlot
           break
+      if not more:
+        # Publish while still holding mtx so an address arriving between
+        # the empty-queue check and the wait cannot lose its notification.
+        wake = newCpsVoidFuture()
+        wake.ensureShared()
+        client.dialWake = wake
+        if client.pendingPeers.len > 0 and
+            (client.rendezvousSlots.len > 0 or client.metadataWindow != nil):
+          delay = min(delay, 250)
     finally:
       unlock(client.mtx)
+    if more:
+      # addPeer may send the first SYN inline. Yield between slices.
+      await client.sleepOrStop(1)
+    else:
+      await waitAllOrSignal([wake], delay, client.stopSignal)
+      if client.stopSignal != nil and client.stopSignal.finished: return
 
 const ShutdownTrackerGraceMs = 500
 
@@ -6294,7 +6670,6 @@ const
   FailedPeerTtlSec = 1800.0    ## Expire failedPeers entries after 30 min
   FailedIpTtlSec = 1800.0      ## Expire failedIps entries after 30 min
   UtpReconnectCooldownTtlSec = 300.0  ## Expire uTP reconnect cooldown after 5 min
-  MaxPexPeerFlags = 2000       ## Cap pexPeerFlags table size
 
 proc cleanupStaleTables(client: TorrentClient) =
   ## Remove expired entries from failedPeers, failedIps, knownSeeders,
@@ -6352,10 +6727,10 @@ proc cleanupStaleTables(client: TorrentClient) =
       else:
         stalePex.add(k)
         if stalePex.len == excess: break
-    for k in stalePex: client.pexPeerFlags.del(k)
+    for k in stalePex: client.forgetPexTarget(k)
     for k in routed:
       if client.pexPeerFlags.len <= MaxPexPeerFlags: break
-      client.pexPeerFlags.del(k)
+      client.forgetPexTarget(k)
 
 const
   RotationScanSec = 5.0
@@ -6376,6 +6751,9 @@ proc rotationOptions(client: TorrentClient, now: float,
     let count = onIp.getOrDefault(next.ip)
     let failures = client.failedIps.getOrDefault(next.ip)
     if count > MaxPerIp or next.ip in result.sameIp or
+        (client.state == csSeeding and next.source != srcManual and
+         (next.seedOnlyHint or client.deferKnownSeed(next.key, now, next.downloaderHint))) or
+        (client.rendezvousSlots.len > 0 and not client.fitsRendezvous(next.key, next.ip, next.tcpOnly)) or
         (next.key in client.failedOn(next.swarm) and
          now - client.failedOn(next.swarm)[next.key] < PeerBackoffSec) or
         (failures.count >= IpFailThreshold and now - failures.lastFail < IpFailBackoffSec):
@@ -6388,7 +6766,8 @@ proc rotationOptions(client: TorrentClient, now: float,
     if not unreachable and next.key notin client.peers and
         client.peerSourceAllowed(next.source) and
         not client.peerIpBlocked(next.ip) and
-        not client.ownTransports(next.ip, next.port).selfDial(next.source, next.pexFlags) and
+        not client.queuedSelfDial(client.ownTransports(next.ip, next.port), next.key,
+          next.source, next.pexFlags, next.tcpOnly) and
         (next.source != srcUnknown or client.config.peerCacheDir.len == 0 or
          client.historyDialAllowed(next.ip, next.port)):
       if count < MaxPerIp:
@@ -6405,11 +6784,8 @@ proc rotationOptions(client: TorrentClient, now: float,
     inc discarded
 
 proc servingPeer(client: TorrentClient, peer: PeerConn, now: float): bool =
-  if peer.hasPendingUpload or client.hp.hasRelayWork(peer.cachedAddr, now): return true
-  if client.disk != nil:
-    # A storage read has not reached the peer's upload budget yet.
-    for read in client.disk.uploads:
-      if read.peer == peer and not read.cancelled: return true
+  peer.hasPendingUpload or client.hp.hasRelayWork(peer.cachedAddr, now) or
+    client.disk.hasUploadRead(peer)
 
 proc protectedFromRotation(client: TorrentClient, peer: PeerConn, now: float): bool =
   if client.servingPeer(peer, now): return true
@@ -6419,15 +6795,24 @@ proc protectedFromRotation(client: TorrentClient, peer: PeerConn, now: float): b
        client.isSelectedPiece(pi) and client.pieceMgr.pieces[pi].state != psVerified:
       return true
 
-proc rotateStalePeer(client: TorrentClient, now: float) =
-  # Consider one slot per 30 s, only under actual connection pressure.
-  # Do not displace a healthy peer merely because a new source appeared.
-  if client.config.maxPeers <= 0 or client.connectedPeerCount != client.config.maxPeers or
+proc rotateStalePeer(client: TorrentClient, now: float, startup: bool) =
+  if client.state != csDownloading or client.pieceMgr == nil or
+     client.config.maxPeers <= 0 or client.connectedPeerCount != client.config.maxPeers or
      client.halfOpenCount != 0 or client.pendingPeers.len == 0 or
-     now - client.lastPeerRotation < RotationCooldownSec or
-     now - client.lastRotationScan < RotationScanSec or
+     client.metadataWindow != nil or client.layerExchange != nil or
      client.storagePressure >= 0.5 or not client.needsBlocks: return
-  client.lastRotationScan = now
+  if startup:
+    # A first tracker can fill a small pool with empty bitfields. A
+    # second tracker can supply several real sources. Give one a chance
+    # per second for up to four slots, even after the first one delivers.
+    if client.emptyScanUntil == 0: client.emptyScanUntil = now + 30
+    if client.emptyReplacements >= 4 or now > client.emptyScanUntil or
+        now - client.lastEmptyScan < 1 or client.config.shareMode: return
+    client.lastEmptyScan = now
+  else:
+    if now - client.lastPeerRotation < RotationCooldownSec or
+        now - client.lastRotationScan < RotationScanSec: return
+    client.lastRotationScan = now
 
   type StalePeer = tuple[score: int, peer: PeerConn]
   var candidates: seq[StalePeer]
@@ -6438,11 +6823,19 @@ proc rotateStalePeer(client: TorrentClient, now: float) =
     inc onIp.mgetOrPut(peer.ip, 0)
     # A prior close still owns its slot until pekDisconnected.
     if peer.commands.isClosed or peer.slotRotated: return
-    if not peer.wasConnected or now - peer.transportStartedAt < 60 or
+    if not peer.wasConnected or
        peer.pendingRequests > 0 or peer.localReadPaused or
-       peer.peerInterested or not peer.amChoking or peer.uploadRetrySize > 0 or
-       now - peer.lastPieceTime < 30 or peer.isSuperSeeder or peer.source == srcHolepunch or
+       peer.peerInterested or not peer.amChoking or peer.uploadRetrySize > 0 or peer.slotDraining or
+       peer.isSuperSeeder or peer.source in {srcHolepunch, srcManual} or
        peer.duringRendezvous or peer.cachedAddr in client.utpReconnectInProgress: continue
+    let age = now - peer.transportStartedAt
+    if startup:
+      if age >= 3 and not peer.amInterested and peer.availabilityKnown and
+          peer.bytesUploaded == 0 and peer.bytesDownloaded == 0 and not peer.usefulPex(now) and
+          peer.peerPieceCount(client.pieceMgr.totalPieces) == 0:
+        candidates.add((ord(peer.usablePex), peer))
+      continue
+    if age < 60 or now - peer.lastPieceTime < 30: continue
     let stats = peer.deliveryStats(0)
     let failing = stats.reliability <= 0.6 and (stats.rejected >= 3 or stats.timedOut >= 2)
     let idle = now - max(peer.transportStartedAt, peer.lastPieceTime) >= 120 and
@@ -6460,11 +6853,16 @@ proc rotateStalePeer(client: TorrentClient, now: float) =
   let stop = min(candidates.len, client.rotationCursor + RotationBatch)
   for i in client.rotationCursor ..< stop:
     let peer = candidates[i].peer
-    if client.protectedFromRotation(peer, now): continue
+    if startup:
+      # Its inventory is known empty. No need to traverse the piece map.
+      if client.servingPeer(peer, now): continue
+      inc client.emptyReplacements
+    elif client.protectedFromRotation(peer, now): continue
     client.rotationCursor = 0
     client.lastPeerRotation = now
     peer.slotRotated = true
-    if peer.closeReason.len == 0: peer.closeReason = "Replaced stale peer"
+    if peer.closeReason.len == 0:
+      peer.closeReason = if startup: "Made room for a source" else: "Replaced stale peer"
     client.failedOn(client.swarmFor(peer.infoHash))[peer.cachedAddr] = now
     peer.retirePeer()
     return
@@ -6490,7 +6888,11 @@ proc refreshRequests(client: TorrentClient, now: float) =
       let req = window.pending[i]
       if now - req.sentAt >= MetadataTimeoutSec:
         req.source.retryAt = now + RequestRetrySec
-        window.releaseMetadata(i)
+        if req.alternate != nil and now - req.alternateAt >= MetadataTimeoutSec:
+          req.alternate.retryAt = now + RequestRetrySec
+          window.releaseMetadata(i)
+        else:
+          window.releaseMetadata(i, failed = req.source)
     client.requestMetadata(now)
     return
   let pm = client.pieceMgr
@@ -6678,7 +7080,10 @@ proc waitForRefresh(client: TorrentClient): CpsVoidFuture =
   if signal == nil: return completedVoidFuture()
   let playing = client.playback.window.active and client.state == csDownloading and
     not client.config.shareMode
-  let intervalMs = if playing: 250 else: 5000
+  var intervalMs = if playing: 250 else: 5000
+  let window = client.metadataWindow
+  if window != nil and window.wakeAt > 0:
+    intervalMs = min(intervalMs, max(1, int(ceil((window.wakeAt - epochTime()) * 1000))))
   sleepOrSignal(intervalMs, signal)
 
 proc requestRefreshLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
@@ -7352,15 +7757,35 @@ include "./private/dht_sampling.nim.inc"
 
 include "./private/upload_slots.nim.inc"
 
-proc unchokeLoop(client: TorrentClient, intervalMs: int = UnchokeIntervalMs): CpsVoidFuture {.cps.} =
-  while client.state in {csDownloading, csSeeding}:
-    await client.sleepOrStop(intervalMs)
-    if client.state notin {csDownloading, csSeeding}: return
+proc unchokeLoop(client: TorrentClient, intervalMs = UnchokeIntervalMs,
+                 probeMs = UploadProbeMs): CpsVoidFuture {.cps.} =
+  var first = true
+  while true:
+    var wake: CpsVoidFuture
     await lock(client.mtx)
     try:
-      client.refreshUnchokes(epochTime())
+      client.uploadWake = nil
+      if client.state notin {csDownloading, csSeeding}: return
+      let now = getMonoTime().ticks.float / 1e9
+      if first:
+        client.startUploadSampling(now)
+        first = false
+      else:
+        client.refreshUnchokes(now)
+      if intervalMs > probeMs and not client.uploadCheckSoon:
+        wake = newCpsVoidFuture()
+        wake.ensureShared()
+        client.uploadWake = wake
     finally:
       unlock(client.mtx)
+    if wake != nil:
+      # Use the normal timer unless a seed has waiters or a new trade is possible.
+      # Start a single observation window, regardless of how many peers join.
+      await waitAllOrSignal([wake], intervalMs, client.stopSignal)
+      if wake.finished and not client.stopSignal.finished:
+        await client.sleepOrStop(probeMs)
+    else:
+      await client.sleepOrStop(min(probeMs, intervalMs))
 
 proc updateSharedPeerListener*(client: TorrentClient, listener: TcpListener) =
   ## Replace the app-owned TCP listener on the network executor without
@@ -8358,69 +8783,76 @@ proc holepunchLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
 const
   EvictionIntervalMs = 30000        ## Seeder eviction check interval (30s)
   SeederGracePeriodSec = 120.0      ## Minimum time before a seeder can be evicted (PEX exchange)
-  SlotPressureThreshold = 0.8       ## Evict seeders when connection count exceeds this fraction of maxPeers
+  InactiveDownloaderSec = 300.0     ## Allow partial peers time to request or swap pieces
 
 proc evictIdleSeeders(client: TorrentClient, now: float): int =
-  # A disconnect is acknowledged later by the event loop, after it can
-  # reacquire the mutex. Do not expect connectedPeerCount to fall in this
-  # loop or count an already closing socket towards a second eviction.
-  if client.state != csSeeding or client.pendingPeers.len == 0 or
-      client.connectedPeerCount + client.halfOpenCount > client.config.maxPeers: return
-  let limit = max(1, client.config.maxPeers)
-  let threshold = max(1, int(ceil(limit.float * SlotPressureThreshold)))
-  var occupied = client.halfOpenCount
-  var seeders = 0
-  let favorPex = client.trackerlessPex
-  var protected: array[SwarmRoute, int]
-  var eligible: seq[string]
-  var pexPeers: seq[string]
-  for key in client.peerKeysCached:
-    let peer = client.peers.getOrDefault(key)
-    if peer == nil or peer.state != psActive or not peer.wasConnected: continue
-    inc occupied
-    if peer.markedSeedAt <= 0.0: continue
-    if not peer.peerUploadOnly and not client.peerIsSeed(peer):
-      peer.markedSeedAt = 0
-      continue
-    inc seeders
-    if now - peer.markedSeedAt < SeederGracePeriodSec or peer.peerInterested or
-        client.servingPeer(peer, now):
-      continue
+  # Fill free slots first. An outstanding dial or close can free a slot
+  # without any intervention. Retry at the next normal eviction interval.
+  let limit = client.config.maxPeers
+  if client.state != csSeeding or limit <= 0 or client.connectedPeerCount != limit or
+      client.halfOpenCount != 0 or client.pendingPeers.len == 0 or
+      (client.lastSeedRotation > 0 and now - client.lastSeedRotation < EvictionIntervalMs.float / 1000):
+    return
+  client.refreshRendezvous(now)
+  if client.rendezvousSlots.len > 0: return
+  let favorPex = client.config.enablePex and not client.isPrivate
+  var contacts: array[SwarmRoute, int]
+  var active, totalPex: int
+  var onIp: Table[string, int]
+  var eligible: seq[PeerConn]
+  for peer in client.activePeers:
+    if not peer.wasConnected or peer.commands.isClosed or peer.slotRotated or peer.slotDraining: return
+    inc active
+    inc onIp.mgetOrPut(peer.ip, 0)
     if favorPex and peer.usablePex:
-      let swarm = client.swarmFor(peer.infoHash)
-      if protected[swarm] < SeedPexTarget:
-        # Keep a first contact on each hybrid route ahead of a second
-        # contact on either. The one-slot case must still make progress.
-        inc protected[swarm]
-        if protected[swarm] == 1: pexPeers.add(key)
-        else: pexPeers.insert(key, 0)
-      else:
-        eligible.add(key)
-    else:
-      eligible.add(key)
-  # Only free slots for actual demand. Keep a seeder for discovery when
-  # possible, but a one-slot client must be able to accept a downloader.
-  let needed = client.pendingPeers.len - max(0, limit - occupied)
-  let budget = min(needed, occupied - threshold + 1)
-  let keep = min(limit - 1, max(1, pexPeers.len))
-  # Reserve actual PEX connections. A busy or newly connected seed
-  # contributes to the seeder count but may provide no discovery at all.
-  for i in 0 ..< pexPeers.len - keep:
-    eligible.add(pexPeers[i])
-  let count = min(eligible.len, min(budget, seeders - keep))
-  for i in 0 ..< count:
-    let key = eligible[i]
-    let peer = client.peers[key]
-    client.rememberRetiredSeed(peer, now)
-    peer.slotRotated = true
-    if peer.closeReason.len == 0: peer.closeReason = "Made room for another peer"
-    peer.retirePeer()
-    inc result
+      inc contacts[client.swarmFor(peer.infoHash)]
+      inc totalPex
+    if peer.markedSeedAt > 0 and not peer.peerUploadOnly and not client.peerIsSeed(peer):
+      client.clearSeedMark(peer)
+      continue
+    if peer.markedSeedAt > 0:
+      if now - peer.markedSeedAt < SeederGracePeriodSec: continue
+    elif not peer.availabilityKnown or now - peer.transportStartedAt < InactiveDownloaderSec:
+      continue
+    if peer.source == srcManual or peer.peerInterested or peer.pendingRequests > 0 or
+        peer.localReadPaused or peer.uploadRetrySize > 0 or peer.usefulPex(now) or
+        peer.cachedAddr in client.utpReconnectInProgress or
+        now - peer.lastSentBlockAt < SeederGracePeriodSec or client.servingPeer(peer, now):
+      continue
+    eligible.add(peer)
+  if active != limit or eligible.len == 0: return
+  let options = client.rotationOptions(now, onIp)
+  var victim: PeerConn
+  var best = high(int)
+  for peer in eligible:
+    if not options.any and peer.ip notin options.sameIp: continue
+    var rank = if peer.markedSeedAt > 0: 0 else: 2
+    if favorPex and peer.usablePex:
+      # Prefer two independent contacts on each hybrid route, even with
+      # trackers. A very small pool still needs a slot to find a downloader.
+      let count = contacts[client.swarmFor(peer.infoHash)]
+      if count <= SeedPexTarget and (totalPex < limit or (count == 1 and totalPex > 1)):
+        continue
+      rank += (if count > SeedPexTarget: 1 else: 4)
+    if rank < best or (rank == best and peer.transportStartedAt < victim.transportStartedAt):
+      best = rank
+      victim = peer
+  if victim == nil: return
+  if victim.markedSeedAt > 0:
+    client.rememberRetiredSeed(victim, now)
+  else:
+    client.failedOn(client.swarmFor(victim.infoHash))[victim.cachedAddr] = now
+  client.lastSeedRotation = now
+  victim.slotRotated = true
+  if victim.closeReason.len == 0: victim.closeReason = "Made room for another peer"
+  victim.retirePeer()
+  return 1
 
 proc seederEvictionLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
   ## Free idle seeder slots after allowing time for PEX.
   while client.state in {csDownloading, csSeeding}:
-    await cpsSleep(EvictionIntervalMs)
+    await client.sleepOrStop(EvictionIntervalMs)
+    if client.stopSignal.finished: return
     await lock(client.mtx)
     try:
       discard client.evictIdleSeeders(epochTime())
@@ -8655,6 +9087,8 @@ proc releaseNetwork(client: TorrentClient) =
   client.utpReconnectState.clear()
   client.utpReconnectInProgress.clear()
   client.pexPeerFlags.clear()
+  client.pexReports.clear()
+  client.pexTargets.clear()
   client.hp.clearPending()
 
 proc finishAnnouncements(client: TorrentClient, started: bool,

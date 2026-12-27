@@ -118,7 +118,7 @@
   remoteListenPort*: uint16  ## Remote listen port from BEP 10 &quot;p&quot;
   localUtpPort*: uint16      ## BEP 10 &quot;p&quot; is the TCP listen port. Legacy field name.
   peerSupportsExtensions*: bool
-  handledExtHandshake*: bool ## Only the first BEP 10 event may trigger a transport change
+  handledExtHandshake*: bool ## Received and processed a BEP 10 handshake
   peerShareMode*: bool       ## A selective uploader is not a potential full download.
   availabilityKnown*: bool   ## Received a bitfield, availability shorthand or HAVE.
   superSeedHidden*: bool     ## This connection started with an empty availability map.
@@ -135,6 +135,7 @@
   outboundAllowedFast*: seq[uint32] ## Pieces remote can request while choked (outbound: we told them)
   utpManager*: UtpManager    ## Shared uTP manager (nil = TCP only)
   utpConnectTimeoutMs*: int  ## Per-peer uTP connect timeout
+  startupRace*: bool         ## One logical peer, one handshake, bounded TCP fallback
   encryptionMode*: EncryptionMode ## Desired encryption mode
   mseEncrypted*: bool        ## Whether MSE RC4 is active
   peerUploadOnly*: bool      ## Remote peer is a partial seed
@@ -159,14 +160,15 @@
   incomingSynAt*: float      ## Original uTP SYN arrival, independent of handshake routing time
   reconnectedAt*: float      ## Start of the replacement transport after a TCP upgrade
   markedSeedAt*: float       ## When peer was marked as seeder for eviction (0 = not marked)
-  pexCountAtMark*: int       ## PEX peers received at time of marking (for conditional eviction)
+  lastUsefulPexAt*: float    ## Last accepted referral to a possible downloader from this connection
   connGeneration*: uint32    ## Monotonic generation counter to distinguish replaced peers
   bandwidthLimiter*: BandwidthLimiter
   torrentWireDownloaded*: ptr int64
   torrentWireUploaded*: ptr int64
   uploadAccount*: PieceManager ## Count payload only after a successful write
   uploadBudget*: UploadBudget
-  uploadRetrySize*: int      ## Legacy request deferred until a later unchoke round">PeerConn</a></li>
+  uploadRetrySize*: int      ## Legacy request deferred until a later unchoke round
+  timeline*: PeerTimeline">PeerConn</a></li>
 <li><a class="reference" href="#PeerEvent" title="PeerEvent = object
   peerId*: array[20, byte]
   peerAddr*: string
@@ -188,6 +190,7 @@
     blockIndex*: uint32
     blockBegin*: uint32
     blockRequestClock*: float ## Arrival before waiting for the client inbox or disk queue
+    blockReceivedAt*: float  ## Wall clock for the inspector. Never feed into rate estimates.
     blockBudgetWait*: float  ## Time waiting for this frame's download grants only
     blockData*: string
   of pekRequest, pekCancel, pekRejectRequest:
@@ -240,11 +243,26 @@
   srcMagnet                  ## Explicit BEP 9 x.pe hint">PeerSource</a></li>
 <li><a class="reference" href="#PeerState" title="PeerState = enum
   psConnecting, psHandshaking, psActive, psDisconnected">PeerState</a></li>
+<li><a class="reference" href="#PeerTimeline" title="PeerTimeline = object
+  channelAt*, establishedAt*, firstRequestAt*: float
+  changes*: Deque[tuple[at: float, state: PeerTransition]]
+  requested*, declined*, cancelled*: int64">PeerTimeline</a></li>
 <li><a class="reference" href="#PeerTrackerExchangeStats" title="PeerTrackerExchangeStats = object
   advertised*, negotiated*: bool
   messagesSent*, messagesReceived*: int
   urlsSent*, urlsReceived*, urlsAccepted*, urlsRejected*: int
   lastActivity*: float">PeerTrackerExchangeStats</a></li>
+<li><a class="reference" href="#PeerTransition" title="PeerTransition = enum
+  ptUploadOpen, ptUploadChoked, ptDownloadOpen, ptDownloadChoked, ptInterested,
+  ptNotInterested">PeerTransition</a></li>
+<li><a class="reference" href="#PeerUploadBlock" title="PeerUploadBlock = object
+  piece*, offset*, length*: int
+  stage*: string
+  requestedAt*, sentAt*: float">PeerUploadBlock</a></li>
+<li><a class="reference" href="#PeerUploadSnapshot" title="PeerUploadSnapshot = object
+  requested*, sent*, declined*, cancelled*: int64
+  firstRequestAt*, firstSentAt*: float
+  pending*, recent*: seq[PeerUploadBlock]">PeerUploadSnapshot</a></li>
 <li><a class="reference" href="#TrackerExchangeTraffic" title="TrackerExchangeTraffic = ref object
   stats*: PeerTrackerExchangeStats
   didSend*: proc (peer: PeerConn; count: int; now: float) {.closure, gcsafe.}">TrackerExchangeTraffic</a></li>
@@ -255,7 +273,9 @@
   offered*, chosen*: uint64
   contributed*: int64
   sentRate*, receivedRate*: float
-  dryRounds*: int">UploadHistory</a></li>
+  dryRounds*: int
+  sampled*: bool             ## This stretch of interest has had a chance to request.
+  retrying*: bool            ## A legacy request needs a new grant after local overload.">UploadHistory</a></li>
 
     </ul>
   </details>
@@ -271,6 +291,8 @@
 <li><a class="reference" href="#MaxQueuedUploadBytes" title="MaxQueuedUploadBytes = 8388608">MaxQueuedUploadBytes</a></li>
 <li><a class="reference" href="#MaxQueuedUploads" title="MaxQueuedUploads = 64">MaxQueuedUploads</a></li>
 <li><a class="reference" href="#PeerTimeoutMs" title="PeerTimeoutMs = 120000">PeerTimeoutMs</a></li>
+<li><a class="reference" href="#RecentPeerBlockCount" title="RecentPeerBlockCount = 16">RecentPeerBlockCount</a></li>
+<li><a class="reference" href="#StartupUtpLeadMs" title="StartupUtpLeadMs = 250">StartupUtpLeadMs</a></li>
 <li><a class="reference" href="#UtpFallbackTimeoutMs" title="UtpFallbackTimeoutMs = 2000">UtpFallbackTimeoutMs</a></li>
 <li><a class="reference" href="#UtpPreferredTimeoutMs" title="UtpPreferredTimeoutMs = 5000">UtpPreferredTimeoutMs</a></li>
 
@@ -281,8 +303,12 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#12" id="62">Procs</a></summary>
     <ul class="simple simple-toc-section">
-      <ul class="simple nested-toc-section">cancelUpload
-  <li><a class="reference" href="#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32" title="cancelUpload(peer: PeerConn; index, offset, length: uint32)">cancelUpload(peer: PeerConn; index, offset, length: uint32)</a></li>
+      <ul class="simple nested-toc-section">canAcceptUploadRequest
+  <li><a class="reference" href="#canAcceptUploadRequest%2CPeerConn%2Cint" title="canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool">canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">cancelUpload
+  <li><a class="reference" href="#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32" title="cancelUpload(peer: PeerConn; index, offset, length: uint32): bool">cancelUpload(peer: PeerConn; index, offset, length: uint32): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">canonicalPeerAddress
@@ -295,6 +321,10 @@
 </ul>
 <ul class="simple nested-toc-section">canQueueUpload
   <li><a class="reference" href="#canQueueUpload%2CPeerConn%2Cint" title="canQueueUpload(peer: PeerConn; length: int): bool">canQueueUpload(peer: PeerConn; length: int): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">canReadUpload
+  <li><a class="reference" href="#canReadUpload%2CUploadBudget%2Cint" title="canReadUpload(budget: UploadBudget; length: int): bool">canReadUpload(budget: UploadBudget; length: int): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">closeStream
@@ -325,6 +355,10 @@
   <li><a class="reference" href="#finishingDepth%2CPeerConn%2Cint" title="finishingDepth(peer: PeerConn; target: int): int">finishingDepth(peer: PeerConn; target: int): int</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">firstReceivedAt
+  <li><a class="reference" href="#firstReceivedAt%2CPeerConn" title="firstReceivedAt(peer: PeerConn): float">firstReceivedAt(peer: PeerConn): float</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">forgetRequests
   <li><a class="reference" href="#forgetRequests%2CPeerConn" title="forgetRequests(peer: PeerConn)">forgetRequests(peer: PeerConn)</a></li>
 
@@ -341,6 +375,10 @@
   <li><a class="reference" href="#invalidateUploads%2CPeerConn" title="invalidateUploads(peer: PeerConn)">invalidateUploads(peer: PeerConn)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">lastSentBlockAt
+  <li><a class="reference" href="#lastSentBlockAt%2CPeerConn" title="lastSentBlockAt(peer: PeerConn): float">lastSentBlockAt(peer: PeerConn): float</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">localReadPaused
   <li><a class="reference" href="#localReadPaused%2CPeerConn" title="localReadPaused(peer: PeerConn): bool">localReadPaused(peer: PeerConn): bool</a></li>
 
@@ -351,6 +389,18 @@
             localExtensions: ExtensionRegistry = newExtensionRegistry()): PeerConn">newPeerConn(ip: string; port: uint16; infoHash: array[20, byte];
             peerId: array[20, byte]; events: AsyncChannel[PeerEvent];
             localExtensions: ExtensionRegistry = newExtensionRegistry()): PeerConn</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">newUploadBudget
+  <li><a class="reference" href="#newUploadBudget%2CAsyncEvent" title="newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget">newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">noteReceivedBlock
+  <li><a class="reference" href="#noteReceivedBlock%2CPeerConn%2Cuint32%2Cuint32%2Cuint32%2Cfloat" title="noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)">noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">noteTransition
+  <li><a class="reference" href="#noteTransition%2CPeerConn%2CPeerTransition" title="noteTransition(peer: PeerConn; state: PeerTransition)">noteTransition(peer: PeerConn; state: PeerTransition)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">outstandingBytes
@@ -367,6 +417,12 @@
 </ul>
 <ul class="simple nested-toc-section">queuedUploadBlocks
   <li><a class="reference" href="#queuedUploadBlocks%2CPeerConn" title="queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]">queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recentDownloads
+  <li><a class="reference" href="#recentDownloads%2CPeerConn" title="recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,
+    receivedAt: float]]">recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,
+    receivedAt: float]]</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recordDelivery
@@ -456,7 +512,9 @@
 
 </ul>
 <ul class="simple nested-toc-section">sendPieceBlock
-  <li><a class="reference" href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring" title="sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture">sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture</a></li>
+  <li><a class="reference" href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring%2Cfloat" title="sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
+               requestedAt = 0.0): CpsVoidFuture">sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
+               requestedAt = 0.0): CpsVoidFuture</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">sendPort
@@ -505,6 +563,10 @@
 </ul>
 <ul class="simple nested-toc-section">tryQueueHashes
   <li><a class="reference" href="#tryQueueHashes%2CPeerConn%2CHashRequest%2Csinkstring" title="tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool">tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">uploadStatus
+  <li><a class="reference" href="#uploadStatus%2CPeerConn" title="uploadStatus(peer: PeerConn): PeerUploadSnapshot">uploadStatus(peer: PeerConn): PeerUploadSnapshot</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">waitingForReadCapacity
@@ -607,7 +669,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">remoteListenPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>  <span class="Comment">## Remote listen port from BEP 10 &quot;p&quot;</span>
   <span class="Identifier">localUtpPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>      <span class="Comment">## BEP 10 &quot;p&quot; is the TCP listen port. Legacy field name.</span>
   <span class="Identifier">peerSupportsExtensions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">handledExtHandshake</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Only the first BEP 10 event may trigger a transport change</span>
+  <span class="Identifier">handledExtHandshake</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Received and processed a BEP 10 handshake</span>
   <span class="Identifier">peerShareMode</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## A selective uploader is not a potential full download.</span>
   <span class="Identifier">availabilityKnown</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>   <span class="Comment">## Received a bitfield, availability shorthand or HAVE.</span>
   <span class="Identifier">superSeedHidden</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>     <span class="Comment">## This connection started with an empty availability map.</span>
@@ -624,6 +686,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">outboundAllowedFast</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">uint32</span><span class="Other">]</span> <span class="Comment">## Pieces remote can request while choked (outbound: we told them)</span>
   <span class="Identifier">utpManager</span><span class="Operator">*</span><span class="Other">:</span> <a href="utp_stream.html#UtpManager"><span class="Identifier">UtpManager</span></a>    <span class="Comment">## Shared uTP manager (nil = TCP only)</span>
   <span class="Identifier">utpConnectTimeoutMs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>  <span class="Comment">## Per-peer uTP connect timeout</span>
+  <span class="Identifier">startupRace</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>         <span class="Comment">## One logical peer, one handshake, bounded TCP fallback</span>
   <span class="Identifier">encryptionMode</span><span class="Operator">*</span><span class="Other">:</span> <a href="mse.html#EncryptionMode"><span class="Identifier">EncryptionMode</span></a> <span class="Comment">## Desired encryption mode</span>
   <span class="Identifier">mseEncrypted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Whether MSE RC4 is active</span>
   <span class="Identifier">peerUploadOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Remote peer is a partial seed</span>
@@ -648,14 +711,15 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">incomingSynAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>      <span class="Comment">## Original uTP SYN arrival, independent of handshake routing time</span>
   <span class="Identifier">reconnectedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>      <span class="Comment">## Start of the replacement transport after a TCP upgrade</span>
   <span class="Identifier">markedSeedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>       <span class="Comment">## When peer was marked as seeder for eviction (0 = not marked)</span>
-  <span class="Identifier">pexCountAtMark</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## PEX peers received at time of marking (for conditional eviction)</span>
+  <span class="Identifier">lastUsefulPexAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>    <span class="Comment">## Last accepted referral to a possible downloader from this connection</span>
   <span class="Identifier">connGeneration</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>    <span class="Comment">## Monotonic generation counter to distinguish replaced peers</span>
   <span class="Identifier">bandwidthLimiter</span><span class="Operator">*</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a>
   <span class="Identifier">torrentWireDownloaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">ptr</span> <span class="Identifier">int64</span>
   <span class="Identifier">torrentWireUploaded</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">ptr</span> <span class="Identifier">int64</span>
   <span class="Identifier">uploadAccount</span><span class="Operator">*</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a> <span class="Comment">## Count payload only after a successful write</span>
   <span class="Identifier">uploadBudget</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#UploadBudget"><span class="Identifier">UploadBudget</span></a>
-  <span class="Identifier">uploadRetrySize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Legacy request deferred until a later unchoke round</span></pre></dt>
+  <span class="Identifier">uploadRetrySize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>      <span class="Comment">## Legacy request deferred until a later unchoke round</span>
+  <span class="Identifier">timeline</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#PeerTimeline"><span class="Identifier">PeerTimeline</span></a></pre></dt>
   <dd>
 
 
@@ -684,6 +748,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
     <span class="Identifier">blockIndex</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
     <span class="Identifier">blockBegin</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint32</span>
     <span class="Identifier">blockRequestClock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span> <span class="Comment">## Arrival before waiting for the client inbox or disk queue</span>
+    <span class="Identifier">blockReceivedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>  <span class="Comment">## Wall clock for the inspector. Never feed into rate estimates.</span>
     <span class="Identifier">blockBudgetWait</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>  <span class="Comment">## Time waiting for this frame's download grants only</span>
     <span class="Identifier">blockData</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Keyword">of</span> <span class="Identifier">pekRequest</span><span class="Other">,</span> <span class="Identifier">pekCancel</span><span class="Other">,</span> <span class="Identifier">pekRejectRequest</span><span class="Other">:</span>
@@ -770,6 +835,17 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 
   </dd>
 </div>
+<div id="PeerTimeline">
+  <dt><pre><a href="peer.html#PeerTimeline"><span class="Identifier">PeerTimeline</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">channelAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">establishedAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">firstRequestAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">changes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Deque</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">at</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">,</span> <span class="Identifier">state</span><span class="Other">:</span> <a href="peer.html#PeerTransition"><span class="Identifier">PeerTransition</span></a><span class="Other">]</span><span class="Other">]</span>
+  <span class="Identifier">requested</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">declined</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">cancelled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span></pre></dt>
+  <dd>
+
+    Owned by the torrent under its lock. Keep milestones even if a busy swarm rotates the transfer-wide failure log many times.
+
+  </dd>
+</div>
 <div id="PeerTrackerExchangeStats">
   <dt><pre><a href="peer.html#PeerTrackerExchangeStats"><span class="Identifier">PeerTrackerExchangeStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">advertised</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">negotiated</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
@@ -779,6 +855,38 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     One connection. Advertisement alone does not imply mutual support.
+
+  </dd>
+</div>
+<div id="PeerTransition">
+  <dt><pre><a href="peer.html#PeerTransition"><span class="Identifier">PeerTransition</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
+  <span class="Identifier">ptUploadOpen</span><span class="Other">,</span> <span class="Identifier">ptUploadChoked</span><span class="Other">,</span> <span class="Identifier">ptDownloadOpen</span><span class="Other">,</span> <span class="Identifier">ptDownloadChoked</span><span class="Other">,</span> <span class="Identifier">ptInterested</span><span class="Other">,</span>
+  <span class="Identifier">ptNotInterested</span></pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+<div id="PeerUploadBlock">
+  <dt><pre><a href="peer.html#PeerUploadBlock"><span class="Identifier">PeerUploadBlock</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">piece</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">stage</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">requestedAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">sentAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span></pre></dt>
+  <dd>
+
+
+
+  </dd>
+</div>
+<div id="PeerUploadSnapshot">
+  <dt><pre><a href="peer.html#PeerUploadSnapshot"><span class="Identifier">PeerUploadSnapshot</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">requested</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">sent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">declined</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">cancelled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
+  <span class="Identifier">firstRequestAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">firstSentAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">pending</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">recent</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="peer.html#PeerUploadBlock"><span class="Identifier">PeerUploadBlock</span></a><span class="Other">]</span></pre></dt>
+  <dd>
+
+    Pending includes reads, writer queue and the current stream write. Recent contains only complete PIECE writes, newest first.
 
   </dd>
 </div>
@@ -814,10 +922,12 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">offered</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">chosen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
   <span class="Identifier">contributed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
   <span class="Identifier">sentRate</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">receivedRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
-  <span class="Identifier">dryRounds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <span class="Identifier">dryRounds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">sampled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>             <span class="Comment">## This stretch of interest has had a chance to request.</span>
+  <span class="Identifier">retrying</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>            <span class="Comment">## A legacy request needs a new grant after local overload.</span></pre></dt>
   <dd>
 
-    Owned by the torrent's unchoke loop, never touched by the writer.
+    Owned by the torrent under its lock, never touched by the writer.
 
   </dd>
 </div>
@@ -883,6 +993,22 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 
   </dd>
 </div>
+<div id="RecentPeerBlockCount">
+  <dt><pre><a href="peer.html#RecentPeerBlockCount"><span class="Identifier">RecentPeerBlockCount</span></a> <span class="Other">=</span> <span class="DecNumber">16</span></pre></dt>
+  <dd>
+
+    Block metadata only, never retain a payload for inspection.
+
+  </dd>
+</div>
+<div id="StartupUtpLeadMs">
+  <dt><pre><a href="peer.html#StartupUtpLeadMs"><span class="Identifier">StartupUtpLeadMs</span></a> <span class="Other">=</span> <span class="DecNumber">250</span></pre></dt>
+  <dd>
+
+    Only the first ordinary download dials can overlap TCP
+
+  </dd>
+</div>
 <div id="UtpFallbackTimeoutMs">
   <dt><pre><a href="peer.html#UtpFallbackTimeoutMs"><span class="Identifier">UtpFallbackTimeoutMs</span></a> <span class="Other">=</span> <span class="DecNumber">2000</span></pre></dt>
   <dd>
@@ -905,11 +1031,23 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 <div class="section" id="12">
   <h1><a class="toc-backref" href="#12">Procs</a></h1>
   <dl class="item">
-    <div id="cancelUpload-procs-all">
+    <div id="canAcceptUploadRequest-procs-all">
+  <div id="canAcceptUploadRequest,PeerConn,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canAcceptUploadRequest%2CPeerConn%2Cint"><span class="Identifier">canAcceptUploadRequest</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">diskReads</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Count outstanding descriptors and queued replies against one BEP 10 window.
+
+  </dd>
+</div>
+
+</div>
+<div id="cancelUpload-procs-all">
   <div id="cancelUpload,PeerConn,uint32,uint32,uint32">
-  <dt><pre><span class="Keyword">proc</span> <a href="#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32"><span class="Identifier">cancelUpload</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32"><span class="Identifier">cancelUpload</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span class="Identifier">discardable</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Cancel one matching request. Its writer owns the sole BEP 6 response.
@@ -948,7 +1086,19 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Check payload capacity before performing an upload read from disk.
+    Check both the per-peer window and the shared payload budget.
+
+  </dd>
+</div>
+
+</div>
+<div id="canReadUpload-procs-all">
+  <div id="canReadUpload,UploadBudget,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#canReadUpload%2CUploadBudget%2Cint"><span class="Identifier">canReadUpload</span></a><span class="Other">(</span><span class="Identifier">budget</span><span class="Other">:</span> <a href="peer.html#UploadBudget"><span class="Identifier">UploadBudget</span></a><span class="Other">;</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Check the payload budget before reading queued metadata. The disk worker is the sole waiter. Publish interest before rechecking so a concurrent refund can neither be missed nor require periodic polling.
 
   </dd>
 </div>
@@ -1037,6 +1187,17 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 </div>
 
 </div>
+<div id="firstReceivedAt-procs-all">
+  <div id="firstReceivedAt,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#firstReceivedAt%2CPeerConn"><span class="Identifier">firstReceivedAt</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Receipt time of the first matching block, or zero before one arrives.
+
+  </dd>
+</div>
+
+</div>
 <div id="forgetRequests-procs-all">
   <div id="forgetRequests,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#forgetRequests%2CPeerConn"><span class="Identifier">forgetRequests</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
@@ -1084,6 +1245,17 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 </div>
 
 </div>
+<div id="lastSentBlockAt-procs-all">
+  <div id="lastSentBlockAt,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#lastSentBlockAt%2CPeerConn"><span class="Identifier">lastSentBlockAt</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">float</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A slow receiver can still be draining a large queue without sending another message. Count only complete frames as forward progress.
+
+  </dd>
+</div>
+
+</div>
 <div id="localReadPaused-procs-all">
   <div id="localReadPaused,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#localReadPaused%2CPeerConn"><span class="Identifier">localReadPaused</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -1105,6 +1277,42 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     Create a new peer conn.
+
+  </dd>
+</div>
+
+</div>
+<div id="newUploadBudget-procs-all">
+  <div id="newUploadBudget,AsyncEvent">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newUploadBudget%2CAsyncEvent"><span class="Identifier">newUploadBudget</span></a><span class="Other">(</span><span class="Identifier">diskWake</span><span class="Other">:</span> <span class="Identifier">AsyncEvent</span> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <a href="peer.html#UploadBudget"><span class="Identifier">UploadBudget</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Wake a parked disk worker when a writer returns payload capacity.
+
+  </dd>
+</div>
+
+</div>
+<div id="noteReceivedBlock-procs-all">
+  <div id="noteReceivedBlock,PeerConn,uint32,uint32,uint32,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#noteReceivedBlock%2CPeerConn%2Cuint32%2Cuint32%2Cuint32%2Cfloat"><span class="Identifier">noteReceivedBlock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">at</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called once per correctly sized, matched block. No payload retained.
+
+  </dd>
+</div>
+
+</div>
+<div id="noteTransition-procs-all">
+  <div id="noteTransition,PeerConn,PeerTransition">
+  <dt><pre><span class="Keyword">proc</span> <a href="#noteTransition%2CPeerConn%2CPeerTransition"><span class="Identifier">noteTransition</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">state</span><span class="Other">:</span> <a href="peer.html#PeerTransition"><span class="Identifier">PeerTransition</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called on real changes only, under the torrent lock.
 
   </dd>
 </div>
@@ -1152,6 +1360,19 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     Bounded copy. Do no formatting or JSON construction under the writer lock.
+
+  </dd>
+</div>
+
+</div>
+<div id="recentDownloads-procs-all">
+  <div id="recentDownloads,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recentDownloads%2CPeerConn"><span class="Identifier">recentDownloads</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span>
+    <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">receivedAt</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">]</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called with the torrent lock held only for the open inspector.
 
   </dd>
 </div>
@@ -1411,8 +1632,9 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 
 </div>
 <div id="sendPieceBlock-procs-all">
-  <div id="sendPieceBlock,PeerConn,uint32,uint32,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring"><span class="Identifier">sendPieceBlock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">begin</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
+  <div id="sendPieceBlock,PeerConn,uint32,uint32,string,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring%2Cfloat"><span class="Identifier">sendPieceBlock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">begin</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+                    <span class="Identifier">requestedAt</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
@@ -1562,6 +1784,18 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     Reserve space until the writer has obtained bandwidth or disconnected.
+
+  </dd>
+</div>
+
+</div>
+<div id="uploadStatus-procs-all">
+  <div id="uploadStatus,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#uploadStatus%2CPeerConn"><span class="Identifier">uploadStatus</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <a href="peer.html#PeerUploadSnapshot"><span class="Identifier">PeerUploadSnapshot</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Caller holds the torrent lock. Copy scalars under the writer lock, then allocate the inspector's sequences after releasing it.
 
   </dd>
 </div>

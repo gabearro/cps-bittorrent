@@ -23,6 +23,34 @@ block intervals:
   doAssert TrackerResponse(interval: -10).announceDelaySeconds(120) == 120
   doAssert TrackerResponse(interval: high(int)).announceDelaySeconds(20) == high(int)
 
+block publicSeedRefill:
+  let tc = fixture()
+  tc.state = csSeeding
+  tc.config.maxPeers = 8
+  let now = getMonoTime()
+  doAssert seedRefillDelay(1800, 0) == 1800
+  doAssert seedRefillDelay(1800, 120) == 300
+  doAssert seedRefillDelay(1800, 600) == 600
+  doAssert seedRefillDelay(640, 600) == 640
+  tc.isPrivate = true
+  doAssert not tc.takeSeedRefill(srPrimary, now, 1800)
+  tc.isPrivate = false
+  let peer = newPeerConn("127.0.0.1", 7111, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
+  peer.state = psActive
+  peer.wasConnected = true
+  peer.peerInterested = true
+  tc.setPeer(peer.cachedAddr, peer)
+  doAssert not tc.takeSeedRefill(srPrimary, now, 1800)
+  peer.peerInterested = false
+  doAssert tc.queuePeerIfNeeded("127.0.0.2", 7112, srcLsd)
+  doAssert not tc.takeSeedRefill(srPrimary, now, 1800)
+  discard tc.popPendingPeer()
+  doAssert tc.takeSeedRefill(srPrimary, now, 1800)
+  doAssert not tc.takeSeedRefill(srPrimary, now + initDuration(seconds = 1799), 1800)
+  doAssert tc.takeSeedRefill(srPrimary, now + initDuration(seconds = 1800), 1800)
+  tc.releaseTransfers()
+  echo "PASS: starved public seeds share a bounded tracker refresh after an explicit minimum"
+
 block interleaving:
   let tc = fixture()
   let url = "test"

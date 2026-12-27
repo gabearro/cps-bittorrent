@@ -49,6 +49,10 @@ let parsed = decodeWebTorrentSignal($reply, target, ours)
 doAssert parsed.kind == wtAnnounce and parsed.response.complete == 7
 doAssert parsed.response.incomplete == 4 and parsed.response.interval == 15
 doAssert parsed.response.trackerId == "opaque"
+reply["interval"] = %10_800
+reply["min interval"] = %7200
+let longReply = decodeWebTorrentSignal($reply, target, ours)
+doAssert longReply.response.interval == 10_800 and longReply.response.minInterval == 7200
 reply["failure reason"] = %"sensitive https://example.org/passkey"
 let failure = decodeWebTorrentSignal($reply, target, ours)
 doAssert failure.kind == wtFailure and "sensitive" notin failure.response.failureReason

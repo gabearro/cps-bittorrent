@@ -1,73 +1,74 @@
 nimTitle	client	cps/bittorrent/client.html	module cps/bittorrent/client		0
+nim	MaxUploadSlots	cps/bittorrent/client.html#MaxUploadSlots	const MaxUploadSlots		78
 nim	DiskResourceStats	cps/bittorrent/client.html#DiskResourceStats	object DiskResourceStats		34
 nim	DiskResources	cps/bittorrent/client.html#DiskResources	type DiskResources		45
 nim	newDiskResources	cps/bittorrent/client.html#newDiskResources,int,int	proc newDiskResources(cacheBytes = 32768 * 1024; verifyWorkers = 2; writeWorkers = 1;\n                 pendingBytes = 65536 * 1024): DiskResources		71
 nim	diskResourceStats	cps/bittorrent/client.html#diskResourceStats,DiskResources	proc diskResourceStats(resources: DiskResources): DiskResourceStats		100
-nim	DiskStats	cps/bittorrent/client.html#DiskStats	object DiskStats		19
-nim	PieceVerification	cps/bittorrent/client.html#PieceVerification	object PieceVerification		27
-nim	MaxPeers	cps/bittorrent/client.html#MaxPeers	const MaxPeers		130
-nim	MinPeers	cps/bittorrent/client.html#MinPeers	const MinPeers		131
-nim	MaxHalfOpen	cps/bittorrent/client.html#MaxHalfOpen	const MaxHalfOpen		132
-nim	MaxPerIp	cps/bittorrent/client.html#MaxPerIp	const MaxPerIp		133
-nim	ReannounceIntervalMs	cps/bittorrent/client.html#ReannounceIntervalMs	const ReannounceIntervalMs		134
-nim	UnchokeIntervalMs	cps/bittorrent/client.html#UnchokeIntervalMs	const UnchokeIntervalMs		135
-nim	MaxUnchokedPeers	cps/bittorrent/client.html#MaxUnchokedPeers	const MaxUnchokedPeers		136
-nim	MaxUploadSlots	cps/bittorrent/client.html#MaxUploadSlots	const MaxUploadSlots		137
-nim	StaleRequestTimeoutSec	cps/bittorrent/client.html#StaleRequestTimeoutSec	const StaleRequestTimeoutSec		139
-nim	UtpReconnectCooldownSec	cps/bittorrent/client.html#UtpReconnectCooldownSec	const UtpReconnectCooldownSec		140
-nim	MaxPendingPeers	cps/bittorrent/client.html#MaxPendingPeers	const MaxPendingPeers		141
-nim	PeerBackoffSec	cps/bittorrent/client.html#PeerBackoffSec	const PeerBackoffSec		142
-nim	csIdle	cps/bittorrent/client.html#csIdle	ClientState.csIdle		151
-nim	csStarting	cps/bittorrent/client.html#csStarting	ClientState.csStarting		151
-nim	csDownloading	cps/bittorrent/client.html#csDownloading	ClientState.csDownloading		151
-nim	csSeeding	cps/bittorrent/client.html#csSeeding	ClientState.csSeeding		151
-nim	csStopping	cps/bittorrent/client.html#csStopping	ClientState.csStopping		151
-nim	csStopped	cps/bittorrent/client.html#csStopped	ClientState.csStopped		151
-nim	ClientState	cps/bittorrent/client.html#ClientState	enum ClientState		151
-nim	UtpReconnectSnapshot	cps/bittorrent/client.html#UtpReconnectSnapshot	object UtpReconnectSnapshot		176
-nim	DownloadDestinations	cps/bittorrent/client.html#DownloadDestinations	type DownloadDestinations		196
-nim	DownloadReservation	cps/bittorrent/client.html#DownloadReservation	type DownloadReservation		200
-nim	DhtFeatures	cps/bittorrent/client.html#DhtFeatures	object DhtFeatures		205
-nim	DhtHealth	cps/bittorrent/client.html#DhtHealth	object DhtHealth		212
-nim	DhtSampleLease	cps/bittorrent/client.html#DhtSampleLease	type DhtSampleLease		230
-nim	DhtService	cps/bittorrent/client.html#DhtService	type DhtService		243
-nim	uspReciprocal	cps/bittorrent/client.html#uspReciprocal	UploadSlotPolicy.uspReciprocal		285
-nim	uspRoundRobin	cps/bittorrent/client.html#uspRoundRobin	UploadSlotPolicy.uspRoundRobin		285
-nim	uspFastest	cps/bittorrent/client.html#uspFastest	UploadSlotPolicy.uspFastest		285
-nim	UploadSlotPolicy	cps/bittorrent/client.html#UploadSlotPolicy	enum UploadSlotPolicy		285
-nim	ClientConfig	cps/bittorrent/client.html#ClientConfig	object ClientConfig		295
-nim	TrackerExchangeActivity	cps/bittorrent/client.html#TrackerExchangeActivity	object TrackerExchangeActivity		373
-nim	TrackerExchangeStats	cps/bittorrent/client.html#TrackerExchangeStats	object TrackerExchangeStats		380
-nim	TrackerRuntime	cps/bittorrent/client.html#TrackerRuntime	object TrackerRuntime		398
-nim	WebTorrentStats	cps/bittorrent/client.html#WebTorrentStats	object WebTorrentStats		451
-nim	RequestStats	cps/bittorrent/client.html#RequestStats	object RequestStats		457
-nim	PieceRequests	cps/bittorrent/client.html#PieceRequests	object PieceRequests		463
-nim	PlaybackPendingError	cps/bittorrent/client.html#PlaybackPendingError	object PlaybackPendingError		467
-nim	PlaybackWindow	cps/bittorrent/client.html#PlaybackWindow	object PlaybackWindow		471
-nim	PeerRecord	cps/bittorrent/client.html#PeerRecord	object PeerRecord		504
-nim	DhtPeerDials	cps/bittorrent/client.html#DhtPeerDials	object DhtPeerDials		511
-nim	TorrentClient	cps/bittorrent/client.html#TorrentClient	type TorrentClient		516
-nim	LsdClientLookup	cps/bittorrent/client.html#LsdClientLookup	type LsdClientLookup		700
-nim	LsdDispatcher	cps/bittorrent/client.html#LsdDispatcher	type LsdDispatcher		703
-nim	cekStarted	cps/bittorrent/client.html#cekStarted	ClientEventKind.cekStarted		717
-nim	cekPieceVerified	cps/bittorrent/client.html#cekPieceVerified	ClientEventKind.cekPieceVerified		717
-nim	cekProgress	cps/bittorrent/client.html#cekProgress	ClientEventKind.cekProgress		717
-nim	cekPeerConnected	cps/bittorrent/client.html#cekPeerConnected	ClientEventKind.cekPeerConnected		717
-nim	cekPeerDisconnected	cps/bittorrent/client.html#cekPeerDisconnected	ClientEventKind.cekPeerDisconnected		717
-nim	cekCompleted	cps/bittorrent/client.html#cekCompleted	ClientEventKind.cekCompleted		717
-nim	cekError	cps/bittorrent/client.html#cekError	ClientEventKind.cekError		717
-nim	cekInfo	cps/bittorrent/client.html#cekInfo	ClientEventKind.cekInfo		717
-nim	cekStopped	cps/bittorrent/client.html#cekStopped	ClientEventKind.cekStopped		717
-nim	cekTrackerResponse	cps/bittorrent/client.html#cekTrackerResponse	ClientEventKind.cekTrackerResponse		717
-nim	cekPieceStateChanged	cps/bittorrent/client.html#cekPieceStateChanged	ClientEventKind.cekPieceStateChanged		717
-nim	cekMetadataReady	cps/bittorrent/client.html#cekMetadataReady	ClientEventKind.cekMetadataReady		717
-nim	ClientEventKind	cps/bittorrent/client.html#ClientEventKind	enum ClientEventKind		717
-nim	ClientEvent	cps/bittorrent/client.html#ClientEvent	object ClientEvent		731
-nim	newDownloadDestinations	cps/bittorrent/client.html#newDownloadDestinations	proc newDownloadDestinations(): DownloadDestinations		761
-nim	defaultConfig	cps/bittorrent/client.html#defaultConfig	proc defaultConfig(): ClientConfig		769
-nim	webTorrentStats	cps/bittorrent/client.html#webTorrentStats,TorrentClient	proc webTorrentStats(client: TorrentClient): WebTorrentStats		820
-nim	webTorrentAvailable	cps/bittorrent/client.html#webTorrentAvailable	proc webTorrentAvailable(): bool		828
-nim	webTorrentEnabled	cps/bittorrent/client.html#webTorrentEnabled,TorrentClient	proc webTorrentEnabled(client: TorrentClient): bool		832
+nim	DiskStats	cps/bittorrent/client.html#DiskStats	object DiskStats		24
+nim	PieceVerification	cps/bittorrent/client.html#PieceVerification	object PieceVerification		32
+nim	MaxPeers	cps/bittorrent/client.html#MaxPeers	const MaxPeers		135
+nim	MinPeers	cps/bittorrent/client.html#MinPeers	const MinPeers		136
+nim	MaxHalfOpen	cps/bittorrent/client.html#MaxHalfOpen	const MaxHalfOpen		137
+nim	MaxPerIp	cps/bittorrent/client.html#MaxPerIp	const MaxPerIp		138
+nim	ReannounceIntervalMs	cps/bittorrent/client.html#ReannounceIntervalMs	const ReannounceIntervalMs		139
+nim	UnchokeIntervalMs	cps/bittorrent/client.html#UnchokeIntervalMs	const UnchokeIntervalMs		140
+nim	MaxUnchokedPeers	cps/bittorrent/client.html#MaxUnchokedPeers	const MaxUnchokedPeers		143
+nim	StaleRequestTimeoutSec	cps/bittorrent/client.html#StaleRequestTimeoutSec	const StaleRequestTimeoutSec		145
+nim	UtpReconnectCooldownSec	cps/bittorrent/client.html#UtpReconnectCooldownSec	const UtpReconnectCooldownSec		146
+nim	MaxPendingPeers	cps/bittorrent/client.html#MaxPendingPeers	const MaxPendingPeers		147
+nim	PeerBackoffSec	cps/bittorrent/client.html#PeerBackoffSec	const PeerBackoffSec		148
+nim	csIdle	cps/bittorrent/client.html#csIdle	ClientState.csIdle		157
+nim	csStarting	cps/bittorrent/client.html#csStarting	ClientState.csStarting		157
+nim	csDownloading	cps/bittorrent/client.html#csDownloading	ClientState.csDownloading		157
+nim	csSeeding	cps/bittorrent/client.html#csSeeding	ClientState.csSeeding		157
+nim	csStopping	cps/bittorrent/client.html#csStopping	ClientState.csStopping		157
+nim	csStopped	cps/bittorrent/client.html#csStopped	ClientState.csStopped		157
+nim	ClientState	cps/bittorrent/client.html#ClientState	enum ClientState		157
+nim	UtpReconnectSnapshot	cps/bittorrent/client.html#UtpReconnectSnapshot	object UtpReconnectSnapshot		186
+nim	DownloadDestinations	cps/bittorrent/client.html#DownloadDestinations	type DownloadDestinations		206
+nim	DownloadReservation	cps/bittorrent/client.html#DownloadReservation	type DownloadReservation		210
+nim	DhtFeatures	cps/bittorrent/client.html#DhtFeatures	object DhtFeatures		215
+nim	DhtHealth	cps/bittorrent/client.html#DhtHealth	object DhtHealth		222
+nim	DhtSampleLease	cps/bittorrent/client.html#DhtSampleLease	type DhtSampleLease		240
+nim	DhtService	cps/bittorrent/client.html#DhtService	type DhtService		253
+nim	uspReciprocal	cps/bittorrent/client.html#uspReciprocal	UploadSlotPolicy.uspReciprocal		295
+nim	uspRoundRobin	cps/bittorrent/client.html#uspRoundRobin	UploadSlotPolicy.uspRoundRobin		295
+nim	uspFastest	cps/bittorrent/client.html#uspFastest	UploadSlotPolicy.uspFastest		295
+nim	UploadSlotPolicy	cps/bittorrent/client.html#UploadSlotPolicy	enum UploadSlotPolicy		295
+nim	UploadSchedulingStats	cps/bittorrent/client.html#UploadSchedulingStats	object UploadSchedulingStats		306
+nim	ClientConfig	cps/bittorrent/client.html#ClientConfig	object ClientConfig		319
+nim	TrackerExchangeActivity	cps/bittorrent/client.html#TrackerExchangeActivity	object TrackerExchangeActivity		403
+nim	TrackerExchangeStats	cps/bittorrent/client.html#TrackerExchangeStats	object TrackerExchangeStats		410
+nim	TrackerRuntime	cps/bittorrent/client.html#TrackerRuntime	object TrackerRuntime		428
+nim	WebTorrentStats	cps/bittorrent/client.html#WebTorrentStats	object WebTorrentStats		488
+nim	RequestStats	cps/bittorrent/client.html#RequestStats	object RequestStats		494
+nim	PieceRequests	cps/bittorrent/client.html#PieceRequests	object PieceRequests		500
+nim	PlaybackPendingError	cps/bittorrent/client.html#PlaybackPendingError	object PlaybackPendingError		504
+nim	PlaybackWindow	cps/bittorrent/client.html#PlaybackWindow	object PlaybackWindow		508
+nim	PeerRecord	cps/bittorrent/client.html#PeerRecord	object PeerRecord		541
+nim	DhtPeerDials	cps/bittorrent/client.html#DhtPeerDials	object DhtPeerDials		548
+nim	TorrentClient	cps/bittorrent/client.html#TorrentClient	type TorrentClient		553
+nim	LsdClientLookup	cps/bittorrent/client.html#LsdClientLookup	type LsdClientLookup		753
+nim	LsdDispatcher	cps/bittorrent/client.html#LsdDispatcher	type LsdDispatcher		756
+nim	cekStarted	cps/bittorrent/client.html#cekStarted	ClientEventKind.cekStarted		770
+nim	cekPieceVerified	cps/bittorrent/client.html#cekPieceVerified	ClientEventKind.cekPieceVerified		770
+nim	cekProgress	cps/bittorrent/client.html#cekProgress	ClientEventKind.cekProgress		770
+nim	cekPeerConnected	cps/bittorrent/client.html#cekPeerConnected	ClientEventKind.cekPeerConnected		770
+nim	cekPeerDisconnected	cps/bittorrent/client.html#cekPeerDisconnected	ClientEventKind.cekPeerDisconnected		770
+nim	cekCompleted	cps/bittorrent/client.html#cekCompleted	ClientEventKind.cekCompleted		770
+nim	cekError	cps/bittorrent/client.html#cekError	ClientEventKind.cekError		770
+nim	cekInfo	cps/bittorrent/client.html#cekInfo	ClientEventKind.cekInfo		770
+nim	cekStopped	cps/bittorrent/client.html#cekStopped	ClientEventKind.cekStopped		770
+nim	cekTrackerResponse	cps/bittorrent/client.html#cekTrackerResponse	ClientEventKind.cekTrackerResponse		770
+nim	cekPieceStateChanged	cps/bittorrent/client.html#cekPieceStateChanged	ClientEventKind.cekPieceStateChanged		770
+nim	cekMetadataReady	cps/bittorrent/client.html#cekMetadataReady	ClientEventKind.cekMetadataReady		770
+nim	ClientEventKind	cps/bittorrent/client.html#ClientEventKind	enum ClientEventKind		770
+nim	ClientEvent	cps/bittorrent/client.html#ClientEvent	object ClientEvent		784
+nim	newDownloadDestinations	cps/bittorrent/client.html#newDownloadDestinations	proc newDownloadDestinations(): DownloadDestinations		814
+nim	defaultConfig	cps/bittorrent/client.html#defaultConfig	proc defaultConfig(): ClientConfig		822
+nim	webTorrentStats	cps/bittorrent/client.html#webTorrentStats,TorrentClient	proc webTorrentStats(client: TorrentClient): WebTorrentStats		873
+nim	webTorrentAvailable	cps/bittorrent/client.html#webTorrentAvailable	proc webTorrentAvailable(): bool		881
+nim	webTorrentEnabled	cps/bittorrent/client.html#webTorrentEnabled,TorrentClient	proc webTorrentEnabled(client: TorrentClient): bool		885
 nim	MaxWebTrackerSessions	cps/bittorrent/client.html#MaxWebTrackerSessions	const MaxWebTrackerSessions		6
 nim	webTrackerStandby	cps/bittorrent/client.html#webTrackerStandby,TorrentClient,string	proc webTrackerStandby(client: TorrentClient; url: string): bool		26
 nim	validateTrackerTiers	cps/bittorrent/client.html#validateTrackerTiers,seq[seq[string]]	proc validateTrackerTiers(tiers: seq[seq[string]]): bool		32
@@ -81,63 +82,69 @@ nim	trackerExchangePeerStats	cps/bittorrent/client.html#trackerExchangePeerStats
 nim	trackerExchangeStats	cps/bittorrent/client.html#trackerExchangeStats,TorrentClient	proc trackerExchangeStats(client: TorrentClient): TrackerExchangeStats		96
 nim	replaceTrackers	cps/bittorrent/client.html#replaceTrackers,TorrentClient,seq[seq[string]]	proc replaceTrackers(client: TorrentClient; tiers: seq[seq[string]]): bool		241
 nim	restoreTrackers	cps/bittorrent/client.html#restoreTrackers,TorrentClient	proc restoreTrackers(client: TorrentClient): bool		253
-nim	newTorrentClient	cps/bittorrent/client.html#newTorrentClient,TorrentMetainfo,ClientConfig	proc newTorrentClient(metainfo: TorrentMetainfo;\n                 config: ClientConfig = defaultConfig()): TorrentClient		849
-nim	newMagnetClient	cps/bittorrent/client.html#newMagnetClient,array[,byte],seq[string],string,ClientConfig,seq[int]	proc newMagnetClient(infoHash: array[20, byte]; trackers: seq[string];\n                displayName: string = "";\n                config: ClientConfig = defaultConfig();\n                selectedFiles: seq[int] = @[]): TorrentClient		887
-nim	newDhtMetadataClient	cps/bittorrent/client.html#newDhtMetadataClient,array[,byte],ClientConfig	proc newDhtMetadataClient(target: array[20, byte]; cfg: ClientConfig): TorrentClient		932
-nim	setMagnetPeers	cps/bittorrent/client.html#setMagnetPeers,TorrentClient,openArray[MagnetPeer]	proc setMagnetPeers(client: TorrentClient; hints: openArray[MagnetPeer])		959
-nim	setMagnetSources	cps/bittorrent/client.html#setMagnetSources,TorrentClient,MagnetLink	proc setMagnetSources(client: TorrentClient; magnet: MagnetLink)		971
-nim	newMagnetClient	cps/bittorrent/client.html#newMagnetClient,MagnetLink,ClientConfig	proc newMagnetClient(magnet: MagnetLink; config: ClientConfig = defaultConfig()): TorrentClient		993
-nim	newDhtService	cps/bittorrent/client.html#newDhtService,string,seq[DhtNode],string	proc newDhtService(statePath = ""; bootstrapNodes: seq[DhtNode] = @[];\n              bindAddress = ""; route = NetworkRoute(); readOnly = false;\n              features = DhtFeatures()): DhtService		1135
+nim	newTorrentClient	cps/bittorrent/client.html#newTorrentClient,TorrentMetainfo,ClientConfig	proc newTorrentClient(metainfo: TorrentMetainfo;\n                 config: ClientConfig = defaultConfig()): TorrentClient		902
+nim	newMagnetClient	cps/bittorrent/client.html#newMagnetClient,array[,byte],seq[string],string,ClientConfig,seq[int]	proc newMagnetClient(infoHash: array[20, byte]; trackers: seq[string];\n                displayName: string = "";\n                config: ClientConfig = defaultConfig();\n                selectedFiles: seq[int] = @[]): TorrentClient		940
+nim	newDhtMetadataClient	cps/bittorrent/client.html#newDhtMetadataClient,array[,byte],ClientConfig	proc newDhtMetadataClient(target: array[20, byte]; cfg: ClientConfig): TorrentClient		985
+nim	setMagnetPeers	cps/bittorrent/client.html#setMagnetPeers,TorrentClient,openArray[MagnetPeer]	proc setMagnetPeers(client: TorrentClient; hints: openArray[MagnetPeer])		1012
+nim	setMagnetSources	cps/bittorrent/client.html#setMagnetSources,TorrentClient,MagnetLink	proc setMagnetSources(client: TorrentClient; magnet: MagnetLink)		1024
+nim	newMagnetClient	cps/bittorrent/client.html#newMagnetClient,MagnetLink,ClientConfig	proc newMagnetClient(magnet: MagnetLink; config: ClientConfig = defaultConfig()): TorrentClient		1046
+nim	newDhtService	cps/bittorrent/client.html#newDhtService,string,seq[DhtNode],string	proc newDhtService(statePath = ""; bootstrapNodes: seq[DhtNode] = @[];\n              bindAddress = ""; route = NetworkRoute(); readOnly = false;\n              features = DhtFeatures()): DhtService		1188
 nim	MaxPeerBans	cps/bittorrent/client.html#MaxPeerBans	const MaxPeerBans		6
 nim	MaxPeerHistory	cps/bittorrent/client.html#MaxPeerHistory	const MaxPeerHistory		7
-nim	ManualDisconnectSeconds	cps/bittorrent/client.html#ManualDisconnectSeconds	const ManualDisconnectSeconds		8
-nim	setPeerBans	cps/bittorrent/client.html#setPeerBans,ClientConfig,openArray[string]	proc setPeerBans(config: var ClientConfig; ips: openArray[string])		10
-nim	bannedPeerIps	cps/bittorrent/client.html#bannedPeerIps,ClientConfig	proc bannedPeerIps(config: ClientConfig): seq[string]		19
-nim	peerIpBlocked	cps/bittorrent/client.html#peerIpBlocked,TorrentClient,string	proc peerIpBlocked(client: TorrentClient; ip: string): bool		23
-nim	recentPeerEvents	cps/bittorrent/client.html#recentPeerEvents,TorrentClient	proc recentPeerEvents(client: TorrentClient; limit = MaxPeerHistory): seq[PeerRecord]		88
+nim	ManualDisconnectSeconds	cps/bittorrent/client.html#ManualDisconnectSeconds	const ManualDisconnectSeconds		11
+nim	setPeerBans	cps/bittorrent/client.html#setPeerBans,ClientConfig,openArray[string]	proc setPeerBans(config: var ClientConfig; ips: openArray[string])		13
+nim	bannedPeerIps	cps/bittorrent/client.html#bannedPeerIps,ClientConfig	proc bannedPeerIps(config: ClientConfig): seq[string]		22
+nim	peerIpBlocked	cps/bittorrent/client.html#peerIpBlocked,TorrentClient,string	proc peerIpBlocked(client: TorrentClient; ip: string): bool		26
+nim	recentPeerEvents	cps/bittorrent/client.html#recentPeerEvents,TorrentClient	proc recentPeerEvents(client: TorrentClient; limit = MaxPeerHistory): seq[PeerRecord]		107
+nim	olderWebRtcEvents	cps/bittorrent/client.html#olderWebRtcEvents,TorrentClient	proc olderWebRtcEvents(client: TorrentClient): seq[PeerRecord]		113
+nim	includeWebHistory	cps/bittorrent/client.html#includeWebHistory,seq[PeerRecord],openArray[PeerRecord]	proc includeWebHistory(events: var seq[PeerRecord]; older: openArray[PeerRecord])		118
+nim	peerUploadSnapshot	cps/bittorrent/client.html#peerUploadSnapshot,TorrentClient,PeerConn	proc peerUploadSnapshot(client: TorrentClient; peer: PeerConn): PeerUploadSnapshot		137
+nim	peerEventsFor	cps/bittorrent/client.html#peerEventsFor,TorrentClient,PeerConn,PeerUploadSnapshot	proc peerEventsFor(client: TorrentClient; peer: PeerConn; uploads: PeerUploadSnapshot): seq[\n    PeerRecord]		149
+nim	peerEventsFor	cps/bittorrent/client.html#peerEventsFor,TorrentClient,PeerConn	proc peerEventsFor(client: TorrentClient; peer: PeerConn): seq[PeerRecord]		197
 nim	forgetCachedPeer	cps/bittorrent/client.html#forgetCachedPeer,TorrentClient,string,uint16	proc forgetCachedPeer(client: TorrentClient; ip: string; port: uint16 = 0)		55
-nim	payloadBytesReceived	cps/bittorrent/client.html#payloadBytesReceived,TorrentClient	proc payloadBytesReceived(client: TorrentClient): int64		1954
-nim	wantedBytes	cps/bittorrent/client.html#wantedBytes,TorrentClient	proc wantedBytes(client: TorrentClient): int64		1959
-nim	wantedBytesRemaining	cps/bittorrent/client.html#wantedBytesRemaining,TorrentClient	proc wantedBytesRemaining(client: TorrentClient): int64		1966
-nim	wantedComplete	cps/bittorrent/client.html#wantedComplete,TorrentClient	proc wantedComplete(client: TorrentClient): bool		1981
-nim	wantedProgress	cps/bittorrent/client.html#wantedProgress,TorrentClient	proc wantedProgress(client: TorrentClient): float		1986
-nim	updatePeerPolicy	cps/bittorrent/client.html#updatePeerPolicy,TorrentClient,PeerIpFilter,openArray[string]	proc updatePeerPolicy(client: TorrentClient; list: PeerIpFilter;\n                 ips: openArray[string])		35
-nim	disconnectPeer	cps/bittorrent/client.html#disconnectPeer,TorrentClient,string,uint32	proc disconnectPeer(client: TorrentClient; endpoint: string; generation: uint32;\n               ban = false): bool		41
-nim	removePeerBan	cps/bittorrent/client.html#removePeerBan,TorrentClient,string	proc removePeerBan(client: TorrentClient; ip: string): bool		63
-nim	addManualPeer	cps/bittorrent/client.html#addManualPeer,TorrentClient,string	proc addManualPeer(client: TorrentClient; endpoint: string): bool		68
-nim	activePeers	cps/bittorrent/client.html#activePeers.i,TorrentClient	iterator activePeers(client: TorrentClient): PeerConn		2095
-nim	dhtNodeCount	cps/bittorrent/client.html#dhtNodeCount,DhtService	proc dhtNodeCount(client: DhtService): int		2108
-nim	dhtNodeCount	cps/bittorrent/client.html#dhtNodeCount,TorrentClient	proc dhtNodeCount(client: TorrentClient): int		2114
-nim	dhtHealth	cps/bittorrent/client.html#dhtHealth,DhtService	proc dhtHealth(service: DhtService): DhtHealth		2120
-nim	dhtHealth	cps/bittorrent/client.html#dhtHealth,TorrentClient	proc dhtHealth(client: TorrentClient): DhtHealth		2134
-nim	dhtScrape	cps/bittorrent/client.html#dhtScrape,TorrentClient	proc dhtScrape(client: TorrentClient): DhtScrape		2138
-nim	unchokedPeerCount	cps/bittorrent/client.html#unchokedPeerCount,TorrentClient	proc unchokedPeerCount(client: TorrentClient): int		2461
-nim	uploadSlotLimit	cps/bittorrent/client.html#uploadSlotLimit,TorrentClient	proc uploadSlotLimit(client: TorrentClient): int		2473
-nim	storagePressure	cps/bittorrent/client.html#storagePressure,TorrentClient	proc storagePressure(client: TorrentClient): float		2646
-nim	diskStats	cps/bittorrent/client.html#diskStats,TorrentClient	proc diskStats(client: TorrentClient): DiskStats		2651
-nim	recentVerifications	cps/bittorrent/client.html#recentVerifications,TorrentClient,int	proc recentVerifications(client: TorrentClient; limit: int = 32): seq[\n    PieceVerification]		2655
-nim	requestTarget	cps/bittorrent/client.html#requestTarget,TorrentClient,PeerConn	proc requestTarget(client: TorrentClient; peer: PeerConn): int		2672
-nim	peerScheduling	cps/bittorrent/client.html#peerScheduling,TorrentClient,PeerConn	proc peerScheduling(client: TorrentClient; peer: PeerConn): PeerSchedulingStats		2724
-nim	requestStats	cps/bittorrent/client.html#requestStats,TorrentClient	proc requestStats(client: TorrentClient): RequestStats		2736
-nim	pieceRequests	cps/bittorrent/client.html#pieceRequests,TorrentClient,int	proc pieceRequests(client: TorrentClient; pi: int): PieceRequests		2749
-nim	playbackWindow	cps/bittorrent/client.html#playbackWindow,TorrentClient	proc playbackWindow(client: TorrentClient): PlaybackWindow		2764
-nim	pieceDeadline	cps/bittorrent/client.html#pieceDeadline,TorrentClient,int	proc pieceDeadline(client: TorrentClient; pi: int): float		2788
-nim	configureFiles	cps/bittorrent/client.html#configureFiles,TorrentClient,seq[string]	proc configureFiles(client: TorrentClient; priorities: seq[string])		3365
-nim	setPlaybackWindow	cps/bittorrent/client.html#setPlaybackWindow,TorrentClient,int,int64,int64,int64	proc setPlaybackWindow(client: TorrentClient; fileIndex: int; offset, length: int64;\n                  bytesPerSecond: int64 = 0): CpsVoidFuture		3657
-nim	setStreamingWindow	cps/bittorrent/client.html#setStreamingWindow,TorrentClient,int,int64,int64,int64	proc setStreamingWindow(client: TorrentClient; fileIndex: int; offset, length: int64;\n                   bytesPerSecond: int64 = 0): CpsVoidFuture		3666
-nim	clearPlaybackWindow	cps/bittorrent/client.html#clearPlaybackWindow,TorrentClient	proc clearPlaybackWindow(client: TorrentClient): CpsVoidFuture		3674
-nim	setFilePriority	cps/bittorrent/client.html#setFilePriority,TorrentClient,int,string	proc setFilePriority(client: TorrentClient; fileIndex: int; priority: string): CpsVoidFuture		3782
-nim	setFilePriorities	cps/bittorrent/client.html#setFilePriorities,TorrentClient,seq[string]	proc setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture		3817
-nim	reserveDestination	cps/bittorrent/client.html#reserveDestination,DownloadDestinations,string	proc reserveDestination(registry: DownloadDestinations; baseDir: string): DownloadReservation		3822
-nim	releaseDestination	cps/bittorrent/client.html#releaseDestination,DownloadReservation	proc releaseDestination(claim: DownloadReservation)		3839
-nim	recheckAllPieces	cps/bittorrent/client.html#recheckAllPieces,TorrentClient	proc recheckAllPieces(client: TorrentClient): CpsVoidFuture		4014
-nim	stop	cps/bittorrent/client.html#stop,TorrentClient	proc stop(client: TorrentClient)		4196
-nim	stopForShutdown	cps/bittorrent/client.html#stopForShutdown,TorrentClient	proc stopForShutdown(client: TorrentClient)		4214
-nim	drainDisk	cps/bittorrent/client.html#drainDisk,TorrentClient	proc drainDisk(client: TorrentClient): CpsVoidFuture		322
-nim	readPlayback	cps/bittorrent/client.html#readPlayback,TorrentClient,int,int64,int	proc readPlayback(client: TorrentClient; fileIndex: int; offset: int64; length: int): CpsFuture[\n    string]		461
-nim	metadataProgress	cps/bittorrent/client.html#metadataProgress,TorrentClient	proc metadataProgress(client: TorrentClient): tuple[pieces, received: int]		4642
+nim	payloadBytesReceived	cps/bittorrent/client.html#payloadBytesReceived,TorrentClient	proc payloadBytesReceived(client: TorrentClient): int64		2100
+nim	wantedBytes	cps/bittorrent/client.html#wantedBytes,TorrentClient	proc wantedBytes(client: TorrentClient): int64		2105
+nim	wantedBytesRemaining	cps/bittorrent/client.html#wantedBytesRemaining,TorrentClient	proc wantedBytesRemaining(client: TorrentClient): int64		2112
+nim	wantedComplete	cps/bittorrent/client.html#wantedComplete,TorrentClient	proc wantedComplete(client: TorrentClient): bool		2127
+nim	wantedProgress	cps/bittorrent/client.html#wantedProgress,TorrentClient	proc wantedProgress(client: TorrentClient): float		2132
+nim	updatePeerPolicy	cps/bittorrent/client.html#updatePeerPolicy,TorrentClient,PeerIpFilter,openArray[string]	proc updatePeerPolicy(client: TorrentClient; list: PeerIpFilter;\n                 ips: openArray[string])		36
+nim	disconnectPeer	cps/bittorrent/client.html#disconnectPeer,TorrentClient,string,uint32	proc disconnectPeer(client: TorrentClient; endpoint: string; generation: uint32;\n               ban = false): bool		42
+nim	removePeerBan	cps/bittorrent/client.html#removePeerBan,TorrentClient,string	proc removePeerBan(client: TorrentClient; ip: string): bool		64
+nim	addManualPeer	cps/bittorrent/client.html#addManualPeer,TorrentClient,string	proc addManualPeer(client: TorrentClient; endpoint: string): bool		69
+nim	activePeers	cps/bittorrent/client.html#activePeers.i,TorrentClient	iterator activePeers(client: TorrentClient): PeerConn		2243
+nim	dhtNodeCount	cps/bittorrent/client.html#dhtNodeCount,DhtService	proc dhtNodeCount(client: DhtService): int		2256
+nim	dhtNodeCount	cps/bittorrent/client.html#dhtNodeCount,TorrentClient	proc dhtNodeCount(client: TorrentClient): int		2262
+nim	dhtHealth	cps/bittorrent/client.html#dhtHealth,DhtService	proc dhtHealth(service: DhtService): DhtHealth		2268
+nim	dhtHealth	cps/bittorrent/client.html#dhtHealth,TorrentClient	proc dhtHealth(client: TorrentClient): DhtHealth		2282
+nim	dhtScrape	cps/bittorrent/client.html#dhtScrape,TorrentClient	proc dhtScrape(client: TorrentClient): DhtScrape		2286
+nim	unchokedPeerCount	cps/bittorrent/client.html#unchokedPeerCount,TorrentClient	proc unchokedPeerCount(client: TorrentClient): int		2613
+nim	uploadSlotLimit	cps/bittorrent/client.html#uploadSlotLimit,TorrentClient	proc uploadSlotLimit(client: TorrentClient): int		2630
+nim	uploadScheduling	cps/bittorrent/client.html#uploadScheduling,TorrentClient	proc uploadScheduling(client: TorrentClient): UploadSchedulingStats		2634
+nim	storagePressure	cps/bittorrent/client.html#storagePressure,TorrentClient	proc storagePressure(client: TorrentClient): float		2858
+nim	diskStats	cps/bittorrent/client.html#diskStats,TorrentClient	proc diskStats(client: TorrentClient): DiskStats		2863
+nim	recentVerifications	cps/bittorrent/client.html#recentVerifications,TorrentClient,int	proc recentVerifications(client: TorrentClient; limit: int = 32): seq[\n    PieceVerification]		2867
+nim	requestTarget	cps/bittorrent/client.html#requestTarget,TorrentClient,PeerConn	proc requestTarget(client: TorrentClient; peer: PeerConn): int		2884
+nim	peerScheduling	cps/bittorrent/client.html#peerScheduling,TorrentClient,PeerConn	proc peerScheduling(client: TorrentClient; peer: PeerConn): PeerSchedulingStats		2936
+nim	requestStats	cps/bittorrent/client.html#requestStats,TorrentClient	proc requestStats(client: TorrentClient): RequestStats		2948
+nim	pieceRequests	cps/bittorrent/client.html#pieceRequests,TorrentClient,int	proc pieceRequests(client: TorrentClient; pi: int): PieceRequests		2961
+nim	playbackWindow	cps/bittorrent/client.html#playbackWindow,TorrentClient	proc playbackWindow(client: TorrentClient): PlaybackWindow		2976
+nim	pieceDeadline	cps/bittorrent/client.html#pieceDeadline,TorrentClient,int	proc pieceDeadline(client: TorrentClient; pi: int): float		3000
+nim	configureFiles	cps/bittorrent/client.html#configureFiles,TorrentClient,seq[string]	proc configureFiles(client: TorrentClient; priorities: seq[string])		3638
+nim	setPlaybackWindow	cps/bittorrent/client.html#setPlaybackWindow,TorrentClient,int,int64,int64,int64	proc setPlaybackWindow(client: TorrentClient; fileIndex: int; offset, length: int64;\n                  bytesPerSecond: int64 = 0): CpsVoidFuture		3930
+nim	setStreamingWindow	cps/bittorrent/client.html#setStreamingWindow,TorrentClient,int,int64,int64,int64	proc setStreamingWindow(client: TorrentClient; fileIndex: int; offset, length: int64;\n                   bytesPerSecond: int64 = 0): CpsVoidFuture		3939
+nim	clearPlaybackWindow	cps/bittorrent/client.html#clearPlaybackWindow,TorrentClient	proc clearPlaybackWindow(client: TorrentClient): CpsVoidFuture		3947
+nim	setFilePriority	cps/bittorrent/client.html#setFilePriority,TorrentClient,int,string	proc setFilePriority(client: TorrentClient; fileIndex: int; priority: string): CpsVoidFuture		4055
+nim	setFilePriorities	cps/bittorrent/client.html#setFilePriorities,TorrentClient,seq[string]	proc setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture		4090
+nim	reserveDestination	cps/bittorrent/client.html#reserveDestination,DownloadDestinations,string	proc reserveDestination(registry: DownloadDestinations; baseDir: string): DownloadReservation		4095
+nim	releaseDestination	cps/bittorrent/client.html#releaseDestination,DownloadReservation	proc releaseDestination(claim: DownloadReservation)		4112
+nim	recheckAllPieces	cps/bittorrent/client.html#recheckAllPieces,TorrentClient	proc recheckAllPieces(client: TorrentClient): CpsVoidFuture		4287
+nim	stop	cps/bittorrent/client.html#stop,TorrentClient	proc stop(client: TorrentClient)		4469
+nim	stopForShutdown	cps/bittorrent/client.html#stopForShutdown,TorrentClient	proc stopForShutdown(client: TorrentClient)		4487
+nim	drainDisk	cps/bittorrent/client.html#drainDisk,TorrentClient	proc drainDisk(client: TorrentClient): CpsVoidFuture		332
+nim	readPlayback	cps/bittorrent/client.html#readPlayback,TorrentClient,int,int64,int	proc readPlayback(client: TorrentClient; fileIndex: int; offset: int64; length: int): CpsFuture[\n    string]		466
+nim	metadataProgress	cps/bittorrent/client.html#metadataProgress,TorrentClient	proc metadataProgress(client: TorrentClient): tuple[pieces, received: int]		4919
 nim	forceReannounce	cps/bittorrent/client.html#forceReannounce,TorrentClient	proc forceReannounce(client: TorrentClient): bool		27
-nim	dhtPendingKey	cps/bittorrent/client.html#dhtPendingKey,string,string,int	proc dhtPendingKey(transId, ip: string; port: int): string		6850
+nim	dhtPendingKey	cps/bittorrent/client.html#dhtPendingKey,string,string,int	proc dhtPendingKey(transId, ip: string; port: int): string		7255
 nim	DhtItemResult	cps/bittorrent/client.html#DhtItemResult	object DhtItemResult		5
 nim	getDhtItem	cps/bittorrent/client.html#getDhtItem,DhtService,NodeId,string,int64	proc getDhtItem(service: DhtService; target: NodeId; salt = ""; afterSeq = -1'i64): CpsFuture[\n    DhtItemResult]		72
 nim	putDhtItem	cps/bittorrent/client.html#putDhtItem,DhtService,DhtItem,int64	proc putDhtItem(service: DhtService; item: DhtItem; cas = -1'i64): CpsFuture[\n    DhtItemResult]		81
@@ -148,14 +155,15 @@ nim	openDhtSampleLease	cps/bittorrent/client.html#openDhtSampleLease,DhtService	
 nim	active	cps/bittorrent/client.html#active,DhtSampleLease	proc active(lease: DhtSampleLease): bool		44
 nim	close	cps/bittorrent/client.html#close,DhtSampleLease	proc close(lease: DhtSampleLease): CpsVoidFuture		49
 nim	sampleInfohashBatch	cps/bittorrent/client.html#sampleInfohashBatch,DhtSampleLease,int	proc sampleInfohashBatch(lease: DhtSampleLease; limit = 8): CpsFuture[seq[NodeId]]		216
-nim	updateSharedPeerListener	cps/bittorrent/client.html#updateSharedPeerListener,TorrentClient,TcpListener	proc updateSharedPeerListener(client: TorrentClient; listener: TcpListener)		7365
-nim	handleIncomingPeer	cps/bittorrent/client.html#handleIncomingPeer,TorrentClient,AsyncStream,string,uint16,TransportKind,uint32,float,array[,byte]	proc handleIncomingPeer(client: TorrentClient; stream: AsyncStream;\n                   ip: string = "incoming"; port: uint16 = 0;\n                   transport: TransportKind = ptTcp;\n                   negotiatedCrypto: uint32 = 0; incomingSynAt: float = 0.0;\n                   routedHash: array[20, byte] = default(array[20, byte]);\n                   introducedOnly = false)		7386
-nim	routeLsdDatagram	cps/bittorrent/client.html#routeLsdDatagram,LsdDispatcher,RawDatagram	proc routeLsdDatagram(dispatcher: LsdDispatcher; packet: RawDatagram): int		7924
-nim	close	cps/bittorrent/client.html#close,LsdDispatcher	proc close(dispatcher: LsdDispatcher)		7961
-nim	join	cps/bittorrent/client.html#join,LsdDispatcher	proc join(dispatcher: LsdDispatcher): CpsVoidFuture		7970
-nim	newLsdDispatcher	cps/bittorrent/client.html#newLsdDispatcher,LsdClientLookup,string	proc newLsdDispatcher(lookup: LsdClientLookup; port = LsdPort;\n                 interfaceIp = "0.0.0.0"): LsdDispatcher		7975
-nim	start	cps/bittorrent/client.html#start,TorrentClient	proc start(client: TorrentClient): CpsVoidFuture		8749
+nim	updateSharedPeerListener	cps/bittorrent/client.html#updateSharedPeerListener,TorrentClient,TcpListener	proc updateSharedPeerListener(client: TorrentClient; listener: TcpListener)		7790
+nim	handleIncomingPeer	cps/bittorrent/client.html#handleIncomingPeer,TorrentClient,AsyncStream,string,uint16,TransportKind,uint32,float,array[,byte]	proc handleIncomingPeer(client: TorrentClient; stream: AsyncStream;\n                   ip: string = "incoming"; port: uint16 = 0;\n                   transport: TransportKind = ptTcp;\n                   negotiatedCrypto: uint32 = 0; incomingSynAt: float = 0.0;\n                   routedHash: array[20, byte] = default(array[20, byte]);\n                   introducedOnly = false)		7811
+nim	routeLsdDatagram	cps/bittorrent/client.html#routeLsdDatagram,LsdDispatcher,RawDatagram	proc routeLsdDatagram(dispatcher: LsdDispatcher; packet: RawDatagram): int		8349
+nim	close	cps/bittorrent/client.html#close,LsdDispatcher	proc close(dispatcher: LsdDispatcher)		8386
+nim	join	cps/bittorrent/client.html#join,LsdDispatcher	proc join(dispatcher: LsdDispatcher): CpsVoidFuture		8395
+nim	newLsdDispatcher	cps/bittorrent/client.html#newLsdDispatcher,LsdClientLookup,string	proc newLsdDispatcher(lookup: LsdClientLookup; port = LsdPort;\n                 interfaceIp = "0.0.0.0"): LsdDispatcher		8400
+nim	start	cps/bittorrent/client.html#start,TorrentClient	proc start(client: TorrentClient): CpsVoidFuture		9183
 nimgrp	close	cps/bittorrent/client.html#close-procs-all	proc		49
-nimgrp	dhtnodecount	cps/bittorrent/client.html#dhtNodeCount-procs-all	proc		2108
-nimgrp	newmagnetclient	cps/bittorrent/client.html#newMagnetClient-procs-all	proc		887
-nimgrp	dhthealth	cps/bittorrent/client.html#dhtHealth-procs-all	proc		2120
+nimgrp	dhtnodecount	cps/bittorrent/client.html#dhtNodeCount-procs-all	proc		2256
+nimgrp	newmagnetclient	cps/bittorrent/client.html#newMagnetClient-procs-all	proc		940
+nimgrp	peereventsfor	cps/bittorrent/client.html#peerEventsFor-procs-all	proc		149
+nimgrp	dhthealth	cps/bittorrent/client.html#dhtHealth-procs-all	proc		2268

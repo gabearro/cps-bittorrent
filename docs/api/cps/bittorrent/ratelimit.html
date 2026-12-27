@@ -103,6 +103,10 @@
   <li><a class="reference" href="#effectiveRate%2CBandwidthLimiter%2CDirection" title="effectiveRate(limiter: BandwidthLimiter; dir: Direction): float">effectiveRate(limiter: BandwidthLimiter; dir: Direction): float</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">hasBandwidthWaiters
+  <li><a class="reference" href="#hasBandwidthWaiters%2CBandwidthLimiter%2CDirection" title="hasBandwidthWaiters(limiter: BandwidthLimiter; dir: Direction): bool">hasBandwidthWaiters(limiter: BandwidthLimiter; dir: Direction): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">initTokenBucket
   <li><a class="reference" href="#initTokenBucket%2Cint%2Cint" title="initTokenBucket(bps: int; percent: int): TokenBucket">initTokenBucket(bps: int; percent: int): TokenBucket</a></li>
 
@@ -292,6 +296,18 @@
   <dd>
 
     Return the rate limit currently available to consumers.
+
+  </dd>
+</div>
+
+</div>
+<div id="hasBandwidthWaiters-procs-all">
+  <div id="hasBandwidthWaiters,BandwidthLimiter,Direction">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hasBandwidthWaiters%2CBandwidthLimiter%2CDirection"><span class="Identifier">hasBandwidthWaiters</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="ratelimit.html#BandwidthLimiter"><span class="Identifier">BandwidthLimiter</span></a><span class="Other">;</span> <span class="Identifier">dir</span><span class="Other">:</span> <a href="ratelimit.html#Direction"><span class="Identifier">Direction</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Sample actual queued demand at either limit without reserving tokens. The parent cap is shared. A small rate on one transfer can coincide with a saturated uplink. Never hold both locks at the same time.
 
   </dd>
 </div>

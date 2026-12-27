@@ -5,6 +5,7 @@
 ## with congestion control that yields to TCP traffic.
 
 import std/[times, deques, tables, bitops]
+from std/strbasics import add
 import utils
 
 const
@@ -174,9 +175,10 @@ proc receiveWindow*(sock: UtpSocket): int {.inline.} =
 proc canPairAck*(sock: UtpSocket, hdr: UtpPacketHeader, size: int): bool {.inline.} =
   ## Before processing a datagram, identify ordinary, in-order DATA only.
   ## A cumulative ACK can cover two such packets within a single UDP burst.
-  ## Keep startup, probes, window changes, gaps, extensions and FIN immediate.
+  ## A short control message can pair too. Keep sub-prefix payloads (including
+  ## one-byte probes), startup, window changes, gaps, extensions and FIN immediate.
   hdr.packetType == StData and hdr.version == UtpVersion and hdr.extension == 0 and
-    size in MinPacketSize .. UtpMaxDatagramSize and sock.state == usConnected and
+    size in UtpHeaderSize + 4 .. UtpMaxDatagramSize and sock.state == usConnected and
     sock.bytesReceived > 0 and hdr.seqNr == sock.ackNr + 1 and
     sock.inBuffer.len == 0 and not sock.pendingFin and
     hdr.windowSize == sock.wndSize and hdr.windowSize >= MaxPacketSize.uint32 and
@@ -299,9 +301,8 @@ proc computeTimestampDiff*(sock: UtpSocket): uint32 {.inline.} =
 
 # Packet encoding/decoding
 
-proc encodeHeader*(h: UtpPacketHeader): string =
-  ## Encode a uTP header to bytes (20 bytes).
-  result = newStringOfCap(UtpHeaderSize)
+proc encodeHeaderWithSpace(h: UtpPacketHeader, extra: int): string =
+  result = newStringOfCap(UtpHeaderSize + extra)
   # Type + version (4 bits each)
   result.add(char((h.packetType shl 4) or (h.version and 0x0F)))
   result.add(char(h.extension))
@@ -311,6 +312,10 @@ proc encodeHeader*(h: UtpPacketHeader): string =
   result.writeUint32BE(h.windowSize)
   result.writeUint16BE(h.seqNr)
   result.writeUint16BE(h.ackNr)
+
+proc encodeHeader*(h: UtpPacketHeader): string =
+  ## Encode a uTP header to bytes (20 bytes).
+  encodeHeaderWithSpace(h, 0)
 
 proc decodeHeader*(data: string): UtpPacketHeader =
   ## Decode a uTP header from bytes.
@@ -432,24 +437,29 @@ proc windowUpdate*(sock: UtpSocket): string =
        available - sock.advertisedWindow >= min(16 * 1024, sock.receiveLimit div 4)):
     return sock.makeStatePacket()
 
-proc makeDataPacket*(sock: UtpSocket, payload: string): string =
-  ## Create a DATA packet.
+proc queueDataPacket*(sock: UtpSocket, payload: openArray[char]) =
+  ## Place a DATA packet in the retransmission queue. The newest entry
+  ## owns the wire bytes so a synchronous send can borrow them directly.
   if sock.outBuffer.len >= MaxFlightPackets:
     raise newException(ValueError, "uTP sequence window is full")
   if sock.outBuffer.len == 0:
     sock.recovering = false
     sock.recoveryRto = 0
   let hdr = sock.makePacketHeader(StData, sock.sendConnectionId, sock.ackNr)
-  var data = encodeHeader(hdr)
+  var data = encodeHeaderWithSpace(hdr, payload.len)
   data.add(payload)
   sock.outBuffer.addLast(OutstandingPacket(
     seqNr: sock.seqNr,
-    data: data,
+    data: move(data),
     sentAt: epochTime()
   ))
   sock.seqNr += 1
   sock.curWindow += payload.len
-  return data
+
+proc makeDataPacket*(sock: UtpSocket, payload: string): string =
+  ## Create a DATA packet and return a copy independent of the send queue.
+  sock.queueDataPacket(payload)
+  result = sock.outBuffer.peekLast().data
 
 proc makeFinPacket*(sock: UtpSocket, releaseInput = false): string =
   ## Close the connection. Retries reuse the original FIN sequence number.

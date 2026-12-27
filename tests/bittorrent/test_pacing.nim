@@ -342,18 +342,61 @@ proc testWritingPayload(): CpsVoidFuture {.cps.} =
   let p = testPeer(nil)
   let stream = SlowStream(writeProc: stall)
   p.stream = stream
-  await p.sendPieceBlock(0, 0, "data")
+  doAssert p.receipts == nil
+  await p.sendPieceBlock(0, 0, "data", 10.0)
+  let queued = p.uploadStatus()
+  doAssert queued.pending.len == 1 and queued.pending[0].stage == "Queued"
+  doAssert queued.pending[0].requestedAt == 10.0 and queued.recent.len == 0
   let msg = p.commands.tryRecv().unsafeGet()
   let writing = p.sendMessage(msg)
   while stream.parked == nil: await cpsYield()
   # The writer has taken the frame out of the queue, but the transport
   # still owns it. A limit reduction must not truncate this upload.
   doAssert p.queuedUploadBlocks.len == 0 and p.hasPendingUpload
+  let pending = p.uploadStatus()
+  doAssert pending.pending.len == 1 and pending.pending[0].stage == "Writing"
+  doAssert pending.sent == 0 and pending.firstSentAt == 0
+  doAssert not p.cancelUpload(0, 0, 4)
   stream.parked.complete()
   await writing
   doAssert not p.hasPendingUpload and p.bytesUploaded == 4
+  let sent = p.uploadStatus()
+  doAssert sent.pending.len == 0 and sent.sent == 1 and sent.recent.len == 1
+  doAssert sent.recent[0].requestedAt == 10.0 and sent.recent[0].sentAt == sent.firstSentAt
+  for i in 1 .. 2 * RecentPeerBlockCount:
+    await p.sendPieceBlock(i.uint32, 256, "data", float(i))
+    await p.sendMessage(p.commands.tryRecv().unsafeGet())
+  let wrapped = p.uploadStatus()
+  doAssert wrapped.sent == 2 * RecentPeerBlockCount + 1 and wrapped.firstSentAt == sent.firstSentAt
+  doAssert wrapped.recent.len == RecentPeerBlockCount and wrapped.pending.len == 0
+  for i, item in wrapped.recent:
+    doAssert item.piece == 2 * RecentPeerBlockCount - i and item.offset == 256
+    doAssert item.length == 4 and item.stage == "Sent" and item.requestedAt == item.piece.float
+  doAssert sent.recent[0].piece == 0 and pending.pending[0].stage == "Writing"
   p.closeStream()
-  echo "PASS: partial payload writes keep the current connection busy"
+  echo "PASS: partial writes remain visible and completed block history is bounded and newest first"
+
+proc testUnsentPayload(): CpsVoidFuture {.cps.} =
+  let p = testPeer(nil)
+  let stream = SlowStream(writeProc: stall)
+  p.stream = stream
+  await p.sendPieceBlock(0, 0, "data")
+  doAssert p.cancelUpload(0, 0, 4)
+  doAssert not p.cancelUpload(0, 0, 4)
+  doAssert p.uploadStatus.pending.len == 0
+  p.peerSupportsFastExt = false
+  await p.sendMessage(p.commands.tryRecv().unsafeGet())
+  await p.sendPieceBlock(1, 0, "data")
+  let writer = p.sendMessage(p.commands.tryRecv().unsafeGet())
+  while stream.parked == nil: await cpsYield()
+  stream.parked.fail(newException(AsyncIoError, "partial payload write"))
+  await waitAll([writer])
+  doAssert writer.hasError and not p.hasPendingUpload
+  let up = p.uploadStatus()
+  doAssert up.sent == 0 and up.recent.len == 0 and up.pending.len == 0
+  doAssert p.receipts == nil and p.bytesUploaded == 0
+  p.closeStream()
+  echo "PASS: cancelled or failed writes never produce a completed block receipt"
 
 proc testKeepAlive(): CpsVoidFuture {.cps.} =
   let p = testPeer(nil)
@@ -678,6 +721,7 @@ proc runPacing(): CpsVoidFuture {.cps.} =
   await testLargeFrame()
   await testPeerEventPressure()
   await testWritingPayload()
+  await testUnsentPayload()
   await testKeepAlive()
   await testIdleDisconnect()
   await testIdleWriter(0)

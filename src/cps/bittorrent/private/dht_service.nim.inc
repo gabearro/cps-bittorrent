@@ -350,6 +350,43 @@ proc shutdown*(service: DhtService): CpsVoidFuture {.cps.} =
   if idle != nil: await idle
   await service.save()
 
+proc dhtLookupDelay(client: TorrentClient, swarm: SwarmRoute): int =
+  # Caller holds client.mtx. Only live, interested downloaders consume
+  # useful seed capacity. A busy hybrid route must not mask its sibling.
+  if client.state != csSeeding or client.config.metadataOnly: return DhtLookupIntervalMs
+  if client.config.maxPeers <= 0: return 4 * DhtLookupIntervalMs
+  let capacity = min(client.uploadSlotLimit, client.config.maxPeers)
+  let target = max(1, if client.hasAlternate: (capacity + 1) div 2 else: capacity)
+  var demand = 0
+  for key in client.peerKeysCached:
+    let peer = client.peers.getOrDefault(key)
+    if peer.uploadOpen and peer.wasConnected and not peer.slotDraining and
+        peer.peerInterested and not peer.peerUploadOnly and
+        client.swarmFor(peer.infoHash) == swarm and not client.peerIsSeed(peer):
+      inc demand
+      if demand >= target: return 4 * DhtLookupIntervalMs
+  # A full peer set can still rotate. Give existing candidates time
+  # to drain before seeking more, especially with no dial slots left.
+  if client.pendingPeers.len >= MaxPendingPeers: return 4 * DhtLookupIntervalMs
+  let busy = client.freePeerSlots <= client.rendezvousSlots.len or client.halfOpenCount >= SeedHalfOpen
+  var backlog = 0
+  for i in 0 ..< client.pendingPeers.len:
+    let candidate {.cursor.} = client.pendingPeers[i]
+    if candidate.swarm == swarm and not candidate.seedOnlyHint:
+      inc backlog
+      if backlog >= min(8, client.config.maxPeers):
+        return (if busy: 4 else: 2) * DhtLookupIntervalMs
+  if busy:
+    return (if client.pendingPeers.len > 0: 2 else: 1) * DhtLookupIntervalMs
+  if demand == 0: 3 * DhtInitialLookupMs else: 4 * DhtInitialLookupMs
+
+proc jitteredLookupDelay(delay: int, target: NodeId, count: int): int =
+  # Deterministically spread co-started torrents without a shared RNG.
+  var mix = uint32(count)
+  for b in target: mix = (mix xor uint32(b)) * 16777619'u32
+  let spread = min(2500, delay div 12)
+  delay + int(mix mod uint32(spread + 1))
+
 proc discoverSwarm(client: TorrentClient, swarm: SwarmRoute): CpsVoidFuture {.cps.} =
   if swarm == srAlternate:
     # A shared service may shut down independently during a metadata wait.
@@ -358,12 +395,13 @@ proc discoverSwarm(client: TorrentClient, swarm: SwarmRoute): CpsVoidFuture {.cp
       await waitAllOrSignal([client.routesKnown], 600_000, client.dhtStop)
     if not client.hasAlternate: return
   let target = client.swarmHash(swarm)
+  let clock = DhtDiscoveryClock()
   var lookupCount = 0
   while client.dhtActive:
     # Some BEP 33 responders (including libtorrent) send only the
     # filters on a scrape. Give each wire swarm an ordinary first
     # lookup. Collect its estimate on an already scheduled refresh.
-    let found = await client.dhtIterativeGetPeers(target, allowScrape = lookupCount > 0)
+    let found = await client.dhtIterativeGetPeers(target, allowScrape = lookupCount > 0, clock = clock)
     if not client.dhtActive: break
     inc lookupCount
     discard client.events.trySend(ClientEvent(kind: cekInfo,
@@ -376,10 +414,8 @@ proc discoverSwarm(client: TorrentClient, swarm: SwarmRoute): CpsVoidFuture {.cp
       var wake: CpsVoidFuture
       await lock(client.mtx)
       try:
-        if client.state == csSeeding and client.connectedPeerCount >= MinPeers and
-            not client.wantsSeedContacts(swarm):
-          delay *= 4
-        if client.trackerlessPex:
+        delay = jitteredLookupDelay(client.dhtLookupDelay(swarm), target, lookupCount)
+        if not client.config.metadataOnly:
           wake = newCpsVoidFuture()
           wake.ensureShared()
           client.dhtRefresh[swarm] = wake

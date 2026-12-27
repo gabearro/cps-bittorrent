@@ -26,8 +26,8 @@ proc fixture(dir: string, count = 4, length = BlockSize, queue = 4): TorrentClie
   result.trackerCompleted = newCpsVoidFuture()
   result.state = csDownloading
 
-proc source(tc: TorrentClient): PeerConn =
-  result = newPeerConn("127.0.0.1", 5001, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
+proc source(tc: TorrentClient, port: uint16 = 5001): PeerConn =
+  result = newPeerConn("127.0.0.1", port, tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents)
   result.state = psActive
   result.peerSupportsFastExt = true
   result.amChoking = false
@@ -144,6 +144,164 @@ proc testBatch(dir: string): CpsFuture[bool] {.cps.} =
   doAssert pm.verifiedCount == 0 and tc.disk.cache[0].data.len == 0
   await tc.expectUnavailable(0, 1, retryable = true)
   tc.closeFixture()
+  return true
+
+proc testUploadTurns(dir: string): CpsFuture[bool] {.cps.} =
+  const
+    Size = 1024
+    Span = Size * MaxQueuedUploads
+  let tc = fixture(dir, count = 3, length = Span)
+  for piece in 0 ..< 3: tc.storageMgr.writePiece(piece, payload(piece, Span))
+  tc.restoreVerifiedPieces(@[true, true, true])
+  tc.state = csSeeding
+  let a = tc.source()
+  let b = tc.source(5002)
+  let c = tc.source(5003)
+  let q = tc.disk
+  # The worker waits on the mutex. Drive the first disk turns explicitly
+  # so ordering and cancellation can be checked without sleeps.
+  await lock(tc.mtx)
+  for i in 0 ..< MaxQueuedUploads:
+    tc.queueDiskRead(a, 0, i * Size, Size)
+  tc.queueDiskRead(a, 0, 0, Size)
+  doAssert a.commands.tryRecv().get().id == msgRejectRequest
+  for i in 0 ..< MaxQueuedUploads:
+    tc.queueDiskRead(b, 1, i * Size, Size)
+  doAssert q.uploads.len == DiskReadPressure
+  await tc.issueReads()
+  doAssert q.reading != nil and q.uploads.peekFirst().peer == a
+  # Only the submitted read needs a tombstone. Replace a middle read in
+  # another peer's full FIFO immediately, before the first read returns.
+  doAssert tc.cancelQueuedRead(a, 0, 0, Size)
+  doAssert tc.cancelQueuedRead(b, 1, 3 * Size, Size)
+  doAssert q.uploads.len == DiskReadPressure - 1 and q.uploads.peekFirst().cancelled
+  doAssert a.commands.tryRecv().get().id == msgRejectRequest
+  doAssert b.commands.tryRecv().get().id == msgRejectRequest
+  tc.queueDiskRead(b, 1, 3 * Size, Size)
+  # Allowed-fast traffic cannot use the extra grant capacity. Every
+  # regular recipient can submit its advertised window, even in one burst.
+  c.amChoking = true
+  doAssert not q.canQueueDiskRead(c)
+  var newcomers: seq[PeerConn]
+  for i in 2 ..< MaxUploadSlots:
+    let p = tc.source(uint16(5100 + i))
+    p.peerSupportsFastExt = false
+    for j in 0 ..< MaxQueuedUploads: tc.queueDiskRead(p, 2, j * Size, Size)
+    doAssert p.commands.len == 0 and not p.amChoking
+    newcomers.add(p)
+  doAssert q.uploads.len == MaxDiskReads and tc.uploadBudget.queuedBytes == 0
+  let legacy = tc.source(5200)
+  legacy.peerSupportsFastExt = false
+  doAssert not q.canQueueDiskRead(legacy)
+  tc.queueDiskRead(legacy, 2, 0, Size)
+  doAssert legacy.amChoking and legacy.uploadRetrySize == Size
+  doAssert legacy.commands.tryRecv().get().id == msgChoke
+  for p in newcomers: tc.delPeer(p.cachedAddr)
+  c.amChoking = false
+  tc.queueDiskRead(c, 2, 0, Size)
+  doAssert q.uploads.len == DiskReadPressure + 1 and q.uploads.peers.len == 3
+  await tc.finishRead()
+  doAssert a.commands.len == 0 and q.uploads.peekFirst().offset == Size
+  for step in 0 .. 2 * DiskReadBurst:
+    if c.commands.len != 0: break
+    await tc.issueReads()
+    if q.reading != nil: await tc.finishRead()
+  doAssert c.commands.len == 1
+  doAssert a.commands.len in 1 .. DiskReadBurst and b.commands.len in 1 .. DiskReadBurst
+  doAssert c.commands.tryRecv().get().blockData == payload(2, Size)
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  for i in 1 ..< MaxQueuedUploads:
+    doAssert a.commands.tryRecv().get().blockBegin == uint32(i * Size)
+  for i in 0 ..< MaxQueuedUploads:
+    if i != 3: doAssert b.commands.tryRecv().get().blockBegin == uint32(i * Size)
+  doAssert b.commands.tryRecv().get().blockBegin == 3 * Size
+  doAssert a.commands.len == 0 and b.commands.len == 0 and c.commands.len == 0
+  doAssert q.uploads.peers.len == 0 and q.uploads.turns.head == nil
+  doAssert q.canQueueDiskRead(legacy)
+  doAssert tc.diskStats.cacheHits > MaxQueuedUploads
+  # Reusing an endpoint while a read is submitted keeps only its tombstone.
+  await lock(tc.mtx)
+  q.clearReadCache()
+  tc.queueDiskRead(c, 2, 0, Size)
+  tc.queueDiskRead(c, 2, Size, Size)
+  await tc.issueReads()
+  doAssert q.reading != nil
+  let replacement = tc.source(5003)
+  doAssert q.uploads.len == 1 and not q.hasUploadRead(c)
+  doAssert tc.peerUploadSnapshot(replacement).pending.len == 0
+  tc.queueDiskRead(replacement, 1, 0, Size)
+  let replacementPending = tc.peerUploadSnapshot(replacement).pending
+  doAssert replacementPending.len == 1 and replacementPending[0].piece == 1
+  doAssert replacementPending[0].stage == "Reading"
+  await tc.finishRead()
+  doAssert c.commands.len == 0 and q.uploads.peekFirst().peer == replacement
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  doAssert replacement.commands.tryRecv().get().blockData == payload(1, Size)
+  tc.closeFixture()
+  return true
+
+proc testUploadBackpressure(dir: string): CpsFuture[bool] {.cps.} =
+  let tc = fixture(dir, count = 1)
+  tc.storageMgr.writePiece(0, payload(0, BlockSize))
+  tc.restoreVerifiedPieces(@[true])
+  tc.state = csSeeding
+  let data = repeat('x', MaxBlockSize)
+  var writers: seq[PeerConn]
+  for i in 0 ..< MaxQueuedUploadBytes div (MaxQueuedUploads * MaxBlockSize):
+    let p = tc.source(uint16(5300 + i))
+    for j in 0 ..< MaxQueuedUploads:
+      await p.sendPieceBlock(0, j.uint32, data)
+    writers.add(p)
+  doAssert tc.uploadBudget.queuedBytes == MaxQueuedUploadBytes
+  let waiting = tc.source(5500)
+  waiting.peerSupportsFastExt = false
+  waiting.peerInterested = true
+  let q = tc.disk
+  await lock(tc.mtx)
+  # A legal request behind a full writer queue must wait as metadata.
+  # The same peer can cancel while parked, without any disk or wire I/O.
+  for i in 0 .. 1:
+    await tc.handlePeerEvent(PeerEvent(kind: pekRequest, peerAddr: waiting.cachedAddr,
+      reqIndex: 0, reqBegin: uint32(i * 1024), reqLength: 1024))
+  await tc.diskTurn()
+  doAssert not waiting.amChoking and waiting.commands.len == 0
+  doAssert q.uploads.len == 2 and q.reading == nil and not q.wake.isSet()
+  let parked = tc.peerUploadSnapshot(waiting)
+  doAssert parked.requested == 2 and parked.sent == 0 and parked.pending.len == 2
+  doAssert parked.firstRequestAt > 0 and parked.pending[0].requestedAt == parked.firstRequestAt
+  doAssert parked.pending[1].offset == 1024 and parked.pending[1].stage == "Reading"
+  for i in 0 .. 1:
+    await tc.handlePeerEvent(PeerEvent(kind: pekCancel, peerAddr: waiting.cachedAddr,
+      reqIndex: 0, reqBegin: 0, reqLength: 1024))
+  let afterCancel = tc.peerUploadSnapshot(waiting)
+  doAssert afterCancel.cancelled == 1 and afterCancel.pending.len == 1
+  doAssert afterCancel.pending[0].offset == 1024 and afterCancel.declined == 0
+  await tc.diskTurn()
+  doAssert q.uploads.len == 1 and not q.wake.isSet() and tc.diskStats.cacheMisses == 0
+  writers[0].retirePeer()
+  doAssert q.wake.isSet() and tc.uploadBudget.queuedBytes < MaxQueuedUploadBytes
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  doAssert waiting.commands.len == 1 and not waiting.amChoking
+  let ready = tc.peerUploadSnapshot(waiting)
+  doAssert ready.pending.len == 1 and ready.pending[0].stage == "Queued"
+  doAssert ready.pending[0].requestedAt == parked.pending[1].requestedAt
+  doAssert ready.requested == 2 and ready.cancelled == 1 and ready.sent == 0
+  let reply = waiting.commands.tryRecv().get()
+  doAssert reply.id == msgPiece and reply.blockBegin == 1024 and reply.blockData.len == 1024
+  # The queued reply and disk reads share one per-peer request window.
+  await lock(tc.mtx)
+  for i in 1 ..< MaxQueuedUploads: tc.queueDiskRead(waiting, 0, i, 1)
+  doAssert not q.canQueueDiskRead(waiting)
+  doAssert tc.cancelQueuedRead(waiting, 0, 2, 1) and q.canQueueDiskRead(waiting)
+  tc.delPeer(waiting.cachedAddr)
+  waiting.retirePeer()
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  tc.closeFixture()
+  doAssert tc.uploadBudget.queuedBytes == 0
   return true
 
 proc testInvalidation(dir: string, reason: string): CpsFuture[bool] {.cps.} =
@@ -464,6 +622,10 @@ try:
     echo "PASS: playback rejects unverified ranges and cancellation before admission, queued=", queued
   doAssert runCps(withTimeout(testBatch(directory / "batch"), 10000))
   echo "PASS: overlap, checked batch, HAVE, playback, read-ahead, CANCEL and recheck"
+  doAssert runCps(withTimeout(testUploadTurns(directory / "turns"), 10000))
+  echo "PASS: bounded upload turns, per-peer order and cancellation during a read"
+  doAssert runCps(withTimeout(testUploadBackpressure(directory / "pressure"), 10000))
+  echo "PASS: upload reads park without polling and resume when payload capacity returns"
   for reason in ["skip", "recheck", "stop"]:
     doAssert runCps(withTimeout(testInvalidation(directory / reason, reason), 10000))
     echo "PASS: ", reason, " invalidates outstanding hashes"

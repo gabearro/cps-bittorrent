@@ -1,7 +1,25 @@
 ## Shared, bounded KRPC rounds. Each client owns only its current shortlist
 ## and tokens. A new round rejoins the same FIFO as every other torrent.
 
+const
+  DhtRepublishMs = 240_000
+  DhtScrapeRetryMs = 120_000
+
 type
+  # A gateway can advertise a different port on public IPv4 than on
+  # native IPv6 or the LAN. Keep those clocks independent.
+  DhtPublishRoute = enum dpPublicV4, dpLocalV4, dpV6
+  DhtPublication = object
+    target: NodeId
+    port: uint16
+    seed: bool
+    nextAt: MonoTime
+
+  DhtDiscoveryClock = ref object
+    # Owned by one discoverSwarm worker, never shared across torrents.
+    published: array[DhtPublishRoute, DhtPublication]
+    nextScrapeAt: MonoTime
+
   DhtProbe = object
     node: DhtNode
     key: string
@@ -27,7 +45,7 @@ type
     found, remaining: int
 
   DhtRequest = ref object
-    noSeed, scrape: bool
+    noSeed, scrape, scrapeSent: bool
     afterSeq, cas: int64
     item: DhtItem
     tokens: Table[string, string]
@@ -43,7 +61,7 @@ proc requestBothFamilies(service: DhtService, kind: DhtQueryKind, now = epochTim
       result = true
 
 proc sendProbe(service: DhtService, node: DhtNode, kind: DhtQueryKind,
-               target: NodeId, request: DhtRequest): DhtProbe =
+               target: NodeId, request: DhtRequest, scrapeProbe = true): DhtProbe =
   if service.dhtSock == nil or service.dhtSock.closed: return
   if service.features.disableItems and kind in {dqGetItem, dqPutItem}: return
   let tid = service.nextDhtTransId()
@@ -54,7 +72,7 @@ proc sendProbe(service: DhtService, node: DhtNode, kind: DhtQueryKind,
     of dqPing: encodePingQuery(tid, identity, service.readOnly)
     of dqGetPeers:
       let extended = request != nil and not service.features.disableScrape
-      encodeGetPeersQuery(tid, identity, target, scrape = extended and request.scrape,
+      encodeGetPeersQuery(tid, identity, target, scrape = extended and request.scrape and scrapeProbe,
         noSeed = extended and request.noSeed, readOnly = service.readOnly, dualStack = dual)
     of dqFindNode: encodeFindNodeQuery(tid, identity, target, service.readOnly, dual)
     of dqSampleInfohashes: encodeSampleQuery(tid, identity, target, service.readOnly, dual)
@@ -132,8 +150,14 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
         if stopped.finished or probes.len >= DhtIterativeWidth: break
         if request != nil and request.portHints.len > 0 and
             not request.portHints[index].hintActive(): continue
-        let probe = service.sendProbe(candidate, kind, target, request)
+        # Some BEP 33 responders return only filters. Reserve the nearest
+        # node for ordinary peers and sample at most one sibling per round.
+        let scrapeProbe = nodes.len == 1 or index == 1
+        let probe = service.sendProbe(candidate, kind, target, request, scrapeProbe)
         if probe.reply != nil:
+          if kind == dqGetPeers and request != nil and request.scrape and
+              scrapeProbe and not service.features.disableScrape:
+            request.scrapeSent = true
           probes.add(probe)
           replies.add(probe.reply)
       let streaming = kind == dqGetPeers and discovery != nil
@@ -174,10 +198,16 @@ proc dhtRound(service: DhtService, nodes: seq[DhtNode], kind: DhtQueryKind,
     service.slots.release()
   return answers
 
-proc dhtAnnouncement(client: TorrentClient, infoHash: NodeId, ip, token: string): string =
+proc publicationDue(previous: DhtPublication, target: NodeId,
+                    port: uint16, seed: bool, now: MonoTime): bool =
+  previous.port != port or previous.target != target or previous.seed != seed or
+    now >= previous.nextAt
+
+proc dhtAnnouncement(client: TorrentClient, infoHash: NodeId, ip, token: string,
+                     port = client.advertisedPort(ip)): string =
   # The shared DHT socket is separate from the peer listener.
   encodeAnnouncePeerQuery(client.dht.nextDhtTransId(), client.dhtNodeId, infoHash,
-                          client.advertisedPort(ip), token, impliedPort = false,
+                          port, token, impliedPort = false,
                           seed = client.state == csSeeding and not client.dht.features.disableScrape,
                           readOnly = client.dht.readOnly)
 
@@ -276,7 +306,8 @@ proc offerContacts(discovery: PeerDiscovery, target: NodeId, answers: var seq[Dh
   finally:
     unlock(discovery.client.mtx)
 
-proc finishLookup(client: TorrentClient, lookup: DhtLookup, target: NodeId) =
+proc finishLookup(client: TorrentClient, lookup: DhtLookup, target: NodeId,
+                  clock: DhtDiscoveryClock) =
   # A preview can use get_peers before the user commits an Add. It has
   # no payload to serve, so never publish its port as a swarm member.
   if client.config.metadataOnly or not client.dhtActive: return
@@ -286,24 +317,41 @@ proc finishLookup(client: TorrentClient, lookup: DhtLookup, target: NodeId) =
       client.dhtFilters[route] = lookup.filters
       client.dhtFilterReplies[route] = lookup.responses
       client.dhtFilterTimes[route] = epochTime()
-  if client.dht.readOnly or client.config.listenPort == 0: return
+  if client.dht.readOnly or client.config.listenPort == 0 or client.dhtSock == nil or
+      client.dhtSock.closed: return
   # A response from a distant router may arrive before the closest
   # storage nodes. Select the K nearest token holders across all rounds.
   shortlist(lookup.storageNodes, target, K)
+  let now = getMonoTime()
+  let seed = client.state == csSeeding
+  var published = clock.published
   for node in lookup.storageNodes:
     if not client.dhtActive: break
+    let route = if node.ip.isIpv6: dpV6
+                elif isPublicIpv4(node.ip): dpPublicV4
+                else: dpLocalV4
+    let port = client.advertisedPort(node.ip)
+    if not clock.published[route].publicationDue(target, port, seed, now): continue
     let token = lookup.tokens[peerKey(node.ip, node.port)]
-    let data = client.dhtAnnouncement(target, node.ip, token)
+    let data = client.dhtAnnouncement(target, node.ip, token, port)
     try:
-      discard client.dhtSock.trySendToAddr(data, node.ip, node.port.int)
+      if client.dhtSock.trySendToAddr(data, node.ip, node.port.int):
+        published[route] = DhtPublication(target: target, port: port, seed: seed,
+          nextAt: now + initDuration(milliseconds = DhtRepublishMs))
     except CatchableError:
       discard
+  # Commit after the entire K-nearest batch. A dropped or tokenless batch
+  # must not suppress a retry, nor should one success skip its siblings.
+  clock.published = published
 
 proc dhtIterativeGetPeers(client: TorrentClient, infoHash: NodeId,
-                          allowScrape: bool = true): CpsFuture[int] {.cps, nosinks.} =
+                          allowScrape: bool = true,
+                          clock: DhtDiscoveryClock = nil): CpsFuture[int] {.cps, nosinks.} =
   let service = client.dht
   if client.metadataProbe and not client.hasPeerSlot: return 0
-  let lookup = DhtLookup(scraping: allowScrape and not client.config.metadataOnly and
+  let pace = if clock == nil: DhtDiscoveryClock() else: clock
+  let lookup = DhtLookup(scraping: allowScrape and getMonoTime() >= pace.nextScrapeAt and
+    not client.config.metadataOnly and
     not client.metadataProbe and client.needsDhtScrape(infoHash, epochTime()))
   for node in service.dhtFindClosest(infoHash, 3 * K): client.considerLookup(lookup, node)
   let discovery = PeerDiscovery(client: client, lookup: lookup)
@@ -320,9 +368,14 @@ proc dhtIterativeGetPeers(client: TorrentClient, infoHash: NodeId,
   while client.dhtActive and lookup.candidates.len > 0 and round < DhtIterativeMaxRounds:
     inc round
     let nodes = lookup.nextCandidates(infoHash)
-    let request = DhtRequest(noSeed: preferDownloaders and client.state == csSeeding, scrape: lookup.scraping)
+    let request = DhtRequest(noSeed: preferDownloaders and client.state == csSeeding,
+      scrape: lookup.scraping and (nodes.len > 1 or round == 1))
     discovery.remaining = MaxPendingPeers
     let answers = await service.dhtRound(nodes, dqGetPeers, infoHash, client.dhtStop, request, discovery)
+    if request.scrapeSent:
+      # Unsupported or silent nodes never update dhtFilterTimes. Pace
+      # attempts separately so they still get ordinary discovery probes.
+      pace.nextScrapeAt = getMonoTime() + initDuration(milliseconds = DhtScrapeRetryMs)
     if not client.dhtActive: break
     if answers.len > 0:
       # Metadata can switch off DHT while a round is in flight. Serialize
@@ -341,7 +394,7 @@ proc dhtIterativeGetPeers(client: TorrentClient, infoHash: NodeId,
   elif client.dhtActive:
     await lock(client.mtx)
     try:
-      client.finishLookup(lookup, infoHash)
+      client.finishLookup(lookup, infoHash, pace)
     finally:
       unlock(client.mtx)
   return discovery.found

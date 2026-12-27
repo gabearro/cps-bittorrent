@@ -839,6 +839,50 @@ proc testSlowReader(): CpsVoidFuture {.cps.} =
   server.close()
   echo "PASS: slow reader blocks and resumes a write over eight windows without losing cancelled bytes"
 
+proc testWindowTail(): CpsVoidFuture {.cps.} =
+  # A 1400-byte window can fit a full payload and 20 more bytes. Avoid
+  # sending a 20-byte fragment when the full write still cannot finish.
+  let remote = newUdpSocket()
+  remote.bindAddr("127.0.0.1", 0)
+  let mgr = newUtpManager()
+  mgr.start()
+  let dial = mgr.utpConnect("127.0.0.1", remote.localPort())
+  let syn = await remote.recvFrom(1500)
+  let rx = newUtpSocket(0)
+  var reply = decodeHeader(rx.processIncoming(syn.data).response)
+  reply.windowSize = MaxPacketSize.uint32
+  await remote.sendToAddr(encodeHeader(reply), "127.0.0.1", mgr.port)
+  let stream = await dial
+  let body = repeat('a', UtpMaxPayload)
+  let tail = repeat('b', 17)
+  let sent = stream.write(body & body & tail)
+  let first = await remote.recvFrom(1500)
+  doAssert rx.processIncoming(first.data).payload == body and not sent.finished
+  reply.ackNr = rx.ackNr
+  await remote.sendToAddr(encodeHeader(reply), "127.0.0.1", mgr.port)
+  let second = await remote.recvFrom(1500)
+  doAssert rx.processIncoming(second.data).payload == body
+  # Completing the write costs no extra RTT even with only 20 bytes left.
+  let final = await remote.recvFrom(1500)
+  doAssert rx.processIncoming(final.data).payload == tail
+  await sent
+  # When there are no outstanding bytes, even a tiny peer window must work.
+  reply.ackNr = rx.ackNr
+  reply.windowSize = 9
+  await remote.sendToAddr(encodeHeader(reply), "127.0.0.1", mgr.port)
+  let tiny = stream.write(tail)
+  let part = await remote.recvFrom(1500)
+  doAssert rx.processIncoming(part.data).payload == tail[0 .. 8]
+  reply.ackNr = rx.ackNr
+  await remote.sendToAddr(encodeHeader(reply), "127.0.0.1", mgr.port)
+  let rest = await remote.recvFrom(1500)
+  doAssert rx.processIncoming(rest.data).payload == tail[9 .. ^1]
+  await tiny
+  stream.close()
+  remote.close()
+  mgr.close()
+  echo "PASS: uTP avoids tiny split writes and permits a final tail or tiny peer window"
+
 proc testWindowProbe(): CpsVoidFuture {.cps.} =
   # Hold the peer's advertised window at zero, then lose the update that
   # reopens it. The periodic checker must recover without another write.
@@ -1016,6 +1060,7 @@ proc testCloseRecovery(): CpsFuture[bool] {.cps.} =
 proc testReceiveFlow(): CpsFuture[bool] {.cps.} =
   await testSlowReader()
   await testReorderedFin()
+  await testWindowTail()
   await testWindowProbe()
   await testSelectiveRecovery()
   return true
@@ -1173,6 +1218,13 @@ proc testBurstAcks(shortBudget = false) =
   sack.extensions.add((1'u8, "\0\0\0\0"))
   doAssert exchange([first, encodePacket(sack), packet(), tx.makeDataPacket("x"), packet()]) ==
     @[d, d + 1, d + 2, d + 3, d + 4]
+  when compiles(onRecvBurst(default(UdpSocket), 1, 1, nil, nil)):
+    # Tiny control bursts also pair. A probe and the end of the burst
+    # still force immediate acknowledgments.
+    let seq = tx.seqNr.int
+    let controls = [tx.makeDataPacket(repeat('a', 17)), tx.makeDataPacket(repeat('b', 17)),
+                    tx.makeDataPacket("x"), tx.makeDataPacket(repeat('c', 17))]
+    doAssert exchange(controls, 3) == @[seq + 1, seq + 2, seq + 3]
   let e = tx.seqNr.int
   var windows: seq[string]
   for i in 0 ..< 3:

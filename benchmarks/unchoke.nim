@@ -1,15 +1,15 @@
 ## nim c -r -d:release --mm:atomicArc -d:useMalloc benchmarks/unchoke.nim
 ## benchmarks/unchoke $(seq 1 64)
 ##
-## Each optional positive trial number shuffles arrival order in the varied
-## and silent cases, changes optimistic picks and varies the drop onset.
+## Each optional positive trial number shuffles arrival order in the
+## varied, silent and sparse cases, changes picks and varies the drop onset.
 ## Timing is only measured in the default (unshuffled) run.
 ##
 ## Replays real upload decisions and drains real command channels. Only the
 ## payload counters are simulated. A work-conserving, max-min fair uplink
-## shares a fixed capacity among requesting, unchoked receivers at each
-## 10-second step. No sockets, disk I/O, transport startup or packet loss.
-## One step is the unit of time here, not a TCP/uTP performance prediction.
+## shares a fixed capacity among requesting, unchoked receivers each second.
+## Follow the client's normal and accelerated decision timers. No sockets,
+## disk I/O, transport startup or packet loss.
 import cps/private/xorshift
 
 # Shadow the time-seeded btRand for this include only. Use the same generator
@@ -21,13 +21,13 @@ include cps/bittorrent/client
 
 const
   UnchokeSeed {.intdefine.} = 0x5EED
-  Step = UnchokeIntervalMs div 1000
+  NormalInterval = UnchokeIntervalMs div 1000
   Start = 1000.0
-  KiBPerStep = Step * 1024
+  KiB = 1024
 
 type
   Scenario = enum
-    slow, varied, limited, silent, changing, reciprocal, churn
+    slow, varied, limited, silent, sparse, changing, reciprocal, churn
   Swarm = object
     tc: TorrentClient
     peers: seq[PeerConn]
@@ -36,6 +36,13 @@ type
     demands: seq[int]
     byDemand: seq[int]
     advertised: seq[bool]
+    untilDecision: int
+
+proc interval(tc: TorrentClient): int =
+  when compiles(tc.uploadCheckSoon):
+    static: doAssert UploadProbeMs mod 1000 == 0
+    if tc.uploadCheckSoon: return UploadProbeMs div 1000
+  NormalInterval
 
 proc demand(s: Scenario, i: int): int =
   # Receiver limits in KiB/s. Some peers remain interested without requesting.
@@ -43,6 +50,7 @@ proc demand(s: Scenario, i: int): int =
   of slow: 96
   of varied: [64, 128, 384, 512, 96, 1536, 256, 1024][i mod 8]
   of silent: (if i < 20: 0 else: 256)
+  of sparse: (if i < 28: 0 else: 256)
   of changing: 320
   of limited, reciprocal, churn: 256
 
@@ -78,23 +86,25 @@ proc fixture(trial: int, kind: Scenario, slots, count: int, policy = uspReciproc
     tc.setPeer(p.cachedAddr, p)
     result.peers.add(p)
     result.advertised.add(p.amChoking)
-    result.demands.add(kind.demand(i) * KiBPerStep)
+    result.demands.add(kind.demand(i) * KiB)
     result.byDemand.add(i)
-  if trial > 0 and kind in {varied, silent}:
+  if trial > 0 and kind in {varied, silent, sparse}:
     var order = initXorShift32(trial)
     for i in countdown(result.demands.high, 1):
       swap(result.demands[i], result.demands[order.rand(i + 1)])
   let caps = result.demands
   result.byDemand.sort(proc(a, b: int): int = cmp(caps[a], caps[b]))
   trialRng = initXorShift32(UnchokeSeed + trial)
+  when declared(startUploadSampling): tc.startUploadSampling(Start)
   tc.refillUploads()
+  result.untilDecision = tc.interval()
   discard result.drain()
 
 proc provider(i: int): bool = i mod 4 == 3
 
 proc transfer(s: var Swarm, link: int): int =
   # First satisfy the smallest demands, then divide the remainder equally.
-  s.now += Step.float
+  s.now += 1
   var left = s.tc.unchokedPeerCount()
   when compiles(s.tc.uploadSlotLimit()): doAssert left <= s.tc.uploadSlotLimit()
   else: doAssert left <= MaxUnchokedPeers
@@ -104,12 +114,13 @@ proc transfer(s: var Swarm, link: int): int =
       doAssert p.peerInterested
       let payload = min(s.demands[i], (link - result) div left)
       p.bytesUploaded += payload
+      s.tc.pieceMgr.uploaded += payload
       result += payload
       dec left
     if s.scenario == reciprocal and provider(i):
       # A quarter of peers return useful data independently of local
       # decisions. Measure how much outbound payload they earn.
-      let useful = 128 * KiBPerStep
+      let useful = 128 * KiB
       p.bytesDownloaded += useful
       p.recordDelivery(s.now, useful)
   doAssert left == 0 and result <= link
@@ -117,7 +128,8 @@ proc transfer(s: var Swarm, link: int): int =
 proc fmt(x: float, digits = 1): string = formatFloat(x, ffDecimal, digits)
 
 proc phase(s: var Swarm, name: string, rate, rounds: int) =
-  let link = rate * KiBPerStep
+  let link = rate * KiB
+  let duration = rounds * NormalInterval
   var demandSum, receivers, served, commands, longest, first90, peak: int
   var total, toProviders: int64
   var startBytes = newSeq[int64](s.peers.len)
@@ -134,24 +146,33 @@ proc phase(s: var Swarm, name: string, rate, rounds: int) =
     fulfilled += s.demands[s.byDemand[n]]
     inc required
   var slots = 0
-  for t in 1 .. rounds:
+  for t in 1 .. duration:
     slots = s.tc.unchokedPeerCount()
     peak = max(peak, slots)
     for i, p in s.peers:
       if s.demands[i] == 0: continue
-      if p.peerInterested and p.amChoking: waits[i] += Step
+      if p.peerInterested and p.amChoking: inc waits[i]
       else: waits[i] = 0
       longest = max(longest, waits[i])
     let actual = s.transfer(link)
     total += actual
-    if first90 == 0 and actual * 10 >= possible * 9: first90 = t * Step
-    if s.scenario == churn and t mod 3 == 0:
+    if first90 == 0 and actual * 10 >= possible * 9: first90 = t
+    dec s.untilDecision
+    if s.untilDecision == 0:
+      s.tc.refreshUnchokes(s.now)
+      commands += s.drain()
+      s.untilDecision = s.tc.interval()
+    if s.scenario == churn and t mod 30 == 0:
       # Four receivers become interested and four leave the active set every
-      # 30 seconds. Only the next scheduler decision sees the new interest.
+      # 30 seconds. As in the event path, immediately fill vacated slots.
       for i, p in s.peers:
-        p.peerInterested = (i + 4 * (t div 3)) mod s.peers.len < s.peers.len div 2
-    s.tc.refreshUnchokes(s.now)
-    commands += s.drain()
+        p.peerInterested = (i + 4 * (t div 30)) mod s.peers.len < s.peers.len div 2
+        if not p.peerInterested:
+          discard p.queueChoke(true)
+          if s.tc.optimisticPeerKey == p.cachedAddr: s.tc.optimisticPeerKey = ""
+      s.tc.refillUploads()
+      s.untilDecision = min(s.untilDecision, s.tc.interval())
+      commands += s.drain()
   var squares = 0.0
   for i, p in s.peers:
     let given = p.bytesUploaded - startBytes[i]
@@ -162,20 +183,20 @@ proc phase(s: var Swarm, name: string, rate, rounds: int) =
   let reward = if s.scenario == reciprocal:
                  " contributors%=" & fmt(100 * toProviders.float / max(1.0, total.float))
                else: ""
-  echo name, " seconds=", rounds * Step, " link_KiB/s=", rate,
-    " sent_KiB/s=", fmt(total.float / (rounds * KiBPerStep).float),
-    " used%=", fmt(100 * total.float / (possible * rounds).float),
+  echo name, " seconds=", duration, " link_KiB/s=", rate,
+    " sent_KiB/s=", fmt(total.float / (duration * KiB).float),
+    " used%=", fmt(100 * total.float / (possible * duration).float),
     " t90_s=", (if first90 > 0: $first90 else: "-"),
     " slots(end/peak/min)=", slots, "/", peak, "/", required,
     " served=", served, "/", receivers, " maxWait_s=", longest,
-    " Jain=", fmt(fair, 3), " commands/round=", fmt(commands.float / rounds.float, 2), reward
+    " Jain=", fmt(fair, 3), " commands/10s=", fmt(commands.float / rounds.float, 2), reward
 
 proc cost(slots, count: int) =
   # Exclude simulated delivery, fixture creation and draining the writer.
   var s = fixture(0, varied, slots, count)
   var samples: seq[int64]
   for t in 0 ..< 520:
-    discard s.transfer(8192 * KiBPerStep)
+    discard s.transfer(8192 * KiB)
     let before = getMonoTime()
     s.tc.refreshUnchokes(s.now)
     let elapsed = (getMonoTime() - before).inNanoseconds
@@ -194,6 +215,18 @@ proc run(trial, slots: int) =
   mixed.phase("varied", 8192, 60)
   var idle = fixture(trial, silent, slots, 32)
   idle.phase("silent", 2048, 60)
+  var scarce = fixture(trial, sparse, slots, 32)
+  scarce.phase("sparse", 8192, 60)
+  # A cap can suppress the usual growth path even after a silent peer
+  # replaces a working receiver during an optimistic rotation.
+  var scarceCap = fixture(trial, sparse, slots, 32, limitKiB = 1024)
+  scarceCap.phase("sparseCap", 1024, 60)
+  var mixedCap = fixture(trial, silent, slots, 32, limitKiB = 2048)
+  mixedCap.phase("silentCap", 2048, 60)
+  var exact = fixture(trial, slow, slots, 32, limitKiB = 768)
+  exact.phase("eightCap", 768, 60)
+  var different = fixture(trial, varied, slots, 32, limitKiB = 2048)
+  different.phase("variedCap", 2048, 60)
   var rotating = fixture(trial, churn, slots, 32)
   rotating.phase("churn", 2048, 60)
   var constrained = fixture(trial, limited, slots, 32, limitKiB = 128)
@@ -215,8 +248,8 @@ proc compare(trial: int) =
   when compiles(ClientConfig().uploadSlots): run(trial, 0)
 
 discard getEventLoop()
-echo "seed=", UnchokeSeed, " step_s=", Step,
-  " used% relative to min(link, demand), t90_s is end of first round at 90%."
+echo "seed=", UnchokeSeed,
+  " used% relative to min(link, demand), t90_s is end of first second at 90%."
 echo "min slots is an offline lower bound. Jain fairness ranges from 1/n to 1 (equal shares)."
 
 if paramCount() == 0:

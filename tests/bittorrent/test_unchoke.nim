@@ -226,6 +226,64 @@ proc automaticRanking() =
   for offered in seen: doAssert offered
   echo "PASS: regular grants reward matched blocks, optimistic turns reach every waiting peer"
 
+proc earlyReciprocity() =
+  let (tc, peers) = fixture(8)
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  doAssert tc.unchokedPeerCount == MaxUnchokedPeers and not tc.uploadCheckSoon
+  # Live wire bytes alone are insufficient, e.g. unsolicited payload.
+  let p = peers[6]
+  doAssert p.amChoking
+  p.amInterested = true
+  p.peerChoking = false
+  p.bytesDownloaded = BlockSize
+  tc.considerReciprocity(p)
+  doAssert not tc.uploadCheckSoon
+  p.recordDelivery(100.5)
+  for scenario in 0 .. 8:
+    case scenario
+    of 0: tc.config.uploadSlots = 4
+    of 1: tc.config.uploadPolicy = uspFastest
+    of 2: tc.config.uploadPolicy = uspRoundRobin
+    of 3: tc.state = csSeeding
+    of 4: p.peerChoking = true
+    of 5: p.amInterested = false
+    of 6: p.peerInterested = false
+    of 7: p.slotDraining = true
+    else: p.uploadRetrySize = 4
+    tc.considerReciprocity(p)
+    doAssert not tc.uploadCheckSoon and tc.nextReciprocalCheck == 0
+    tc.config.uploadSlots = 0
+    tc.config.uploadPolicy = uspReciprocal
+    tc.state = csDownloading
+    p.peerChoking = false
+    p.amInterested = true
+    p.peerInterested = true
+    p.slotDraining = false
+    p.uploadRetrySize = 0
+  tc.considerReciprocity(p)
+  let cooldown = tc.nextReciprocalCheck
+  doAssert tc.uploadCheckSoon and cooldown > 0 and p.amChoking
+  tc.refreshUnchokes(101)
+  doAssert not p.amChoking and p.lastUploadGrant == tc.uploadRound
+  doAssert tc.unchokedPeerCount == MaxUnchokedPeers and not tc.uploadCheckSoon
+  var waiting: PeerConn
+  for other in peers:
+    if other.amChoking: waiting = other
+  doAssert waiting != nil
+  waiting.amInterested = true
+  waiting.peerChoking = false
+  waiting.recordDelivery(101.25)
+  tc.considerReciprocity(waiting)
+  doAssert not tc.uploadCheckSoon and tc.nextReciprocalCheck == cooldown
+  tc.nextReciprocalCheck = 0
+  tc.considerReciprocity(waiting)
+  doAssert tc.uploadCheckSoon
+  tc.refreshUnchokes(102)
+  doAssert not waiting.amChoking and tc.unchokedPeerCount == MaxUnchokedPeers
+  for peer in peers: peer.retirePeer()
+  echo "PASS: early reciprocity requires useful work and mutual interest, respects policy, cooldown and slot cap"
+
 proc automaticRecovery() =
   let (tc, peers) = fixture(8, csSeeding)
   tc.refillUploads()
@@ -259,6 +317,379 @@ proc automaticRecovery() =
   doAssert blocked.amChoking and tc.unchokedPeerCount == 2
   echo "PASS: idle grants yield, clock jumps skip measurement and queued chokes retain ownership"
 
+proc seedDemand() =
+  let (tc, peers) = fixture(8, csSeeding)
+  tc.refillUploads()
+  doAssert tc.uploadCheckSoon
+  for i, p in peers:
+    doAssert p.amChoking == (i >= 4)
+    discard p.messages()
+  tc.refreshUnchokes(100)
+  let cold = tc.uploadScheduling()
+  doAssert cold.probing and cold.granted == 4 and cold.waiting == 4
+  doAssert cold.sending == 0 and cold.chokes == 0 and cold.unchokes == 0
+  doAssert tc.optimisticPeerKey == peers[3].cachedAddr
+  tc.refreshUnchokes(101)
+  let switched = tc.uploadScheduling()
+  doAssert switched.interested == 8 and switched.payloadBytes == 0
+  doAssert switched.chokes == 4 and switched.unchokes == 4
+  doAssert switched.target == 4 and tc.unchokedPeerCount == 4
+  for i, p in peers:
+    if i < 4: doAssert p.messages() == @[msgChoke]
+    else:
+      doAssert p.messages() == @[msgUnchoke]
+      p.bytesUploaded += BlockSize
+  tc.refreshUnchokes(102)
+  doAssert tc.uploadScheduling.sending == 4
+  doAssert tc.uploadScheduling.payloadBytes == 4 * BlockSize
+  for i in 4 .. 7: doAssert not peers[i].amChoking
+  # The added grants yield no additional payload. A rollback must not
+  # sacrifice a productive receiver to make room for an idle probe.
+  for i in 4 .. 7: peers[i].bytesUploaded += BlockSize
+  tc.refreshUnchokes(103)
+  for i in 4 .. 7: doAssert not peers[i].amChoking
+  echo "PASS: stale regular and optimistic grants yield together and productive uploads survive rollback"
+
+proc seedVacancies() =
+  let (tc, peers) = fixture(7, csSeeding)
+  tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 4 * BlockSize, percent = 100)
+  tc.refillUploads()
+  # Three productive grants, a silent incumbent, and an older silent
+  # waiter ahead of a previously productive receiver and a new arrival.
+  for i in 0 .. 2: peers[i].bytesUploaded = BlockSize
+  let incumbent = peers[3]
+  tc.optimisticPeerKey = incumbent.cachedAddr
+  tc.optimisticSince = 99
+  incumbent.uploadHistory.dryRounds = 1
+  let silent = peers[4]
+  silent.uploadHistory = UploadHistory(sampled: true, dryRounds: 2, offered: 1)
+  let returning = peers[5]
+  returning.bytesUploaded = BlockSize
+  returning.prevBytesUploaded = BlockSize
+  returning.uploadHistory = UploadHistory(sampled: true, offered: 2)
+  let arrival = peers[6]
+  tc.uploadRound = 2
+  tc.refreshUnchokes(100)
+  doAssert tc.optimisticPeerKey == returning.cachedAddr
+  doAssert not returning.amChoking and silent.amChoking and arrival.amChoking
+  returning.peerInterested = false
+  doAssert returning.queueChoke(true)
+  tc.refillUploads()
+  doAssert not arrival.amChoking and silent.amChoking
+  arrival.peerInterested = false
+  doAssert arrival.queueChoke(true)
+  tc.refillUploads()
+  doAssert tc.unchokedPeerCount == 4 and (not silent.amChoking or not incumbent.amChoking)
+  echo "PASS: dry probes and vacancies prefer demonstrated or new demand and still fill the last grant"
+
+proc seedBackpressure() =
+  let (tc, peers) = fixture(8, csSeeding)
+  tc.disk = newDiskQueue(0, 1)
+  tc.refillUploads()
+  let reading = peers[0]
+  let writing = peers[1]
+  tc.disk.uploads.addLast(DiskUpload(peer: reading, index: 0, length: 4))
+  discard writing.sendPieceBlock(0, 0, "data")
+  doAssert writing.hasPendingUpload
+  for second in 1 .. 4:
+    tc.refreshUnchokes(second.float)
+    let stats = tc.uploadScheduling
+    doAssert stats.granted == 4 and stats.pending == 2 and stats.sending == 0
+    doAssert not reading.amChoking and not writing.amChoking
+    doAssert tc.unchokedPeerCount == 4
+  tc.disk.uploads.clear()
+  writing.retirePeer()
+  doAssert tc.uploadBudget.queuedBytes == 0
+  echo "PASS: a queued disk read and a paced writer count as real demand without inflating sent bytes"
+
+proc seedBlockedWriters() =
+  # Let the initial batch settle before the four new receivers arrive.
+  # Counting the first burst again would hide a blocked stream.
+  for blocked in [2, 4]:
+    let (tc, peers) = fixture(12, csSeeding)
+    for i in 4 ..< peers.len: peers[i].peerInterested = false
+    tc.startUploadSampling(100)
+    tc.refillUploads()
+    for i in 0 .. 3:
+      peers[i].bytesUploaded = BlockSize
+      tc.pieceMgr.uploaded += BlockSize
+    tc.refreshUnchokes(110)
+    for i in 0 ..< blocked:
+      discard peers[i].sendPieceBlock(0, 0, "data")
+    for i in blocked .. 3:
+      peers[i].bytesUploaded += BlockSize
+      tc.pieceMgr.uploaded += BlockSize
+    for i in 4 .. 7: peers[i].peerInterested = true
+    tc.refillUploads()
+    doAssert tc.uploadCheckSoon
+    tc.refreshUnchokes(111)
+    let stats = tc.uploadScheduling
+    doAssert stats.waiting == 4 and stats.pending == blocked
+    doAssert stats.sending == 4 - blocked and stats.idle == 0
+    doAssert stats.chokes == 0 and stats.unchokes == 4
+    doAssert tc.unchokedPeerCount == 8
+    for i in 0 .. 7: doAssert not peers[i].amChoking
+    # If the new writers also stop, do not keep growing the queue.
+    if blocked == 4:
+      for i in 4 .. 7: discard peers[i].sendPieceBlock(0, 0, "data")
+      for i in 8 .. 11: peers[i].peerInterested = true
+      for t in 112 .. 117:
+        tc.refreshUnchokes(t.float)
+        doAssert tc.unchokedPeerCount == 8 and tc.uploadSlotLimit == 8
+        doAssert tc.uploadScheduling.pending == 8
+        doAssert not tc.uploadCheckSoon
+    for p in peers: p.retirePeer()
+  echo "PASS: blocked writers keep their work and allow a bounded group of new receivers"
+
+proc seedProbeGuards() =
+  for scenario in 0 .. 5:
+    let (tc, peers) = fixture(8, csSeeding)
+    let shared = newBandwidthLimiter(uploadBps = 8 * BlockSize, percent = 100)
+    tc.bandwidthLimiter = newTransferLimiter(shared)
+    var ticket: BandwidthReservation
+    case scenario
+    of 0: tc.config.uploadSlots = 4
+    of 1: tc.config.uploadPolicy = uspRoundRobin
+    of 2: tc.state = csDownloading
+    of 3: ticket = shared.reserveBandwidth(16 * BlockSize, Upload)
+    of 4:
+      tc.disk = newDiskQueue(0, 1)
+      for i in 0 ..< DiskReadPressure:
+        tc.disk.uploads.addLast(DiskUpload(peer: peers[i mod 4], length: 4))
+    else: tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 4 * BlockSize, percent = 100)
+    tc.startUploadSampling(100)
+    tc.refillUploads()
+    for i in 0 .. 3: discard peers[i].sendPieceBlock(0, 0, "data")
+    tc.refreshUnchokes(101)
+    doAssert tc.uploadScheduling.pending == 4
+    if scenario == 3: doAssert tc.uploadScheduling.rateLimited
+    if scenario == 4: doAssert tc.uploadScheduling.queuePressure
+    doAssert tc.unchokedPeerCount == 4 and tc.uploadSlotLimit == 4
+    ticket.refund()
+    for p in peers: p.retirePeer()
+  echo "PASS: blocked-writer trials respect explicit modes, upload limits and queue pressure"
+
+proc sharedCapacity() =
+  let (tc, peers) = fixture(12, csSeeding)
+  let shared = newBandwidthLimiter(uploadBps = 8 * BlockSize, percent = 100)
+  let other = newTransferLimiter(shared)
+  tc.bandwidthLimiter = newTransferLimiter(shared)
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  let ticket = other.reserveBandwidth(16 * BlockSize, Upload)
+  doAssert tc.bandwidthLimiter.hasBandwidthWaiters(Upload)
+  doAssert not tc.bandwidthLimiter.hasBandwidthWaiters(Download)
+  var now = 100
+  proc tick() =
+    let seconds = if tc.uploadCheckSoon: 1 else: 10
+    for p in peers:
+      if not p.amChoking:
+        p.bytesUploaded += seconds * BlockSize
+        tc.pieceMgr.uploaded += seconds * BlockSize
+      discard p.messages()
+    now += seconds
+    tc.refreshUnchokes(now.float)
+  for second in 1 .. 3:
+    tick()
+    doAssert tc.uploadScheduling.rateLimited and tc.uploadScheduling.probing
+    doAssert tc.uploadSlotLimit == 4
+    doAssert tc.uploadScheduling.chokes == 0 and tc.uploadScheduling.unchokes == 0
+  ticket.refund()
+  doAssert not tc.bandwidthLimiter.hasBandwidthWaiters(Upload)
+  tick()
+  doAssert now == 104
+  doAssert not tc.uploadScheduling.rateLimited
+  doAssert tc.uploadSlotLimit == 8 and tc.unchokedPeerCount == 8
+  tick()
+  doAssert tc.uploadScheduling.rateLimited and not tc.uploadScheduling.probing
+  echo "PASS: shared limits prevent extra grants and released capacity is reused within one probe"
+
+proc steadySeedLimit() =
+  let (tc, peers) = fixture(16, csSeeding)
+  tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 8 * BlockSize, percent = 100)
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  var now = 100.0
+  proc tick() =
+    let seconds = if tc.uploadCheckSoon: 1 else: 10
+    for p in peers:
+      if not p.amChoking:
+        p.bytesUploaded += seconds * BlockSize
+        tc.pieceMgr.uploaded += seconds * BlockSize
+      discard p.messages()
+    now += seconds.float
+    tc.refreshUnchokes(now)
+  # Eight receivers each take exactly one eighth of the cap. A scheduled
+  # cut to six here would lose a quarter of the payload until rollback.
+  for i in 1 .. 4:
+    tick()
+    doAssert tc.uploadSlotLimit == 8 and tc.unchokedPeerCount == 8
+    if i > 1: doAssert tc.uploadScheduling.rateLimited
+  # Actual local queue pressure must still allow a narrowing trial.
+  tc.disk = newDiskQueue(0, 1)
+  for i in 0 ..< DiskReadPressure:
+    tc.disk.uploads.addLast(DiskUpload(peer: peers[i mod 8], length: 4))
+  tick()
+  tick()
+  doAssert tc.uploadScheduling.queuePressure and tc.uploadSlotLimit < 8
+  echo "PASS: a full link keeps productive grants while a backed-up disk can still narrow them"
+
+proc seedTies() =
+  # With more waiters than slots, avoid permanently pinning the first
+  # equally fast peers. A faster receiver should still win outright.
+  for fastest in [false, true]:
+    let (tc, peers) = fixture(32, csSeeding)
+    if fastest: tc.config.uploadPolicy = uspFastest
+    let slots = if fastest: 4 else: 8
+    tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = slots * BlockSize, percent = 100)
+    tc.startUploadSampling(100)
+    tc.refillUploads()
+    var now = 100
+    while now < 700:
+      let seconds = min(700 - now, if tc.uploadCheckSoon: 1 else: 10)
+      let grants = tc.unchokedPeerCount
+      doAssert grants == (if now == 100: 4 else: slots)
+      if fastest: doAssert not peers[0].amChoking
+      for i, p in peers:
+        if not p.amChoking:
+          let blocks = if not fastest: 2 elif i == 0: 5 else: 1
+          let bytes = int64(seconds * blocks * (BlockSize div 2))
+          p.bytesUploaded += bytes
+          tc.pieceMgr.uploaded += bytes
+        discard p.messages()
+      now += seconds
+      tc.refreshUnchokes(now.float)
+      let d = tc.uploadScheduling
+      doAssert d.untried + d.returning == d.waiting
+    let expected = 600 * slots - (slots - 4)
+    doAssert tc.pieceMgr.uploaded == int64(expected * BlockSize)
+    var total, squares: float
+    for i, p in peers:
+      doAssert p.bytesUploaded > 0
+      if fastest and i == 0: continue
+      total += p.bytesUploaded.float
+      squares += p.bytesUploaded.float * p.bytesUploaded.float
+    let count = peers.len - ord(fastest)
+    doAssert total * total / (count.float * squares) > 0.75
+  echo "PASS: saturated seeds share tied grants, preserve faster receivers and deliver full payload"
+
+proc seedProbeAtLimit() =
+  let (tc, peers) = fixture(8, csSeeding)
+  tc.config.uploadPolicy = uspFastest
+  tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 4 * BlockSize, percent = 100)
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  var now = 100.0
+  proc tick() =
+    let seconds = if tc.uploadCheckSoon: 1 else: 10
+    for i, p in peers:
+      if i >= 4 and not p.amChoking:
+        p.bytesUploaded += seconds * BlockSize
+        tc.pieceMgr.uploaded += seconds * BlockSize
+      discard p.messages()
+    now += seconds.float
+    tc.refreshUnchokes(now)
+    doAssert tc.unchokedPeerCount == 4
+  # All peers have been offered a slot. The ordinary 30-second rotation
+  # replaces one productive grant with a peer that is still silent.
+  while now < 132: tick()
+  doAssert tc.uploadScheduling.returning == 0
+  doAssert tc.uploadScheduling.rateLimited and tc.uploadScheduling.chokes == 1
+  doAssert tc.uploadScheduling.untried == 0 and tc.uploadCheckSoon
+  tick()
+  doAssert tc.uploadScheduling.sending == 3 and tc.uploadCheckSoon
+  tick()
+  doAssert now == 134
+  for i in 4 .. 7: doAssert not peers[i].amChoking
+  doAssert not tc.uploadCheckSoon
+  echo "PASS: a silent optimistic replacement at the cap costs two short observations"
+
+proc sparseDemand() =
+  # Three requesters, many silent peers and a late fourth requester.
+  # Once the optimistic slot becomes productive, keep all four even
+  # across several minutes of failed probes and 30-second rotations.
+  let (tc, peers) = fixture(32, csSeeding)
+  let late = peers[^1]
+  late.peerInterested = false
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  var now = 100.0
+  proc tick() =
+    let seconds = if tc.uploadCheckSoon: 1 else: 10
+    for i, p in peers:
+      if not p.amChoking and (i < 3 or p == late):
+        let bytes = BlockSize * seconds
+        p.bytesUploaded += bytes
+        tc.pieceMgr.uploaded += bytes
+      discard p.messages()
+    now += seconds.float
+    tc.refreshUnchokes(now)
+    doAssert tc.unchokedPeerCount <= tc.uploadSlotLimit
+    for i in 0 .. 2: doAssert not peers[i].amChoking
+  for i in 0 ..< 50: tick()
+  doAssert not tc.uploadCheckSoon and tc.uploadScheduling.untried == 0
+  late.peerInterested = true
+  tc.refillUploads()
+  doAssert tc.uploadCheckSoon
+  for i in 0 ..< 2:
+    if late.amChoking: tick()
+  doAssert not late.amChoking
+  var probes = 0
+  for i in 0 ..< 80:
+    tick()
+    doAssert not late.amChoking
+    if tc.uploadCheckSoon: inc probes
+  doAssert probes < 10 and tc.uploadSlotLimit == 5
+  echo "PASS: a new requester skips repeat idle probes and retains a productive grant through rotations"
+
+proc seedSampling() =
+  let (tc, peers) = fixture(8, csSeeding)
+  tc.bandwidthLimiter = newBandwidthLimiter(uploadBps = 8 * BlockSize, percent = 100)
+  tc.pieceMgr.uploaded = 50 * BlockSize
+  tc.startUploadSampling(100)
+  tc.refillUploads()
+  # A departed peer's final write remains in aggregate delivery. Historic
+  # bytes from before this sampling window must not be added again.
+  tc.pieceMgr.uploaded += 8 * BlockSize
+  for i in 0 .. 3: peers[i].bytesUploaded += 2 * BlockSize
+  tc.delPeer(peers[0].cachedAddr)
+  tc.refreshUnchokes(101)
+  let d = tc.uploadScheduling
+  doAssert d.intervalSeconds == 1 and d.payloadBytes == 8 * BlockSize
+  doAssert d.sending == 3 and d.granted == 4 and d.waiting == 3
+  doAssert d.rateLimited and d.target == 4
+  tc.refreshUnchokes(102)
+  doAssert tc.uploadScheduling.payloadBytes == 0
+  doAssert not tc.uploadScheduling.rateLimited
+  for mode in [csDownloading, csSeeding]:
+    let (other, _) = fixture(12, mode)
+    if mode == csSeeding: other.config.uploadPolicy = uspRoundRobin
+    other.refillUploads()
+    doAssert not other.uploadCheckSoon
+    other.config.uploadSlots = 3
+    other.config.uploadPolicy = uspFastest
+    other.refreshUnchokes(100)
+    doAssert not other.uploadCheckSoon and other.unchokedPeerCount == 3
+  echo "PASS: first interval and departed bytes are measured once, explicit policies keep their cadence"
+
+proc liveSeedDemand(): CpsVoidFuture {.cps.} =
+  let group = fixture(8, csSeeding, false)
+  let tc = group.tc
+  let worker = tc.unchokeLoop(probeMs = 10)
+  while tc.uploadWake == nil: await cpsSleep(1)
+  for p in group.peers:
+    await tc.event(p, pekInterested)
+  # A repeated INTERESTED is neither fresh demand nor a reason to postpone
+  # a waiter. Keep the ten-second timer intact and shorten only the probe.
+  while tc.uploadRound < 2:
+    await tc.event(group.peers[0], pekInterested)
+    await cpsSleep(1)
+  for i, p in group.peers: doAssert p.amChoking == (i < 4)
+  doAssert not tc.uploadScheduling.probing
+  tc.stop()
+  await worker
+  echo "PASS: demand wakes an idle seed, batches duplicate interest and returns to the normal timer"
+
 proc actualLoop(): CpsVoidFuture {.cps.} =
   let group = fixture(6, csSeeding)
   let tc = group.tc
@@ -288,7 +719,20 @@ proc exercise(): CpsVoidFuture {.cps.} =
   unavailableWriters()
   automaticGrants()
   automaticRanking()
+  earlyReciprocity()
   automaticRecovery()
+  seedDemand()
+  seedVacancies()
+  seedBackpressure()
+  seedBlockedWriters()
+  seedProbeGuards()
+  sharedCapacity()
+  steadySeedLimit()
+  seedTies()
+  seedProbeAtLimit()
+  sparseDemand()
+  seedSampling()
+  await liveSeedDemand()
   await actualLoop()
 
 when defined(testUnchokeMt):

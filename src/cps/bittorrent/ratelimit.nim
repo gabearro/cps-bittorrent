@@ -175,6 +175,17 @@ proc isLimited*(limiter: BandwidthLimiter, dir: Direction): bool {.inline.} =
   ## Return whether the rate limiter is currently constraining traffic.
   limiter.effectiveRate(dir) > 0
 
+proc hasBandwidthWaiters*(limiter: BandwidthLimiter, dir: Direction): bool =
+  ## Sample actual queued demand at either limit without reserving tokens.
+  ## The parent cap is shared. A small rate on one transfer can coincide
+  ## with a saturated uplink. Never hold both locks at the same time.
+  if limiter == nil: return false
+  withSpinLock(limiter.lock):
+    result = limiter.queues[dir].head != nil
+  if not result and limiter.parent != nil:
+    withSpinLock(limiter.parent.lock):
+      result = limiter.parent.queues[dir].head != nil
+
 type BudgetChanges = object
   oldTimer, nextTimer: CpsVoidFuture
   ready: seq[CpsVoidFuture]

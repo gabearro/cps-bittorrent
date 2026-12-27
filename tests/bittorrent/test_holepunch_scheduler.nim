@@ -31,6 +31,41 @@ proc expect(relay: PeerConn, port: uint16) =
 const testTime = 10_000.0
 const target = "127.0.0.1:6000"
 
+block seedDiscoveryWhileReserved:
+  for expired in [false, true]:
+    let tc = fixture()
+    tc.state = csSeeding
+    tc.config.maxPeers = 3
+    let relay = tc.control(5001)
+    let now = epochTime()
+    tc.hp.recordRelay(target, relay.cachedAddr, now)
+    tc.scheduleHolepunches(now)
+    doAssert tc.rendezvousSlots.len == 1
+    let mark = getMonoTime()
+    doAssert tc.queuePeerIfNeeded("203.0.113.1", 6881, srcPex, uint8(pexSeedOnly))
+    for _ in 0 ..< SeedBurst[sdkSeed]:
+      tc.recordSeedDial(tc.pendingPeers[0], mark)
+    doAssert tc.queuePeerIfNeeded("203.0.113.2", 6881, srcPex, flagsPresent = true)
+    doAssert tc.pendingPeers[0].seedOnlyHint
+    if expired: tc.rendezvousSlots[0].sent -= RendezvousSlotSec
+    let index = tc.nextDial()
+    doAssert index >= 0 and tc.pendingPeers[index].downloaderHint
+    doAssert tc.seedDialPlan(tc.pendingPeers[index], getMonoTime()).waitMs == 0
+    doAssert tc.rendezvousSlots.len == (if expired: 0 else: 1)
+    if not expired:
+      tc.config.maxPeers = 2
+      doAssert tc.nextDial() < 0
+      doAssert tc.queuePeerIfNeeded("127.0.0.1", 6001, srcManual)
+      doAssert tc.nextDial() < 0
+      doAssert tc.queuePeerIfNeeded("127.0.0.1", 6000, srcManual)
+      let joined = tc.nextDial()
+      doAssert joined >= 0 and tc.nextPeer(joined).key == target
+      tc.config.maxPeers = 3
+      let spare = tc.nextDial()
+      doAssert spare >= 0 and tc.pendingPeers[spare].downloaderHint
+    tc.releaseTransfers()
+  echo "PASS: active and expired introductions preserve ready seed referrals and reserved IPs"
+
 proc racingPeer(tc: TorrentClient, port: uint16): PeerConn =
   result = newPeerConn("127.0.0.1", port, tc.metainfo.info.infoHash,
     tc.peerId, tc.peerEvents, tc.localExtensions)
@@ -102,6 +137,70 @@ proc consume(tc: TorrentClient, event: sink PeerEvent) =
   finally:
     unlock(tc.mtx)
 
+block transportReports:
+  discard getEventLoop()
+  let tc = fixture()
+  let a = tc.control(5011)
+  let b = tc.control(5012)
+  let hints = uint8(pexUtp) or uint8(pexHolepunch)
+  let v4 = @[("192.0.2.41", 6001'u16)]
+  let v6 = @[("2001:0db8:0:0:0:0:0:41", 6001'u16)]
+  let k4 = "192.0.2.41:6001"
+  let k6 = "[2001:db8::41]:6001"
+  tc.processPexPeers(v4, @[hints], a.cachedAddr)
+  tc.processPexPeers(v6, @[hints], a.cachedAddr)
+  tc.processPexPeers(v4, @[], a.cachedAddr)
+  doAssert tc.pexPeerFlags[k4] == hints and tc.hp.hasRoute(k4, a.cachedAddr)
+  tc.processPexPeers(v4, @[uint8(pexUtp)], b.cachedAddr)
+  tc.processPexPeers(@[("::ffff:192.0.2.41", 6001'u16)], @[0'u8], a.cachedAddr)
+  doAssert tc.pexPeerFlags[k4] == uint8(pexUtp) and not tc.hp.hasRelay(k4)
+  tc.processPexPeers(v4, @[0'u8], b.cachedAddr)
+  doAssert k4 notin tc.pexPeerFlags and k4 notin tc.pexReports
+  let pending = tc.nextPeer(tc.nextDial())
+  doAssert pending.key == k4 and tc.dialPexFlags(k4, pending.pexFlags) == 0
+  tc.consume(PeerEvent(kind: pekExtMessage, peerAddr: a.cachedAddr, extName: UtPexName,
+    extPayload: encodePexMessage([], [], [], [], [], @[("2001:db8::41", 6001'u16)])))
+  doAssert not tc.hp.hasRelay(k6) and tc.pexReports.len == 0 and tc.pexTargets.len == 0
+
+  # Negotiated capabilities supersede referrals on an established connection.
+  let live = tc.control(6001, v4[0][0])
+  live.transport = ptTcp
+  live.handledExtHandshake = true
+  live.pexFlags = uint8(pexHolepunch)
+  tc.processPexPeers(v4, @[hints], a.cachedAddr)
+  tc.processPexPeers(v4, @[hints], b.cachedAddr)
+  doAssert live.pexHasUtp and live.pexHasHolepunch
+  b.extensions.decodeExtHandshake("d1:md6:ut_pexi0eee")
+  tc.consume(PeerEvent(kind: pekExtHandshake, peerAddr: b.cachedAddr, extRegistry: b.extensions))
+  doAssert b.cachedAddr notin tc.pexTargets and tc.hp.hasRoute(k4, a.cachedAddr)
+  doAssert live.pexHasUtp and not tc.hp.hasRoute(k4, b.cachedAddr)
+  tc.consume(PeerEvent(kind: pekDisconnected, peerAddr: a.cachedAddr))
+  doAssert not live.pexHasUtp and live.pexHasHolepunch
+  doAssert (tc.pexFlagsFor(live) and uint8(pexUtp)) == 0
+  doAssert tc.pexTargets.len == 0 and tc.pexReports.len == 0
+  tc.releaseTransfers()
+  echo "PASS: PEX transport flags survive independent reports, never withdrawals, drops or relay EOF"
+
+block boundedTransportHints:
+  let tc = fixture()
+  for i in 0 .. MaxPexPeerFlags:
+    tc.updatePexTransport($i, "r", 0)
+  doAssert tc.pexReports.len == 0 and tc.pexTargets.len == 0
+  for i in 0 .. MaxPexPeerFlags:
+    tc.updatePexTransport($i, "r", uint8(pexUtp))
+  doAssert tc.pexReports.len == MaxPexPeerFlags
+  for i in 1 .. MaxRelaysPerTarget:
+    tc.updatePexTransport("0", $i, uint8(pexUtp))
+  doAssert tc.pexReports["0"].sources.len == MaxRelaysPerTarget
+  doAssert tc.dialPexFlags("1", uint8(pexHolepunch)) == PexTransportMask
+  tc.forgetPexTransport("r")
+  doAssert tc.pexPeerFlags["1"] == uint8(pexHolepunch)
+  doAssert tc.pexReports.len == 1
+  tc.forgetPexTarget("0")
+  doAssert tc.pexReports.len == 0 and tc.pexTargets.len == 0
+  tc.releaseTransfers()
+  echo "PASS: PEX hints are bounded and preserve explicit caller flags"
+
 block establishedSeedCooldown:
   discard getEventLoop()
   type Path = enum queuedPex, freshPex, dhtRace, remoteSeed, healthyClose
@@ -158,6 +257,13 @@ block establishedSeedCooldown:
     let other = tc.control(5002)
     tc.introduce(other, port, closed)
     tc.scheduleHolepunches(closed)
+    if path == remoteSeed:
+      # The target explicitly sent HAVE_ALL. Its recent closure should
+      # suppress a fresh dial through *any* relay, even after an error.
+      doAssert target in tc.knownSeeders and other.commands.len == 0
+      doAssert tc.deferKnownSeed(target, closed + SeedRetryDelaySec - 1, freshHint = true)
+      doAssert not tc.deferKnownSeed(target, closed + SeedRetryDelaySec + 1, freshHint = true)
+      tc.scheduleHolepunches(closed + SeedRetryDelaySec + 1)
     other.expect(port)
     doAssert relay.commands.len == 0
     tc.releaseTransfers()

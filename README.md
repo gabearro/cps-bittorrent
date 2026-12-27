@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.2"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.3"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -356,6 +356,20 @@ still rotate its last contact. Losing a useful contact wakes DHT discovery
 and lets seeders appear in the response while the client continues to
 announce itself as a seed. The other end can still close the connection.
 
+Seeds give small peer exchange updates priority over long lists. When
+peers omit their seed flags, the client samples a new list and explores
+the rest as capacity becomes available. It remembers recently disconnected
+seeds to avoid repeating the same handshakes. Under a full connection
+budget it rotates at most one idle seed per 30 seconds, protecting active
+uploads, introductions and useful PEX contacts.
+
+When a seed has spare capacity but few interested peers, DHT lookups
+run more often. Repeated lookups can reuse a recent successful publication
+for the same address, port and seed status. If a public tracker supplies
+an explicit minimum interval, an idle seed can ask for more peers after
+that interval or five minutes, whichever is later. Trackers for a swarm
+share this extra request opportunity.
+
 ## Port mapping and hole punching
 
 Unbound direct clients discover the gateway in the background while starting
@@ -377,6 +391,12 @@ a connected peer as a rendezvous point. Enable `enableUtp` and
 can introduce the client to a target. For a public DHT target the client
 can also ask a different connected relay in the same swarm while trying
 the direct connection. Private torrents disable this path.
+
+The client tracks uTP and holepunch hints separately for each peer that
+reports an endpoint. An explicit withdrawal, a dropped address or a
+disconnect removes that peer's evidence. Missing flags leave the previous
+report unchanged. The client checks the remaining reports when a queued
+dial starts, including after a change to the router's port mapping.
 
 The client prefers PEX routes and spreads requests across equally eligible
 introducers. Each torrent queues at most three requests per relay in five
@@ -500,14 +520,44 @@ during the session. Use a ban to block new discoveries too.
 ### Upload slots
 
 Automatic sizing starts at four recipients, subject to the upload rate
-limit. Every ten seconds it measures useful payload, receiver demand and
-queue pressure. It tries a larger set while the link can benefit and
-restores the previous budget if a trial gains less than 4%. When the link
-is full it can keep a smaller set that retains at least 97% of the rate.
+limit. Vacancies are filled immediately. While seeding, the default and
+`uspFastest` policies check unmet demand at one-second intervals and return
+to the normal ten-second interval when settled. A peer can signal interest
+without requesting data. After two silent observations its slot can go to a
+waiting peer. A queued disk read or a pending write counts as demand.
+
+The client tries more recipients while total payload throughput improves.
+It holds off on growth when another torrent uses the shared bandwidth
+budget. When more receivers are waiting, it checks each second for spare
+capacity. Full local queues also inhibit growth. A full link with
+productive receivers and healthy queues keeps its budget. At a bottleneck
+the scheduler can keep a smaller set that retains at least 97% of the
+throughput. The bandwidth limiter governs every write, including during
+trials.
+
+If existing writers all have work but some stop making progress, an
+automatic seed can try up to four additional waiting receivers without
+canceling the original writes. A completely stalled group gets one
+such trial until progress resumes or the queues drain. Disk pressure,
+bandwidth and configured slot limits still apply.
+
 Reciprocity ranks useful incoming data during downloading and favors fast
-receivers while seeding. An optimistic slot rotates among waiting peers
-every 30 seconds. A single fixed slot alternates two ranked rounds with
-one exploratory round. These limits apply to uploads only.
+receivers while seeding. An optimistic slot normally rotates every 30
+seconds. On a full link, automatic seeding can rotate every ten seconds
+when new and previously productive waiters outnumber the slots.
+Equal rates favor peers that have received less so far. A single fixed
+slot alternates two ranked rounds with one exploratory round. Fixed
+budgets and round-robin scheduling keep their normal cadence. These
+limits apply to uploads only.
+
+While downloading, automatic reciprocity can reconsider a mutually
+interested peer after it delivers useful data. These extra decisions
+are spaced at least five seconds apart. Each peer controls its own
+upload slots independently.
+
+To diagnose low utilization, read [`client.uploadScheduling()`](docs/development.md#measuring-seed-utilization)
+under `client.mtx`. It reports the last decision, including peers sending
+payload, waiting for local work, holding idle grants and waiting for a turn.
 
 Share mode uses a target upload ratio of three by default. Set
 `shareModeTarget` to an integer of at least two. Restore prior payload
@@ -583,6 +633,14 @@ When the peer list is full, a pending replacement can displace an idle
 or unreliable peer. The scheduler checks candidates in bounded batches
 and protects active uploads, relay work and sole sources of missing
 selected pieces.
+
+At startup, up to four ordinary connections to peers with unknown
+transport support can try TCP if uTP is still pending after 250 ms.
+Both attempts share one peer slot. The first successful transport
+continues into the handshake. During the first full peer pool, up to
+four idle peers with explicitly empty inventories can give way to new
+sources. A magnet waiting on its last metadata requests can ask another
+provider for up to four overdue blocks while the originals stay valid.
 
 When every missing selected block has an owner, faster peers can help finish
 slow queues. The usual backup allowance is one block per 16 outstanding
@@ -785,12 +843,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.2` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.1.3` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.2` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.3` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.2` produces the prefix `-NC1120-`. The prefix alone cannot distinguish
+`1.1.3` produces the prefix `-NC1130-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -1059,11 +1117,17 @@ nim c -d:release -o:/tmp/cps-queue -r benchmarks/connection_queue.nim
 nim c -d:release -o:/tmp/cps-webpick -r benchmarks/webseed_picker.nim
 nim c -d:release -o:/tmp/cps-candidates -r benchmarks/candidate_index.nim
 nim c --threads:on --mm:atomicArc -d:release -d:useMalloc -o:/tmp/cps-unchoke -r benchmarks/unchoke.nim
+nim c --threads:on --mm:atomicArc -d:release -d:useMalloc -o:/tmp/cps-seed benchmarks/seed_upload.nim
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --idle 4 0 2
 ```
 
 The [unchoke benchmark](benchmarks/unchoke.nim) compares automatic sizing
 and a fixed budget of four using the real scheduler and simulated traffic.
 Pass trial numbers as arguments to vary arrival order and capacity changes.
+The [seed benchmark](docs/development.md#measuring-seed-utilization) uses a
+temporary torrent and independent TCP receivers on loopback. It checks
+each block and reports time to first payload, throughput and grant changes.
+
 The picker and request benchmarks measure piece selection, a 250-request
 refill across 100,000 pieces and repeated four-block refills. The
 [scheduling benchmark](benchmarks/peer_scheduling.nim) exercises request
@@ -1162,6 +1226,7 @@ nim c --threads:on --mm:atomicArc -d:release -o:/tmp/cps-burst benchmarks/utp_bu
 /tmp/cps-burst 1024 3
 /tmp/cps-burst 8188 3
 /tmp/cps-burst 0 0 -120000000
+/tmp/cps-burst --requests 1400 1 0
 ```
 
 The TCP benchmark runs a complete seeder and downloader on one worker.
@@ -1185,7 +1250,10 @@ The burst benchmark runs two 8 MiB streams. The optional arguments
 specify the offset in KiB at which to withhold DATA, the number of
 consecutive packets to withhold and the receiver clock offset in
 microseconds. The example runs cover clean delivery, midstream loss,
-tail loss and a two-minute clock difference.
+tail loss and a two-minute clock difference. The final example adds
+17-byte requests, a 1,400-byte receive window and a 1 MiB stream per
+writer. See [the benchmark guide](docs/development.md) for loss and
+slow-reader cases with traffic in both directions.
 These measurements isolate local costs and do not predict swarm throughput.
 
 ## License

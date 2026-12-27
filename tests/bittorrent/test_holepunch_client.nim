@@ -3,7 +3,7 @@
 include cps/bittorrent/client
 include holepunch_fixture
 from cps/bittorrent/utp import UtpHeaderSize, decodeHeader, StSyn, StData,
-  newUtpSocket, processIncoming, makeResetPacket
+  newUtpSocket, processIncoming, makeResetPacket, makeDataPacket
 
 proc fixture(private = false, holepunch = true, utp = true, pex = true): TorrentClient =
   let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
@@ -114,6 +114,53 @@ proc fallbackEndpoint(): tuple[silent: UdpSocket, listener: TcpListener] =
     except AsyncIoError: silent.close()
   raise newException(system.IOError, "No loopback port available for both protocols")
 
+proc checkStartupTransport(tcpAnswers: bool): CpsFuture[bool] {.cps.} =
+  # Match one swarm slot to two staggered transport attempts. A TCP
+  # refusal must not forfeit a still viable uTP response.
+  let tc = fixture()
+  tc.utpMgr = loopbackManager()
+  tc.utpMgr.start()
+  tc.config.maxPeers = 1
+  let endpoint = fallbackEndpoint()
+  let port = endpoint.silent.localPort()
+  if not tcpAnswers: endpoint.listener.close()
+  let started = await tc.addPeer("127.0.0.1", port.uint16, srcTracker)
+  let p = tc.peers[peerKey("127.0.0.1", port.uint16)]
+  doAssert started and p.startupRace and tc.halfOpenCount == 1 and not tc.hasPeerSlot
+  let syn = await endpoint.silent.recvFrom(1500)
+  doAssert decodeHeader(syn.data).packetType == StSyn
+  var stream: AsyncStream
+  if tcpAnswers:
+    let accepted = await withTimeout(endpoint.listener.accept(), 1500)
+    stream = accepted.AsyncStream
+    await stream.write(encodeHandshake(tc.metainfo.info.infoHash, generatePeerId()))
+  else:
+    await cpsSleep(StartupUtpLeadMs + 100)
+    doAssert p.dialingUtp and tc.halfOpenCount == 1
+    let remote = newUtpSocket(0)
+    let state = remote.processIncoming(syn.data).response
+    await endpoint.silent.sendToAddr(state, "127.0.0.1", tc.utpMgr.port)
+    let greeting = await endpoint.silent.recvFrom(1500)
+    doAssert decodeHeader(greeting.data).packetType == StData
+    discard remote.processIncoming(greeting.data)
+    let response = remote.makeDataPacket(encodeHandshake(tc.metainfo.info.infoHash, generatePeerId()))
+    await endpoint.silent.sendToAddr(response, "127.0.0.1", tc.utpMgr.port)
+  for kind in [pekHandshake, pekConnected]:
+    let event = await tc.peerEvents.recv()
+    doAssert event.kind == kind
+    await tc.handlePeerEvent(event)
+  doAssert not p.dialingUtp and tc.nextConnGeneration == 1 and tc.connectedPeerCount == 1
+  doAssert tc.halfOpenCount == 0 and p.transport == (if tcpAnswers: ptTcp else: ptUtp)
+  doAssert p.source == srcTracker and tc.hp.successes == 0
+  if tcpAnswers:
+    while tc.utpMgr.connectionCount > 0: await cpsSleep(1)
+    stream.close()
+    endpoint.listener.close()
+  endpoint.silent.close()
+  tc.releaseTransfers()
+  tc.releaseNetwork()
+  return true
+
 proc checkUpgradeFallback(): CpsFuture[bool] {.cps.} =
   # A working TCP endpoint may accept a uTP SYN but fail the BitTorrent
   # handshake. Retrying the same UDP route cannot restore this connection.
@@ -180,6 +227,7 @@ proc checkJoinedFallback(): CpsFuture[bool] {.cps.} =
   while not peer.dialingUtp: await cpsSleep(1)
   await tc.deliver(other, endpoint)
   doAssert peer.duringRendezvous and not peer.matchedConnect and not tc.hp.isInFlight(key)
+  doAssert not peer.startupRace
   await tc.deliver(relay, endpoint)
   doAssert peer.matchedConnect and tc.hp.isInFlight(key)
   let accepted = await remote.listener.accept()
@@ -557,8 +605,13 @@ proc ownUdpEndpoint(): CpsFuture[bool] {.cps.} =
   let tcp = tcpListen(ip, 0)
   let port = tcp.localPort.uint16
   let tcpKey = peerKey(ip, port)
-  tc.pexPeerFlags[tcpKey] = uint8(pexUtp)
+  tc.updatePexTransport(tcpKey, relay.cachedAddr, uint8(pexUtp))
   tc.natMgr.mappings[0].externalPort = port
+  # The PEX queue reads live transport hints when it actually dials.
+  # A lease acquired since admission must suppress that path alone.
+  let blocked = await tc.addPeer(ip, port, srcPex)
+  doAssert not blocked and tcpKey notin tc.peers and tc.halfOpenCount == 0
+  doAssert not tc.queuedSelfDial({ptUtp}, tcpKey, srcPex, 0, tcpOnly = true)
   let started = await tc.addPeer(ip, port, srcTracker)
   doAssert started and tc.peers[tcpKey].utpManager == nil
   let incoming = await tcp.accept()
@@ -1669,6 +1722,9 @@ echo "PASS: delayed routing matches only a timely SYN, including on a split TCP 
 for sameTorrent in [true, false]:
   doAssert runCps(withTimeout(sharedListenerRoute(sameTorrent), 3000))
 echo "PASS: shared listener coalesces pending inbound handshakes only for the matching torrent"
+for tcpAnswers in [true, false]:
+  doAssert runCps(withTimeout(checkStartupTransport(tcpAnswers), 4000))
+echo "PASS: staggered startup keeps one generation and a late uTP win after TCP refusal"
 doAssert runCps(withTimeout(checkJoinedFallback(), 3000))
 echo "PASS: wrong relay, ordinary TCP fallback and duplicates do not earn a uTP success"
 doAssert runCps(withTimeout(checkUpgradeFallback(), 3000))

@@ -5,6 +5,9 @@ from std/unicode import validateUtf8
 const
   MaxPeerBans* = 4096
   MaxPeerHistory* = 64
+  WebHistoryReserve = 6
+  WebChannelOpened = "WebRTC data channel opened"
+  WebPeerConnected = "WebTorrent peer connected"
   ManualDisconnectSeconds* = 60.0
 
 proc setPeerBans*(config: var ClientConfig, ips: openArray[string]) =
@@ -41,9 +44,23 @@ proc peerDiagnostic(text: string): string =
       "authorization" in result.toLowerAscii():
     return "Connection failed"
 
+proc appendPeerEvent(client: TorrentClient, entry: sink PeerRecord) =
+  if client.peerHistory.len >= MaxPeerHistory:
+    var oldest = client.peerHistory.popFirst()
+    if oldest.transport == "WebRTC":
+      if client.olderWebEvents.len >= WebHistoryReserve: discard client.olderWebEvents.popFirst()
+      client.olderWebEvents.addLast(move(oldest))
+  client.peerHistory.addLast(move(entry))
+
+proc webEvent(peer: PeerConn, channel: bool): PeerRecord =
+  let direction = if peer.inbound: "Incoming" else: "Outgoing"
+  PeerRecord(timestamp: (if channel: peer.timeline.channelAt else: peer.timeline.establishedAt),
+    endpoint: peer.cachedAddr, generation: peer.connGeneration, source: direction,
+    transport: "WebRTC", phase: (if channel: "ICE · DTLS · SCTP" else: "BitTorrent handshake"),
+    detail: (if channel: WebChannelOpened else: WebPeerConnected))
+
 proc recordPeer(client: TorrentClient, key, detail: string, generation: uint32,
                 via = "", peer: PeerConn = nil, phase = "") =
-  if client.peerHistory.len >= MaxPeerHistory: discard client.peerHistory.popFirst()
   var entry = PeerRecord(timestamp: epochTime(), endpoint: key,
     detail: detail, generation: generation, via: via, phase: phase)
   if peer != nil:
@@ -74,7 +91,9 @@ proc recordPeer(client: TorrentClient, key, detail: string, generation: uint32,
       of stepExtensions: "Extension handshake"
       of stepSession: "Established session"
       of stepUnknown: ""
-  client.peerHistory.addLast(move(entry))
+    if peer.transport == ptWebRtc:
+      entry.source = if peer.inbound: "Incoming" else: "Outgoing"
+  client.appendPeerEvent(move(entry))
 
 proc recordClosure(client: TorrentClient, peer: PeerConn) =
   if client.state in {csStopping, csStopped} or
@@ -87,5 +106,93 @@ proc recordClosure(client: TorrentClient, peer: PeerConn) =
 
 proc recentPeerEvents*(client: TorrentClient, limit = MaxPeerHistory): seq[PeerRecord] =
   ## Newest first, under client.mtx. Only read this for an open inspector.
-  for i in countdown(client.peerHistory.len-1, max(0, client.peerHistory.len-max(limit, 0))):
+  let count = clamp(limit, 0, client.peerHistory.len)
+  for i in countdown(client.peerHistory.len - 1, client.peerHistory.len - count):
     result.add(client.peerHistory[i])
+
+proc olderWebRtcEvents*(client: TorrentClient): seq[PeerRecord] =
+  ## Snapshot the small overflow under client.mtx. Merge after unlocking.
+  for i in countdown(client.olderWebEvents.len - 1, 0):
+    result.add(client.olderWebEvents[i])
+
+proc includeWebHistory*(events: var seq[PeerRecord], older: openArray[PeerRecord]) =
+  ## The connection panel reserves up to six of its 64 rows for WebRTC.
+  ## Count DHT errors against the original chronological window first.
+  if older.len == 0: return
+  var remaining = WebHistoryReserve
+  for entry in events:
+    if entry.transport == "WebRTC":
+      dec remaining
+      if remaining == 0: return
+  remaining = min(remaining, older.len)
+  # Never discard a newer WebRTC record near the tail in favor of an older one.
+  var drop = events.len + remaining - MaxPeerHistory
+  for i in countdown(events.high, 0):
+    if drop <= 0: break
+    if events[i].transport != "WebRTC":
+      events.delete(i)
+      dec drop
+  for i in 0 ..< remaining: events.add(older[i])
+
+proc peerUploadSnapshot*(client: TorrentClient, peer: PeerConn): PeerUploadSnapshot =
+  ## Called with client.mtx held. The selected peer owns one bounded disk
+  ## FIFO. Never walk other connections or attribute a previous socket's work.
+  result = peer.uploadStatus()
+  if client.disk == nil: return
+  let turn = client.disk.uploads.peers.getOrDefault(cast[pointer](peer))
+  if turn == nil: return
+  for request in turn.value:
+    if not request.cancelled:
+      result.pending.add(PeerUploadBlock(piece: request.index, offset: request.offset,
+        length: request.length, requestedAt: request.requestedAt, stage: "Reading"))
+
+proc peerEventsFor*(client: TorrentClient, peer: PeerConn,
+                    uploads: PeerUploadSnapshot): seq[PeerRecord] =
+  ## Build live milestones on demand. A torrent's shared, bounded failure log
+  ## can wrap within seconds. Keep connection activity independent of it.
+  let transport = case peer.transport
+    of ptTcp: "TCP"
+    of ptUtp: "uTP"
+    of ptWebRtc: "WebRTC"
+  template addEvent(at: float, description: string) =
+    if at > 0:
+      result.add(PeerRecord(timestamp: at, endpoint: peer.cachedAddr,
+        generation: peer.connGeneration, transport: transport, detail: description))
+  if peer.transport == ptWebRtc:
+    if peer.timeline.channelAt > 0: result.add(peer.webEvent(true))
+    if peer.timeline.establishedAt > 0: result.add(peer.webEvent(false))
+  else:
+    addEvent(peer.timeline.establishedAt,
+      if peer.inbound: "Incoming connection established" else: "Outgoing connection established")
+  addEvent(uploads.firstRequestAt, "Peer requested its first block")
+  addEvent(uploads.firstSentAt, "First block sent")
+  addEvent(peer.firstReceivedAt, "First block received")
+  if uploads.recent.len > 0 and uploads.sent > 1:
+    addEvent(uploads.recent[0].sentAt, "Last block sent · Piece " & $(uploads.recent[0].piece + 1))
+  for change in peer.timeline.changes:
+    let detail = case change.state
+      of ptUploadOpen: "Upload opened"
+      of ptUploadChoked: "Upload choked"
+      of ptDownloadOpen: "Peer opened download"
+      of ptDownloadChoked: "Peer choked download"
+      of ptInterested: "Peer interested"
+      of ptNotInterested: "Peer no longer interested"
+    addEvent(change.at, detail)
+  # Include previous connections and introductions involving this peer, as
+  # before. Reserve room for the current connection even during heavy churn.
+  for i in countdown(client.peerHistory.len - 1, 0):
+    if result.len >= MaxPeerHistory: break
+    let entry = client.peerHistory[i]
+    if peer.cachedAddr notin [entry.endpoint, entry.via]: continue
+    # WebRTC channel and handshake milestones live in both scopes. A short
+    # connection may have opened and closed between two UI samples.
+    if peer.transport == ptWebRtc and entry.generation == peer.connGeneration and
+        entry.endpoint == peer.cachedAddr and entry.transport == "WebRTC" and
+        ((entry.timestamp == peer.timeline.channelAt and entry.detail == WebChannelOpened) or
+         (entry.timestamp == peer.timeline.establishedAt and entry.detail == WebPeerConnected)):
+      continue
+    result.add(entry)
+  result.sort(proc(a, b: PeerRecord): int = cmp(b.timestamp, a.timestamp))
+
+proc peerEventsFor*(client: TorrentClient, peer: PeerConn): seq[PeerRecord] =
+  client.peerEventsFor(peer, client.peerUploadSnapshot(peer))

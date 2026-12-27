@@ -18,7 +18,7 @@ proc prunePeerPolicy(client: TorrentClient) =
   client.pendingPeers = move(keep)
   for key in safeTableKeys(client.pexPeerFlags):
     if client.peerIpBlocked(peerIpFromKey(key)):
-      client.pexPeerFlags.del(key)
+      client.forgetPexTarget(key)
       client.hp.removeTarget(key)
   for key in client.snapshotPeerKeys():
     let peer = client.peers.getOrDefault(key)
@@ -26,6 +26,7 @@ proc prunePeerPolicy(client: TorrentClient) =
     client.otherPeerRoutes.del(key)
     client.hp.removeTarget(key)
     client.hp.forgetRelay(key)
+    client.forgetPexTransport(key)
     client.utpReconnectState.del(key)
     client.utpReconnectInProgress.excl(key)
     peer.closedByPolicy = true

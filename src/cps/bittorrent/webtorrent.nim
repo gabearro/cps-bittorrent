@@ -139,8 +139,9 @@ proc decodeWebTorrentSignal*(text: string, infoHash, ourId: WebTorrentId): WebTo
   if complete < 0 and incomplete < 0 and interval < 1: return
   result.kind = wtAnnounce
   result.response = TrackerResponse(
-    interval: if interval <= 0: 120 else: int(clamp(interval, 15, 3600)),
-    minInterval: int(clamp(msg{"min interval"}.getBiggestInt(15), 15, 3600)),
+    # Long waits are broken up by the session timer, never shortened.
+    interval: if interval <= 0: 120 else: int(clamp(interval, 15, high(int32))),
+    minInterval: int(clamp(msg{"min interval"}.getBiggestInt(15), 15, high(int32))),
     complete: int(clamp(complete, -1, high(int32))),
     incomplete: int(clamp(incomplete, -1, high(int32))))
   let trackerId = msg{"tracker id"}.getStr()

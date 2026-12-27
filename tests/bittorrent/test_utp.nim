@@ -155,6 +155,20 @@ block test_data_packet:
   assert decoded.payload == payload
   echo "PASS: makeDataPacket"
 
+block data_packet_ownership:
+  let sock = newUtpSocket(401)
+  sock.state = usConnected
+  var src = "x" & repeat("abc\0", 300) & "y"
+  sock.queueDataPacket(src.toOpenArray(1, src.high - 1))
+  src[3] = 'z'
+  var copy = sock.makeDataPacket("tail")
+  copy[^1] = '!'
+  doAssert sock.outBuffer.len == 2 and sock.curWindow == 1204
+  doAssert decodePacket(sock.outBuffer.peekFirst().data).payload == repeat("abc\0", 300)
+  doAssert decodePacket(sock.outBuffer.peekLast().data).payload == "tail"
+  doAssert sock.outBuffer.peekFirst().seqNr + 1 == sock.outBuffer.peekLast().seqNr
+  echo "PASS: queued DATA preserves exact ranges independently of callers and retransmissions"
+
 block test_fin_packet:
   let sock = newUtpSocket(500)
   let finData = sock.makeFinPacket()

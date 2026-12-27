@@ -94,6 +94,44 @@ block:
   tc.releaseTransfers()
   echo "PASS: disconnect cooldown, explicit retry, bounded failures and timeout history"
 
+block livePeerHistory:
+  let tc = fixture()
+  let p = tc.attach("2001:db8::11", 5)
+  p.transport = ptWebRtc
+  p.inbound = true
+  p.timeline.channelAt = 1.0
+  p.timeline.establishedAt = 2.0
+  tc.appendPeerEvent(p.webEvent(true))
+  tc.appendPeerEvent(p.webEvent(false))
+  let original = tc.peerEventsFor(p)
+  doAssert original.len == 2 and original[0].detail == WebPeerConnected
+  doAssert original[1].detail == WebChannelOpened and original[1].source == "Incoming"
+  for i in 0 ..< 20:
+    p.noteTransition(if i mod 2 == 0: ptInterested else: ptNotInterested)
+  doAssert p.timeline.changes.len == 12
+  for i in 0 ..< MaxPeerHistory: tc.recordPeer("other", $i, 7)
+  let current = tc.peerEventsFor(p)
+  doAssert current.len == 14 and current[^2] == original[0] and current[^1] == original[1]
+  var global = tc.recentPeerEvents()
+  doAssert global.len == MaxPeerHistory and global[^1].endpoint == "other"
+  global.includeWebHistory(tc.olderWebRtcEvents())
+  doAssert global.len == MaxPeerHistory and global[^2] == original[0] and global[^1] == original[1]
+  # When a newer channel is already at the bottom, keep that one too.
+  tc.appendPeerEvent(PeerRecord(timestamp: 3, transport: "WebRTC", detail: "newer"))
+  for i in 1 ..< MaxPeerHistory: tc.recordPeer("other", $i, 7)
+  global = tc.recentPeerEvents()
+  global.includeWebHistory(tc.olderWebRtcEvents())
+  doAssert global.len == MaxPeerHistory and global[^3].detail == "newer"
+  doAssert global[^2] == original[0] and global[^1] == original[1]
+  for i in 0 ..< 100:
+    tc.appendPeerEvent(PeerRecord(timestamp: float(100 + i), transport: "WebRTC", detail: $i))
+  doAssert tc.olderWebRtcEvents.len == WebHistoryReserve
+  global = tc.recentPeerEvents()
+  global.includeWebHistory(tc.olderWebRtcEvents())
+  doAssert global == tc.recentPeerEvents()
+  tc.releaseTransfers()
+  echo "PASS: WebRTC history survives busy swarms without duplicate or unbounded entries"
+
 proc hybridMagnet(): TorrentClient =
   let link = parseMagnet("magnet:?xt=urn:btih:" & repeat('a', 40) &
     "&xt=urn:btmh:1220" & repeat('b', 64))
@@ -193,6 +231,17 @@ block addressAliases:
   doAssert queued.ip == "2001:db8::2"
   let remote = tc.attach("2001:0DB8:0:0:0:0:0:2", 2)
   tc.terminal(remote)
+  # An idle but established connection cools down only this endpoint.
+  doAssert queued.key in tc.failedPeers and queued.ip notin tc.failedIps
+  doAssert tc.addManualPeer(queued.key)
+  doAssert tc.popPendingPeer().key == queued.key and queued.key notin tc.failedPeers
+  # A failed handshake still counts against all textual forms of the IP.
+  let dial = newPeerConn("2001:0DB8:0:0:0:0:0:2", queued.port,
+    tc.metainfo.info.infoHash, tc.peerId, tc.peerEvents, tc.localExtensions)
+  tc.setPeer(dial.cachedAddr, dial)
+  inc tc.halfOpenCount
+  tc.terminal(dial, "Handshake failed")
+  doAssert tc.halfOpenCount == 0
   doAssert queued.ip in tc.failedIps and tc.addManualPeer(queued.key)
   doAssert tc.failedIps.len == 0
   tc.releaseTransfers()

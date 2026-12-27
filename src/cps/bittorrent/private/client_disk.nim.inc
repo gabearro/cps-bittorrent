@@ -5,6 +5,7 @@
 
 proc rejectUpload(client: TorrentClient, peer: PeerConn, index, offset, length: int) =
   if not peer.uploadOpen: return
+  inc peer.timeline.declined
   if peer.peerSupportsFastExt:
     discard peer.commands.trySend(rejectRequestMsg(index.uint32, offset.uint32, length.uint32))
   elif peer.queueChoke(true):
@@ -16,13 +17,10 @@ proc cancelQueuedRead(client: TorrentClient, peer: PeerConn,
                       index, offset, length: uint32): bool =
   let q = client.disk
   if q == nil: return false
-  for request in q.uploads:
-    if not request.cancelled and request.peer == peer and request.index == index.int and
-        request.offset == offset.int and request.length == length.int:
-      request.cancelled = true
-      if peer.peerSupportsFastExt:
-        discard peer.commands.trySend(rejectRequestMsg(index, offset, length))
-      return true
+  result = q.uploads.cancelRead(peer, index.int, offset.int, length.int, q.reading != nil)
+  if result: q.wake.set()
+  if result and peer.peerSupportsFastExt:
+    discard peer.commands.trySend(rejectRequestMsg(index, offset, length))
 
 proc available(client: TorrentClient, request: DiskUpload): bool =
   let peer = request.peer
@@ -42,7 +40,7 @@ proc deliverRead(client: TorrentClient, request: DiskUpload,
     client.rejectUpload(peer, request.index, request.offset, request.length)
     return
   if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
-  await peer.sendPieceBlock(request.index.uint32, request.offset.uint32, data)
+  await peer.sendPieceBlock(request.index.uint32, request.offset.uint32, data, request.requestedAt)
 
 proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
   let q = client.disk
@@ -55,9 +53,11 @@ proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
   except CatchableError as err:
     failure = err.msg
   q.reading = nil
-  discard q.uploads.popFirst()
-  if not client.available(request): return
+  if not client.available(request):
+    discard q.uploads.popFirst()
+    return
   if failure.len > 0 or data.len < request.length:
+    discard q.uploads.popFirst()
     if request.peer.peerSupportsFastExt:
       client.rejectUpload(request.peer, request.index, request.offset, request.length)
     client.failStorage("Could not read verified piece " & $request.index & " — " & failure)
@@ -66,6 +66,10 @@ proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
   let response = data.substr(0, request.length - 1)
   q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: move(data)),
                 request.length)
+  # A hash reply can have consumed the last credit while the read was on
+  # the blocking pool. Keep the request at the head until a writer wakes us.
+  if not client.uploadBudget.canReadUpload(request.length): return
+  discard q.uploads.popFirst()
   await client.deliverRead(request, response)
 
 proc retireDiskPiece(client: TorrentClient, job: DiskPiece,
@@ -167,6 +171,7 @@ proc fenceStorageImpl(client: TorrentClient, invalidateReads: bool): CpsVoidFutu
   if invalidateReads:
     q.uploads.clear()
     q.playback.clear()
+    q.wake.set()
 
 proc fenceStorage(client: TorrentClient, invalidateReads: bool): CpsVoidFuture =
   client.fenceStorageImpl(invalidateReads)
@@ -253,6 +258,11 @@ proc issueReads(client: TorrentClient): CpsVoidFuture {.cps.} =
     if not client.available(request):
       discard q.uploads.popFirst()
       continue
+    if not client.uploadBudget.canReadUpload(request.length):
+      # Let writes and playback proceed while uploads wait for their own
+      # budget. Only writers freeing space should retry a full uplink.
+      if q.playback.len > 0: q.wake.set()
+      return
     let hit = q.cached(request)
     if hit.len > 0:
       inc q.stats.cacheHits
@@ -361,19 +371,14 @@ proc queueDiskPiece(client: TorrentClient, pi: int, source: string,
   if q.full: q.space.clear()
   client.kickDisk()
 
-proc queueDiskRead(client: TorrentClient, peer: PeerConn, index, offset, length: int) =
+proc queueDiskRead(client: TorrentClient, peer: PeerConn, index, offset, length: int,
+                   requestedAt = 0.0) =
   let q = client.disk
-  if q.uploads.len >= MaxDiskReads:
+  if not q.canQueueDiskRead(peer):
     client.rejectUpload(peer, index, offset, length)
     return
-  if q.uploads.len >= MaxQueuedUploads:
-    var pending = 0
-    for request in q.uploads:
-      if request.peer == peer and not request.cancelled: inc pending
-    if pending >= MaxQueuedUploads:
-      client.rejectUpload(peer, index, offset, length)
-      return
-  q.uploads.addLast(DiskUpload(peer: peer, index: index, offset: offset, length: length))
+  q.uploads.addLast(DiskUpload(peer: peer, index: index, offset: offset, length: length,
+                               requestedAt: requestedAt))
   client.kickDisk()
 
 proc pieceAdmission(client: TorrentClient, pi, incoming: int, web: bool,

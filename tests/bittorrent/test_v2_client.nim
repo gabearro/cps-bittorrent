@@ -371,9 +371,15 @@ proc loopback(root: string, hybrid, preview: bool,
     if viaV2:
       # Use the LAN peer source for literal loopback. Only the alternate
       # route reaches the seed, including after a stale primary handshake.
-      if stalePrimary: doAssert tc.queuePeerIfNeeded("127.0.0.1", port, srcLsd)
-      let queued = tc.queuePeerIfNeeded("127.0.0.1", port, srcLsd, swarm = srAlternate)
-      doAssert queued != stalePrimary and tc.pendingPeers.len == 1
+      # Match the LSD receiver's atomic batch. Enqueue wakes the dialer
+      # immediately, so check the heap before releasing the client lock.
+      await lock(tc.mtx)
+      try:
+        if stalePrimary: doAssert tc.queuePeerIfNeeded("127.0.0.1", port, srcLsd)
+        let queued = tc.queuePeerIfNeeded("127.0.0.1", port, srcLsd, swarm = srAlternate)
+        doAssert queued != stalePrimary and tc.pendingPeers.len == 1
+      finally:
+        unlock(tc.mtx)
       if stalePrimary:
         let failed = await seedListener.accept()
         let first = await readExactRaw(failed, HandshakeLength)

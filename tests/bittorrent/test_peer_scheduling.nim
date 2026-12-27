@@ -378,8 +378,10 @@ block timing:
   seed.forgetRequests()
   seed.trackRequest(0, 0, dispatch - 10)
   busy.event(seed, PeerEvent(kind: pekBlock, blockData: newString(BlockSize),
-    blockRequestClock: dispatch - 10 + 0.045))
+    blockRequestClock: dispatch - 10 + 0.045, blockReceivedAt: 123.0))
   doAssert busy.peerScheduling(seed).responseMs == 45
+  doAssert seed.firstReceivedAt == 123 and seed.recentDownloads[0].receivedAt == 123
+  doAssert seed.recentDownloads[0].length == BlockSize
   doAssert seed.requestProgressAt >= dispatch
   echo "PASS: matched request clocks survive reorder, cancellation and local throttling"
 
@@ -404,6 +406,11 @@ block arrivalClock:
     for i in 0 .. 32:
       tc.arrive(p, i, sent + 0.125 + i.float / 32)
     doAssert p.inboxBlocks == 0 and p.lastDelivery == sent + 1.125
+    let recent = p.recentDownloads()
+    doAssert recent.len == RecentPeerBlockCount
+    for i, item in recent:
+      doAssert item.piece == 0 and item.offset == (32 - i) * BlockSize
+      doAssert item.length == BlockSize and item.receivedAt > 0
     doAssert p.requestProgressAt >= sent + 2 + queued
     tc.peerScheduling(p)
   let direct = batch(0, 0)
@@ -525,11 +532,13 @@ block feedback:
   tc.event(slow, PeerEvent(kind: pekBlock, blockData: repeat('a', BlockSize)))
   doAssert tc.peerScheduling(fast).completed == 102
   doAssert tc.peerScheduling(slow).completed == 101 and tc.peerScheduling(slow).reliability == 1
+  doAssert fast.recentDownloads.len == 1 and slow.recentDownloads.len == 0
   doAssert tc.pieceMgr.raceTracker.extraOwners == 0
   let short = fast.activeRequests[0]
   tc.event(fast, PeerEvent(kind: pekBlock, blockIndex: short.pieceIdx.uint32,
                            blockBegin: short.offset.uint32, blockData: "short"))
   doAssert tc.peerScheduling(fast).completed == 102 and tc.peerScheduling(fast).rejected == 1
+  doAssert fast.recentDownloads.len == 1
   let pending = fast.pendingRequests
   doAssert pending > 0
   fast.requestProgressAt = epochTime() - StaleRequestTimeoutSec - 1
@@ -1058,6 +1067,72 @@ block constrainedService:
     doAssert p.pendingRequests == 0
   doAssert pm.raceTracker.raced.len == 128 and pm.raceTracker.extraOwners == 0
   echo "PASS: scarce slots favor fast service and respect peer, pacing and disk limits"
+
+block arrivalWake:
+  let tc = fixture()
+  tc.config.maxPeers = 2
+  discard tc.source(5750)
+  let worker = tc.connectLoop()
+  runCps(cpsSleep(5))
+  let first = tc.dialWake
+  doAssert first != nil and not first.finished
+  # Same IP means admission will reject these before opening any sockets.
+  doAssert tc.queuePeerIfNeeded("127.0.0.1", 5751, srcLsd)
+  doAssert first.finished
+  doAssert tc.queuePeerIfNeeded("127.0.0.1", 5752, srcLsd)
+  runCps(cpsSleep(20))
+  doAssert tc.pendingPeers.len == 0 and tc.dialWake != first
+  let blocked = tc.source(5753, ip = "127.0.0.2")
+  let second = tc.dialWake
+  doAssert tc.queuePeerIfNeeded("127.0.0.1", 5754, srcLsd)
+  doAssert not second.finished and tc.pendingPeers.len == 1
+  tc.releasePeerSlot(blocked.cachedAddr)
+  doAssert second.finished
+  runCps(cpsSleep(20))
+  doAssert tc.pendingPeers.len == 0 and tc.halfOpenCount == 0
+  tc.stop()
+  runCps(worker)
+  worker.read()
+  tc.releaseTransfers()
+  echo "PASS: arrivals and released slots wake the dialer without spinning at capacity"
+
+block coldRotation:
+  let tc = fixture()
+  let now = epochTime()
+  tc.config.maxPeers = 2
+  let first = tc.source(5761, ip = "127.0.0.1")
+  let second = tc.source(5762, ip = "127.0.0.2")
+  for p in [first, second]:
+    p.amInterested = false
+    p.connectedAt = now - 2
+    p.availabilityKnown = true
+    tc.updateAvailability(p.peerBitfield, false)
+    p.peerBitfield = newBitfield(tc.pieceMgr.totalPieces)
+  doAssert tc.queuePeerIfNeeded("127.0.0.3", 5763, srcLsd)
+  tc.rotateStalePeer(now, startup = true)
+  doAssert not first.slotRotated and not second.slotRotated
+  first.amInterested = true
+  second.availabilityKnown = false
+  tc.rotateStalePeer(now + RotationScanSec, startup = true)
+  doAssert not first.slotRotated and not second.slotRotated
+  first.amInterested = false
+  first.peerInterested = true
+  second.availabilityKnown = true
+  tc.rotateStalePeer(now + 2 * RotationScanSec, startup = true)
+  doAssert not first.slotRotated and second.slotRotated
+  doAssert tc.emptyReplacements == 1
+  tc.event(second, PeerEvent(kind: pekDisconnected))
+  let replacement = tc.nextPeer(tc.nextDial())
+  let healthy = tc.source(replacement.port.int, ip = replacement.ip)
+  healthy.bytesDownloaded = BlockSize
+  first.peerInterested = false
+  doAssert tc.queuePeerIfNeeded("127.0.0.4", 5764, srcLsd)
+  tc.rotateStalePeer(now + 2 * RotationScanSec + 0.5, startup = true)
+  doAssert not first.slotRotated
+  tc.rotateStalePeer(now + 2 * RotationScanSec + 1, startup = true)
+  doAssert first.slotRotated and not healthy.slotRotated and tc.emptyReplacements == 2
+  tc.releaseTransfers()
+  echo "PASS: cold pools trade one known empty peer for a new lead and protect upload demand"
 
 block shrinkLiveLimit:
   let tc = fixture()

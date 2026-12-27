@@ -41,7 +41,7 @@ type
   Root = ref object
     socket: UdpSocket
     advertisedSeed, recovering: bool
-    downloads, seeds: int
+    downloads, seeds, recoveryLookups: int
   Endpoint = ref object
     socket: TcpStream
     stream: AsyncStream
@@ -82,7 +82,11 @@ proc serve(node: Root, tc: TorrentClient): CpsVoidFuture {.cps.} =
       # Never offer the PEX downloader, even on a repeated lookup.
       var values: seq[CompactPeer]
       if node.recovering:
+        # Discovery can resume without republishing the same port and
+        # seed state. The original announcement is still current.
+        inc node.recoveryLookups
         values.add((Loopback, recoveryPort.uint16))
+        done = true
       elif not node.advertisedSeed:
         node.advertisedSeed = true
         values.add((Loopback, seedPort.uint16))
@@ -92,7 +96,6 @@ proc serve(node: Root, tc: TorrentClient): CpsVoidFuture {.cps.} =
       doAssert not query.impliedPort and query.announcePort == tc.config.listenPort
       if query.seed:
         inc node.seeds
-        done = node.recovering
       else:
         inc node.downloads
       reply = encodePingResponse(tx, id)
@@ -252,6 +255,7 @@ proc session(dir: string): CpsVoidFuture {.cps.} =
     fresh = await recovery.acceptPeer(tc, 43)
     await fresh.download(data)
     await serving
+    doAssert node.seeds == 1 and node.recoveryLookups == 1
     doAssert tc.peers[peerKey(Loopback, recoveryPort.uint16)].source == srcDht
     doAssert tc.state == csSeeding and tc.pexPeersReceived == 1
   finally:

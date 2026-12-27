@@ -418,6 +418,10 @@
 <li><a class="reference external"
           data-doc-search-tag="utils: proc bytesToHex(data: openArray[byte]): string" href="cps/bittorrent/utils.html#bytesToHex%2CopenArray%5Bbyte%5D">utils: proc bytesToHex(data: openArray[byte]): string</a></li>
           </ul></dd>
+<dt><a name="canAcceptUploadRequest" href="#canAcceptUploadRequest"><span>canAcceptUploadRequest:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool" href="cps/bittorrent/peer.html#canAcceptUploadRequest%2CPeerConn%2Cint">peer: proc canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool</a></li>
+          </ul></dd>
 <dt><a name="cancelBlockRequest" href="#cancelBlockRequest"><span>cancelBlockRequest:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)" href="cps/bittorrent/pieces.html#cancelBlockRequest%2CPieceManager%2Cint%2Cint">pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
@@ -434,7 +438,7 @@
           </ul></dd>
 <dt><a name="cancelUpload" href="#cancelUpload"><span>cancelUpload:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
-          data-doc-search-tag="peer: proc cancelUpload(peer: PeerConn; index, offset, length: uint32)" href="cps/bittorrent/peer.html#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32">peer: proc cancelUpload(peer: PeerConn; index, offset, length: uint32)</a></li>
+          data-doc-search-tag="peer: proc cancelUpload(peer: PeerConn; index, offset, length: uint32): bool" href="cps/bittorrent/peer.html#cancelUpload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32">peer: proc cancelUpload(peer: PeerConn; index, offset, length: uint32): bool</a></li>
           </ul></dd>
 <dt><a name="canonicalizeIpv6" href="#canonicalizeIpv6"><span>canonicalizeIpv6:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -463,6 +467,10 @@
 <dt><a name="canQueueUpload" href="#canQueueUpload"><span>canQueueUpload:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: proc canQueueUpload(peer: PeerConn; length: int): bool" href="cps/bittorrent/peer.html#canQueueUpload%2CPeerConn%2Cint">peer: proc canQueueUpload(peer: PeerConn; length: int): bool</a></li>
+          </ul></dd>
+<dt><a name="canReadUpload" href="#canReadUpload"><span>canReadUpload:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc canReadUpload(budget: UploadBudget; length: int): bool" href="cps/bittorrent/peer.html#canReadUpload%2CUploadBudget%2Cint">peer: proc canReadUpload(budget: UploadBudget; length: int): bool</a></li>
           </ul></dd>
 <dt><a name="canReuse" href="#canReuse"><span>canReuse:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -1518,6 +1526,10 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: proc finishingDepth(peer: PeerConn; target: int): int" href="cps/bittorrent/peer.html#finishingDepth%2CPeerConn%2Cint">peer: proc finishingDepth(peer: PeerConn; target: int): int</a></li>
           </ul></dd>
+<dt><a name="firstReceivedAt" href="#firstReceivedAt"><span>firstReceivedAt:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc firstReceivedAt(peer: PeerConn): float" href="cps/bittorrent/peer.html#firstReceivedAt%2CPeerConn">peer: proc firstReceivedAt(peer: PeerConn): float</a></li>
+          </ul></dd>
 <dt><a name="firstUnassembled" href="#firstUnassembled"><span>firstUnassembled:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="pieces: proc firstUnassembled(pm: PieceManager; first, past: int): int" href="cps/bittorrent/pieces.html#firstUnassembled%2CPieceManager%2Cint%2Cint">pieces: proc firstUnassembled(pm: PieceManager; first, past: int): int</a></li>
@@ -1669,6 +1681,10 @@
 <dt><a name="HandshakeLength" href="#HandshakeLength"><span>HandshakeLength:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer_protocol: const HandshakeLength" href="cps/bittorrent/peer_protocol.html#HandshakeLength">peer_protocol: const HandshakeLength</a></li>
+          </ul></dd>
+<dt><a name="hasBandwidthWaiters" href="#hasBandwidthWaiters"><span>hasBandwidthWaiters:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="ratelimit: proc hasBandwidthWaiters(limiter: BandwidthLimiter; dir: Direction): bool" href="cps/bittorrent/ratelimit.html#hasBandwidthWaiters%2CBandwidthLimiter%2CDirection">ratelimit: proc hasBandwidthWaiters(limiter: BandwidthLimiter; dir: Direction): bool</a></li>
           </ul></dd>
 <dt><a name="hash" href="#hash"><span>hash:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -1848,6 +1864,10 @@
 <li><a class="reference external"
           data-doc-search-tag="dht: proc immutableDhtItem(value: BencodeValue): DhtItem" href="cps/bittorrent/dht.html#immutableDhtItem%2CBencodeValue">dht: proc immutableDhtItem(value: BencodeValue): DhtItem</a></li>
           </ul></dd>
+<dt><a name="includeWebHistory" href="#includeWebHistory"><span>includeWebHistory:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc includeWebHistory(events: var seq[PeerRecord]; older: openArray[PeerRecord])" href="cps/bittorrent/client.html#includeWebHistory%2Cseq%5BPeerRecord%5D%2CopenArray%5BPeerRecord%5D">client: proc includeWebHistory(events: var seq[PeerRecord]; older: openArray[PeerRecord])</a></li>
+          </ul></dd>
 <dt><a name="IncomingConnectGraceSec" href="#IncomingConnectGraceSec"><span>IncomingConnectGraceSec:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="holepunch: const IncomingConnectGraceSec" href="cps/bittorrent/holepunch.html#IncomingConnectGraceSec">holepunch: const IncomingConnectGraceSec</a></li>
@@ -1995,6 +2015,10 @@
 <dt><a name="lastPieceLength" href="#lastPieceLength"><span>lastPieceLength:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="metainfo: proc lastPieceLength(info: TorrentInfo): int" href="cps/bittorrent/metainfo.html#lastPieceLength%2CTorrentInfo">metainfo: proc lastPieceLength(info: TorrentInfo): int</a></li>
+          </ul></dd>
+<dt><a name="lastSentBlockAt" href="#lastSentBlockAt"><span>lastSentBlockAt:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc lastSentBlockAt(peer: PeerConn): float" href="cps/bittorrent/peer.html#lastSentBlockAt%2CPeerConn">peer: proc lastSentBlockAt(peer: PeerConn): float</a></li>
           </ul></dd>
 <dt><a name="LayerExchange" href="#LayerExchange"><span>LayerExchange:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -2678,6 +2702,10 @@
                    weight = 1): BandwidthLimiter" href="cps/bittorrent/ratelimit.html#newTransferLimiter%2CBandwidthLimiter%2Cint%2Cint%2Cint">ratelimit: proc newTransferLimiter(shared: BandwidthLimiter; uploadBps = 0; downloadBps = 0;
                    weight = 1): BandwidthLimiter</a></li>
           </ul></dd>
+<dt><a name="newUploadBudget" href="#newUploadBudget"><span>newUploadBudget:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget" href="cps/bittorrent/peer.html#newUploadBudget%2CAsyncEvent">peer: proc newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget</a></li>
+          </ul></dd>
 <dt><a name="newUtpManager" href="#newUtpManager"><span>newUtpManager:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="utp_stream: proc newUtpManager(listenPort: int = 0; domain: Domain = AF_INET;
@@ -2734,6 +2762,14 @@
 <li><a class="reference external"
           data-doc-search-tag="tracker_exchange: proc normalizedTrackerUrl(url: string): string" href="cps/bittorrent/tracker_exchange.html#normalizedTrackerUrl%2Cstring">tracker_exchange: proc normalizedTrackerUrl(url: string): string</a></li>
           </ul></dd>
+<dt><a name="noteReceivedBlock" href="#noteReceivedBlock"><span>noteReceivedBlock:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)" href="cps/bittorrent/peer.html#noteReceivedBlock%2CPeerConn%2Cuint32%2Cuint32%2Cuint32%2Cfloat">peer: proc noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)</a></li>
+          </ul></dd>
+<dt><a name="noteTransition" href="#noteTransition"><span>noteTransition:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc noteTransition(peer: PeerConn; state: PeerTransition)" href="cps/bittorrent/peer.html#noteTransition%2CPeerConn%2CPeerTransition">peer: proc noteTransition(peer: PeerConn; state: PeerTransition)</a></li>
+          </ul></dd>
 <dt><a name="notInterestedMsg" href="#notInterestedMsg"><span>notInterestedMsg:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer_protocol: proc notInterestedMsg(): PeerMessage" href="cps/bittorrent/peer_protocol.html#notInterestedMsg">peer_protocol: proc notInterestedMsg(): PeerMessage</a></li>
@@ -2741,6 +2777,10 @@
 <dt><a name="observeTimestamp" href="#observeTimestamp"><span>observeTimestamp:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="utp: proc observeTimestamp(sock: UtpSocket; timestamp: uint32; receivedAt = epochTime())" href="cps/bittorrent/utp.html#observeTimestamp%2CUtpSocket%2Cuint32">utp: proc observeTimestamp(sock: UtpSocket; timestamp: uint32; receivedAt = epochTime())</a></li>
+          </ul></dd>
+<dt><a name="olderWebRtcEvents" href="#olderWebRtcEvents"><span>olderWebRtcEvents:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc olderWebRtcEvents(client: TorrentClient): seq[PeerRecord]" href="cps/bittorrent/client.html#olderWebRtcEvents%2CTorrentClient">client: proc olderWebRtcEvents(client: TorrentClient): seq[PeerRecord]</a></li>
           </ul></dd>
 <dt><a name="open" href="#open"><span>open:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -2952,6 +2992,14 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: enum PeerEventKind" href="cps/bittorrent/peer.html#PeerEventKind">peer: enum PeerEventKind</a></li>
           </ul></dd>
+<dt><a name="peerEventsFor" href="#peerEventsFor"><span>peerEventsFor:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc peerEventsFor(client: TorrentClient; peer: PeerConn): seq[PeerRecord]" href="cps/bittorrent/client.html#peerEventsFor%2CTorrentClient%2CPeerConn">client: proc peerEventsFor(client: TorrentClient; peer: PeerConn): seq[PeerRecord]</a></li>
+          <li><a class="reference external"
+          data-doc-search-tag="client: proc peerEventsFor(client: TorrentClient; peer: PeerConn; uploads: PeerUploadSnapshot): seq[
+    PeerRecord]" href="cps/bittorrent/client.html#peerEventsFor%2CTorrentClient%2CPeerConn%2CPeerUploadSnapshot">client: proc peerEventsFor(client: TorrentClient; peer: PeerConn; uploads: PeerUploadSnapshot): seq[
+    PeerRecord]</a></li>
+          </ul></dd>
 <dt><a name="PeerHandshakeError" href="#PeerHandshakeError"><span>PeerHandshakeError:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer_protocol: object PeerHandshakeError" href="cps/bittorrent/peer_protocol.html#PeerHandshakeError">peer_protocol: object PeerHandshakeError</a></li>
@@ -3030,6 +3078,10 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: enum PeerState" href="cps/bittorrent/peer.html#PeerState">peer: enum PeerState</a></li>
           </ul></dd>
+<dt><a name="PeerTimeline" href="#PeerTimeline"><span>PeerTimeline:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: object PeerTimeline" href="cps/bittorrent/peer.html#PeerTimeline">peer: object PeerTimeline</a></li>
+          </ul></dd>
 <dt><a name="PeerTimeoutMs" href="#PeerTimeoutMs"><span>PeerTimeoutMs:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: const PeerTimeoutMs" href="cps/bittorrent/peer.html#PeerTimeoutMs">peer: const PeerTimeoutMs</a></li>
@@ -3037,6 +3089,22 @@
 <dt><a name="PeerTrackerExchangeStats" href="#PeerTrackerExchangeStats"><span>PeerTrackerExchangeStats:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: object PeerTrackerExchangeStats" href="cps/bittorrent/peer.html#PeerTrackerExchangeStats">peer: object PeerTrackerExchangeStats</a></li>
+          </ul></dd>
+<dt><a name="PeerTransition" href="#PeerTransition"><span>PeerTransition:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: enum PeerTransition" href="cps/bittorrent/peer.html#PeerTransition">peer: enum PeerTransition</a></li>
+          </ul></dd>
+<dt><a name="PeerUploadBlock" href="#PeerUploadBlock"><span>PeerUploadBlock:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: object PeerUploadBlock" href="cps/bittorrent/peer.html#PeerUploadBlock">peer: object PeerUploadBlock</a></li>
+          </ul></dd>
+<dt><a name="peerUploadSnapshot" href="#peerUploadSnapshot"><span>peerUploadSnapshot:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc peerUploadSnapshot(client: TorrentClient; peer: PeerConn): PeerUploadSnapshot" href="cps/bittorrent/client.html#peerUploadSnapshot%2CTorrentClient%2CPeerConn">client: proc peerUploadSnapshot(client: TorrentClient; peer: PeerConn): PeerUploadSnapshot</a></li>
+          </ul></dd>
+<dt><a name="PeerUploadSnapshot" href="#PeerUploadSnapshot"><span>PeerUploadSnapshot:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: object PeerUploadSnapshot" href="cps/bittorrent/peer.html#PeerUploadSnapshot">peer: object PeerUploadSnapshot</a></li>
           </ul></dd>
 <dt><a name="pekAllowedFast" href="#pekAllowedFast"><span>pekAllowedFast:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3378,9 +3446,33 @@
 <li><a class="reference external"
           data-doc-search-tag="pieces: PieceState.psVerified" href="cps/bittorrent/pieces.html#psVerified">pieces: PieceState.psVerified</a></li>
           </ul></dd>
+<dt><a name="ptDownloadChoked" href="#ptDownloadChoked"><span>ptDownloadChoked:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptDownloadChoked" href="cps/bittorrent/peer.html#ptDownloadChoked">peer: PeerTransition.ptDownloadChoked</a></li>
+          </ul></dd>
+<dt><a name="ptDownloadOpen" href="#ptDownloadOpen"><span>ptDownloadOpen:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptDownloadOpen" href="cps/bittorrent/peer.html#ptDownloadOpen">peer: PeerTransition.ptDownloadOpen</a></li>
+          </ul></dd>
+<dt><a name="ptInterested" href="#ptInterested"><span>ptInterested:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptInterested" href="cps/bittorrent/peer.html#ptInterested">peer: PeerTransition.ptInterested</a></li>
+          </ul></dd>
+<dt><a name="ptNotInterested" href="#ptNotInterested"><span>ptNotInterested:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptNotInterested" href="cps/bittorrent/peer.html#ptNotInterested">peer: PeerTransition.ptNotInterested</a></li>
+          </ul></dd>
 <dt><a name="ptTcp" href="#ptTcp"><span>ptTcp:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: TransportKind.ptTcp" href="cps/bittorrent/peer.html#ptTcp">peer: TransportKind.ptTcp</a></li>
+          </ul></dd>
+<dt><a name="ptUploadChoked" href="#ptUploadChoked"><span>ptUploadChoked:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptUploadChoked" href="cps/bittorrent/peer.html#ptUploadChoked">peer: PeerTransition.ptUploadChoked</a></li>
+          </ul></dd>
+<dt><a name="ptUploadOpen" href="#ptUploadOpen"><span>ptUploadOpen:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: PeerTransition.ptUploadOpen" href="cps/bittorrent/peer.html#ptUploadOpen">peer: PeerTransition.ptUploadOpen</a></li>
           </ul></dd>
 <dt><a name="ptUtp" href="#ptUtp"><span>ptUtp:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3403,6 +3495,10 @@
           data-doc-search-tag="client: proc putDhtItem(service: DhtService; item: DhtItem; cas = -1'i64): CpsFuture[
     DhtItemResult]" href="cps/bittorrent/client.html#putDhtItem%2CDhtService%2CDhtItem%2Cint64">client: proc putDhtItem(service: DhtService; item: DhtItem; cas = -1'i64): CpsFuture[
     DhtItemResult]</a></li>
+          </ul></dd>
+<dt><a name="queueDataPacket" href="#queueDataPacket"><span>queueDataPacket:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="utp: proc queueDataPacket(sock: UtpSocket; payload: openArray[char])" href="cps/bittorrent/utp.html#queueDataPacket%2CUtpSocket%2CopenArray%5Bchar%5D">utp: proc queueDataPacket(sock: UtpSocket; payload: openArray[char])</a></li>
           </ul></dd>
 <dt><a name="queuedBytes" href="#queuedBytes"><span>queuedBytes:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3495,6 +3591,16 @@
 <dt><a name="receiveWindow" href="#receiveWindow"><span>receiveWindow:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="utp: proc receiveWindow(sock: UtpSocket): int" href="cps/bittorrent/utp.html#receiveWindow%2CUtpSocket">utp: proc receiveWindow(sock: UtpSocket): int</a></li>
+          </ul></dd>
+<dt><a name="recentDownloads" href="#recentDownloads"><span>recentDownloads:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,
+    receivedAt: float]]" href="cps/bittorrent/peer.html#recentDownloads%2CPeerConn">peer: proc recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,
+    receivedAt: float]]</a></li>
+          </ul></dd>
+<dt><a name="RecentPeerBlockCount" href="#RecentPeerBlockCount"><span>RecentPeerBlockCount:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: const RecentPeerBlockCount" href="cps/bittorrent/peer.html#RecentPeerBlockCount">peer: const RecentPeerBlockCount</a></li>
           </ul></dd>
 <dt><a name="recentPeerEvents" href="#recentPeerEvents"><span>recentPeerEvents:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3966,7 +4072,9 @@
           </ul></dd>
 <dt><a name="sendPieceBlock" href="#sendPieceBlock"><span>sendPieceBlock:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
-          data-doc-search-tag="peer: proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture" href="cps/bittorrent/peer.html#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring">peer: proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string): CpsVoidFuture</a></li>
+          data-doc-search-tag="peer: proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
+               requestedAt = 0.0): CpsVoidFuture" href="cps/bittorrent/peer.html#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring%2Cfloat">peer: proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
+               requestedAt = 0.0): CpsVoidFuture</a></li>
           </ul></dd>
 <dt><a name="sendPort" href="#sendPort"><span>sendPort:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4157,6 +4265,10 @@
 <dt><a name="startResume" href="#startResume"><span>startResume:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="fast_resume: proc startResume(info: TorrentInfo; base, directory, volume: string): ResumeTracker" href="cps/bittorrent/fast_resume.html#startResume%2CTorrentInfo%2Cstring%2Cstring%2Cstring">fast_resume: proc startResume(info: TorrentInfo; base, directory, volume: string): ResumeTracker</a></li>
+          </ul></dd>
+<dt><a name="StartupUtpLeadMs" href="#StartupUtpLeadMs"><span>StartupUtpLeadMs:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: const StartupUtpLeadMs" href="cps/bittorrent/peer.html#StartupUtpLeadMs">peer: const StartupUtpLeadMs</a></li>
           </ul></dd>
 <dt><a name="state" href="#state"><span>state:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4534,6 +4646,14 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: object UploadHistory" href="cps/bittorrent/peer.html#UploadHistory">peer: object UploadHistory</a></li>
           </ul></dd>
+<dt><a name="uploadScheduling" href="#uploadScheduling"><span>uploadScheduling:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc uploadScheduling(client: TorrentClient): UploadSchedulingStats" href="cps/bittorrent/client.html#uploadScheduling%2CTorrentClient">client: proc uploadScheduling(client: TorrentClient): UploadSchedulingStats</a></li>
+          </ul></dd>
+<dt><a name="UploadSchedulingStats" href="#UploadSchedulingStats"><span>UploadSchedulingStats:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: object UploadSchedulingStats" href="cps/bittorrent/client.html#UploadSchedulingStats">client: object UploadSchedulingStats</a></li>
+          </ul></dd>
 <dt><a name="uploadSlotLimit" href="#uploadSlotLimit"><span>uploadSlotLimit:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="client: proc uploadSlotLimit(client: TorrentClient): int" href="cps/bittorrent/client.html#uploadSlotLimit%2CTorrentClient">client: proc uploadSlotLimit(client: TorrentClient): int</a></li>
@@ -4541,6 +4661,10 @@
 <dt><a name="UploadSlotPolicy" href="#UploadSlotPolicy"><span>UploadSlotPolicy:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="client: enum UploadSlotPolicy" href="cps/bittorrent/client.html#UploadSlotPolicy">client: enum UploadSlotPolicy</a></li>
+          </ul></dd>
+<dt><a name="uploadStatus" href="#uploadStatus"><span>uploadStatus:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc uploadStatus(peer: PeerConn): PeerUploadSnapshot" href="cps/bittorrent/peer.html#uploadStatus%2CPeerConn">peer: proc uploadStatus(peer: PeerConn): PeerUploadSnapshot</a></li>
           </ul></dd>
 <dt><a name="usConnected" href="#usConnected"><span>usConnected:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"

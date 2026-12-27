@@ -57,6 +57,19 @@ proc idleExpiry(): CpsVoidFuture {.cps.} =
   doAssert reader.finished and writer.finished and heartbeat.finished
 
 proc exercise(): CpsVoidFuture {.cps.} =
+  let upload = member()
+  upload.stream = newBufferStream()
+  upload.state = psActive
+  let now = epochTime()
+  upload.lastActivity = now - PeerTimeoutMs.float / 1000 - 20
+  upload.receipts.remember(BlockReceipt(finishedAt: now))
+  let beat = upload.keepAliveLoop(2)
+  await cpsSleep(15)
+  doAssert not beat.finished and not upload.stream.closed and upload.lastSentBlockAt == now
+  upload.receipts.remember(BlockReceipt(finishedAt: upload.lastActivity))
+  await beat
+  doAssert upload.closeReason == "Peer timed out while idle"
+  echo "PASS: a recent completed upload protects a quiet reader until both directions are idle"
   await incoming(true)
   await incoming(false)
   await idleExpiry()

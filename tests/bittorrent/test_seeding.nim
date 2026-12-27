@@ -43,6 +43,197 @@ proc seed(tc: TorrentClient) =
   for i in 0 ..< tc.pieceMgr.totalPieces: tc.pieceMgr.restoreVerifiedPiece(i)
   tc.state = csSeeding
 
+block seedDialOrder:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
+  # No external address is known, so BEP 40 ties fall back to insertion order.
+  let flags = uint8(pexSeedOnly) or uint8(pexUtp)
+  doAssert tc.queuePeerIfNeeded("203.0.113.1", 6881, srcPex, flags)
+  doAssert tc.queuePeerIfNeeded("203.0.113.2", 6881, srcPex, flags)
+  doAssert tc.queuePeerIfNeeded("203.0.113.3", 6881, srcDht)
+  doAssert tc.queuePeerIfNeeded("203.0.113.4", 6881, srcPex, uint8(pexUtp))
+  doAssert tc.nextDial() == 0 and tc.pendingPeers[0].ip == "203.0.113.1"
+  tc.seed()
+  doAssert tc.wantsSeedContacts(srPrimary) and tc.nextDial() == 0
+  for i in 1 .. SeedPexTarget:
+    let contact = tc.connect(uint16(6100 + i))
+    contact.extensions.decodeExtHandshake(encodeExtHandshake(tc.localExtensions))
+    doAssert contact.usablePex
+    if i < SeedPexTarget: doAssert tc.nextDial() == 0
+  doAssert not tc.wantsSeedContacts(srPrimary)
+  doAssert tc.queuePeerIfNeeded("203.0.113.5", 6881, srcManual)
+  doAssert tc.nextPeer(tc.nextDial()).source == srcManual
+  doAssert tc.nextPeer(tc.nextDial()).ip == "203.0.113.4"
+  doAssert tc.nextPeer(tc.nextDial()).ip == "203.0.113.3"
+  doAssert tc.nextPeer(tc.nextDial()).ip == "203.0.113.1"
+  doAssert tc.nextPeer(tc.nextDial()).ip == "203.0.113.2"
+  doAssert tc.nextDial() == -1 and tc.pendingPeerKeys.len == 0
+  echo "PASS: seeding favors potential downloaders while preserving discovery and manual peers"
+
+block seedEvidence:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8), urls = @["https://tracker.invalid"])
+  tc.seed()
+  doAssert tc.queuePeerIfNeeded("203.0.113.1", 6881, srcDht)
+  doAssert tc.queuePeerIfNeeded("203.0.113.2", 6881, srcTracker)
+  doAssert tc.queuePeerIfNeeded("203.0.113.3", 6881, srcPex)
+  doAssert not tc.queuePeerIfNeeded("203.0.113.2", 6881, srcPex, flagsPresent = true)
+  let promoted = tc.nextPeer(tc.nextDial())
+  doAssert promoted.source == srcTracker and promoted.downloaderHint
+  doAssert tc.nextPeer(tc.nextDial()).source == srcDht # absent flags are unknown
+  let p = tc.connect(6033)
+  tc.deliver(p, PeerEvent(kind: pekHaveAll))
+  doAssert p.markedSeedAt > 0
+  tc.deliver(p, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave, extPayload: encodeLtDonthave(2)))
+  doAssert p.markedSeedAt == 0 and not tc.peerIsSeed(p)
+  tc.deliver(p, PeerEvent(kind: pekHaveAll))
+  tc.deliver(p, PeerEvent(kind: pekBitfield, bitfield: @[0x80'u8]))
+  doAssert p.markedSeedAt == 0
+  tc.updateUploadOnly(p, true)
+  tc.deliver(p, PeerEvent(kind: pekHaveNone))
+  doAssert p.markedSeedAt > 0
+  tc.updateUploadOnly(p, false)
+  doAssert p.markedSeedAt == 0
+  tc.rememberRetiredSeed(p, 1000)
+  doAssert tc.deferKnownSeed(p.cachedAddr, 1059, freshHint = true)
+  doAssert tc.deferKnownSeed(p.cachedAddr, 1100)
+  doAssert not tc.deferKnownSeed(p.cachedAddr, 1100, freshHint = true)
+  echo "PASS: an explicit incomplete report promotes an existing contact and withdrawals clear stale marks"
+
+proc seedDialDelay(tc: TorrentClient, candidate: PendingPeer, now: MonoTime): int =
+  tc.seedDialPlan(candidate, now).waitMs
+
+block seedBudget:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 50))
+  tc.seed()
+  let now = getMonoTime()
+  let hint = PendingPeer(source: srcPex, downloaderHint: true)
+  let ordinary = PendingPeer(source: srcTracker)
+  let manual = PendingPeer(source: srcManual)
+  doAssert tc.seedDialDelay(ordinary, now) == 0
+  tc.connectedPeerCount = 15
+  for i in 0 ..< SeedBurst[sdkExplore]:
+    doAssert tc.seedDialDelay(ordinary, now) == 0
+    tc.recordSeedDial(ordinary, now)
+  doAssert tc.seedDialDelay(ordinary, now) == 1250
+  for i in 0 ..< SeedBurst[sdkReferral]:
+    doAssert tc.seedDialDelay(hint, now) == 0
+    tc.recordSeedDial(hint, now)
+  doAssert tc.seedDialDelay(hint, now) == 400
+  doAssert tc.seedDialDelay(hint, now + initDuration(milliseconds = 400)) == 0
+  tc.halfOpenCount = SeedHalfOpen
+  doAssert tc.seedDialDelay(ordinary, now + initDuration(seconds = 6)) > 0
+  doAssert tc.seedDialDelay(hint, now + initDuration(seconds = 6)) == 0
+  tc.halfOpenCount += 2
+  doAssert tc.seedDialDelay(hint, now + initDuration(seconds = 6)) > 0
+  doAssert tc.seedDialDelay(manual, now) == 0
+  tc.state = csDownloading
+  doAssert tc.seedDialDelay(ordinary, now) == 0
+  echo "PASS: slow speculative seed dials separately from referrals, manual peers and downloads"
+
+block renewedReferral:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
+  tc.seed()
+  for i in 1 .. 45:
+    doAssert tc.queuePeerIfNeeded("203.0.113." & $i, 6881, srcTracker)
+  let wake = newCpsVoidFuture()
+  tc.dialWake = wake
+  # A single unclassified update accelerates a pending contact without
+  # treating it as a new peer, changing its authorization or inventing flags.
+  tc.processPexPeers(@[("203.0.113.40", 6881'u16)], @[], "")
+  doAssert wake.finished and tc.pendingPeers.len == 45 and tc.pexPeersReceived == 0
+  let pending = tc.nextPeer(tc.nextDial())
+  doAssert pending.source == srcTracker and pending.ip == "203.0.113.40"
+  doAssert pending.recentReferral and not pending.downloaderHint and pending.order == 40
+  tc.processPexPeers(@[("203.0.113.30", 6881'u16)], @[uint8(pexSeedOnly)], "")
+  tc.processPexPeers(@[("203.0.113.30", 6881'u16)], @[], "")
+  tc.processPexPeers(@[("203.0.113.29", 6881'u16)], @[0'u8], "")
+  tc.processPexPeers(@[("203.0.113.29", 6881'u16)], @[], "")
+  let confirmed = tc.nextPeer(tc.nextDial())
+  doAssert confirmed.ip == "203.0.113.29" and confirmed.downloaderHint
+  for i in 0 ..< tc.pendingPeers.len:
+    if tc.pendingPeers[i].ip == "203.0.113.30":
+      doAssert tc.pendingPeers[i].seedOnlyHint and not tc.pendingPeers[i].recentReferral
+  echo "PASS: small PEX deltas wake queued peers without overwriting an explicit seed flag"
+
+block multipleRosters:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
+  tc.seed()
+  var roster: seq[CompactPeer]
+  for i in 1 .. 45:
+    roster.add(("203.0.113." & $i, 6881'u16))
+  tc.processPexPeers(roster, @[], "")
+  let now = getMonoTime()
+  for i in 0 ..< SeedBurst[sdkExplore]:
+    let p = tc.nextPeer(tc.preferredSeedDial(now))
+    doAssert p.dialKind == sdkExplore
+    tc.recordSeedDial(p, now)
+  for i in 0 ..< roster.len: roster[i].ip = "198.51.100." & $(i+1)
+  tc.processPexPeers(roster, @[], "")
+  tc.processPexPeers(roster, @[], "")
+  for expected in [1, 23, 45]:
+    let p = tc.nextPeer(tc.preferredSeedDial(now))
+    doAssert p.ip == "198.51.100." & $expected and p.roster == prSample
+    doAssert not p.downloaderHint and tc.seedDialDelay(p, now) == 0
+    tc.recordSeedDial(p, now)
+  doAssert tc.seedDialDelay(tc.pendingPeers[tc.preferredSeedDial(now)], now) > 0
+  tc.processPexPeers(@[("198.51.100.90", 6881'u16)], @[0'u8], "")
+  let live = tc.nextPeer(tc.preferredSeedDial(now))
+  doAssert live.downloaderHint and tc.seedDialDelay(live, now) == 0
+  tc.recordSeedDial(live, now)
+  let spareAt = now + initDuration(milliseconds = 1200)
+  let borrowed = tc.nextPeer(tc.preferredSeedDial(spareAt))
+  let plan = tc.seedDialPlan(borrowed, spareAt)
+  doAssert borrowed.roster == prBacklog and plan.waitMs == 0 and plan.budget == sdkReferral
+  tc.recordSeedDial(borrowed, spareAt, plan.budget)
+  doAssert tc.spareReferralWait(spareAt) > 0
+  for _ in 0 ..< 2:
+    doAssert tc.seedDialDelay(live, spareAt) == 0
+    tc.recordSeedDial(live, spareAt)
+  doAssert tc.seedDialDelay(live, spareAt) > 0
+  echo "PASS: large flagless rosters share bounded probes and leave credit for a live referral"
+
+block depletedReferrals:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
+  tc.seed()
+  let now = getMonoTime()
+  var bulk, roster: seq[CompactPeer]
+  for i in 1 .. 20:
+    bulk.add(("203.0.113." & $i, 6881'u16))
+  tc.processPexPeers(bulk, newSeq[uint8](bulk.len), "")
+  tc.processPexPeers(@[("198.51.100.55", 6881'u16)], @[0'u8], "")
+  doAssert tc.nextPeer(tc.preferredSeedDial(now)).ip == "198.51.100.55"
+  for _ in 0 ..< SeedBurst[sdkReferral]:
+    tc.recordSeedDial(tc.nextPeer(tc.preferredSeedDial(now)), now)
+  let nextReferral = tc.nextSeedDial[sdkReferral]
+  for i in 1 .. 9: roster.add(("198.51.100." & $i, 6881'u16))
+  tc.processPexPeers(roster, @[], "")
+  tc.processPexPeers(@[("198.51.100.10", 6881'u16)], @[], "")
+  tc.processPexPeers(@[("198.51.100.11", 6881'u16)], @[0'u8], "")
+  for expected in [10, 11, 1, 5, 9]:
+    let p = tc.nextPeer(tc.preferredSeedDial(now))
+    doAssert p.ip == "198.51.100." & $expected
+    let plan = tc.seedDialPlan(p, now)
+    doAssert plan.waitMs == 0 and plan.budget == sdkExplore
+    tc.recordSeedDial(p, now, plan.budget)
+  doAssert tc.nextSeedDial[sdkReferral] == nextReferral
+  doAssert tc.nextSeedDial[sdkExplore] == now + initDuration(milliseconds = 5 * SeedSpacingMs[sdkExplore])
+  echo "PASS: small updates and roster samples can use available exploration credit"
+
+block readyQueue:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
+  tc.seed()
+  let now = getMonoTime()
+  doAssert tc.queuePeerIfNeeded("203.0.113.1", 6881, srcPex, uint8(pexSeedOnly))
+  doAssert tc.queuePeerIfNeeded("203.0.113.2", 6881, srcPex, flagsPresent = true)
+  doAssert tc.queuePeerIfNeeded("203.0.113.3", 6881, srcDht)
+  for _ in 0 ..< SeedBurst[sdkSeed]: tc.recordSeedDial(tc.pendingPeers[0], now)
+  doAssert tc.seedDialDelay(tc.pendingPeers[0], now) == 15000
+  let referral = tc.preferredSeedDial(now)
+  doAssert tc.pendingPeers[referral].downloaderHint
+  for _ in 0 ..< SeedBurst[sdkReferral]: tc.recordSeedDial(tc.pendingPeers[referral], now)
+  doAssert tc.pendingPeers[tc.preferredSeedDial(now)].source == srcDht
+  doAssert tc.pendingPeers[tc.preferredSeedDial(now + initDuration(milliseconds = 400))].downloaderHint
+  echo "PASS: blocked seeding budgets do not hold ready peers behind the heap head"
+
 block optIn:
   let tc = fixture()
   tc.seed()
@@ -70,6 +261,9 @@ block distribute:
   doAssert a.commands.len == 0 and b.commands.len == 0
   tc.deliver(a, PeerEvent(kind: pekRequest, reqIndex: other, reqBegin: 0, reqLength: 4))
   doAssert a.pop.id == msgRejectRequest
+  let rejected = tc.peerUploadSnapshot(a)
+  doAssert rejected.requested == 1 and rejected.declined == 1 and rejected.sent == 0
+  doAssert rejected.pending.len == 0 and rejected.recent.len == 0
   tc.deliver(a, PeerEvent(kind: pekHave, haveIndex: first))
   tc.deliver(a, PeerEvent(kind: pekHave, haveIndex: first))
   doAssert a.commands.len == 0 and tc.availability[first] == 1
