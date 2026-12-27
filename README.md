@@ -1066,10 +1066,27 @@ After [setup](#install), run the deterministic and loopback suite with
 `nimble test -y`. No public swarm is required.
 
 The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
-and logs the Nim and Nimble versions. Five Ubuntu jobs run the checks below.
-ARC also checks documentation coverage. A macOS job checks TCP shutdown,
-peer handshakes, tracker retries, cancellation and the effect of a slow
-close on transfer timers.
+and logs the Nim and Nimble versions. Each memory manager runs four
+parallel groups of offline tests. The worker suite runs in two groups.
+ARC also checks documentation coverage. Separate jobs cover WebTorrent
+on Linux and peer shutdown, handshakes, tracker retries and timer behavior
+on macOS. The Mac job uses the Homebrew bottle when it matches the stable
+channel and falls back to the standard Nim installer.
+
+CI caches the installed Nimble packages and registry index by OS,
+architecture, tool versions, manifest, lockfile and setup files. Each job
+verifies the cached files and regenerates its paths. An incomplete restore
+falls back to a clean install. Test jobs also use [ccache](https://ccache.dev/)
+for C compilation, with a 96 MB limit per job and separate caches for each
+platform, compiler and test group. Every selected test runs on a cache hit.
+The WebTorrent test reuses npm downloads for its lockfile and still runs
+`npm ci`. Use **Run workflow** in GitHub Actions to repeat all checks.
+
+Run the full suites locally with the commands below. To reproduce a single
+CI group, set `CPS_TEST_SHARD` to its one-based index and group count.
+For example, `CPS_TEST_MM=arc CPS_TEST_SHARD=2/4 nimble testMms -y` runs
+the second, sixth and subsequent tests at that interval. Group one also
+compiles the public API. Leave the selector unset to run every test.
 
 ```sh
 nimble checkDocs -y

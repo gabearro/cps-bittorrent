@@ -4,6 +4,7 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,23 +15,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [arc, orc, atomicArc, workers]
+        mode: [arc, orc, atomicArc]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+        include:
+          - mode: workers
+            shard: "1/2"
+          - mode: workers
+            shard: "2/2"
+    env:
+      CPS_TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: jiro4989/setup-nim-action@v2
+      - uses: ./.github/actions/setup-cps
         with:
-          nim-version: stable
-      - name: Show stable toolchain
-        run: |
-          nim --version
-          nimble --version
-      - name: Install locked dependencies
-        run: |
-          bash .github/install-locked.sh
+          publish-packages: ${{ matrix.mode == 'arc' && matrix.shard == '1/4' }}
+          objects: ${{ matrix.mode }}-${{ matrix.shard }}
       - name: Check public API documentation
-        if: matrix.mode == 'arc'
+        if: matrix.mode == 'arc' && matrix.shard == '1/4'
         run: nimble checkDocs -y
       - name: Run offline and loopback tests
         if: matrix.mode != 'workers'
@@ -40,6 +43,9 @@ jobs:
       - name: Run worker pool tests
         if: matrix.mode == 'workers'
         run: nimble testMt -y
+      - name: Show compiler cache statistics
+        if: always() && env.CCACHE_DIR != ''
+        run: ccache --show-stats
 
   webtorrent:
     runs-on: ubuntu-latest
@@ -47,18 +53,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: jiro4989/setup-nim-action@v2
+      - uses: ./.github/actions/setup-cps
         with:
-          nim-version: stable
-      - name: Install locked dependencies
-        run: |
-          bash .github/install-locked.sh
+          objects: webtorrent
       - name: Exercise WebSocket trackers and WebTorrent transfers on loopback
         run: nimble testWebTorrent -y
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tests/webtorrent/package-lock.json
       - name: Exchange metadata and files with the independent WebTorrent client
         run: |
           cp -R tests/webtorrent "$RUNNER_TEMP/peer"
@@ -66,6 +70,9 @@ jobs:
           nim c --threads:on --mm:atomicArc -d:cpsWebTorrent -d:testWebRtcMt \
             --nimcache:.nimcache/webtorrent --out:"$RUNNER_TEMP/client" tests/bittorrent/webtorrent_interop.nim
           node "$RUNNER_TEMP/peer/interop.mjs" "$RUNNER_TEMP/client"
+      - name: Show compiler cache statistics
+        if: always() && env.CCACHE_DIR != ''
+        run: ccache --show-stats
 
   macos-peer-close:
     runs-on: macos-latest
@@ -73,17 +80,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: jiro4989/setup-nim-action@v2
+      - uses: ./.github/actions/setup-cps
         with:
-          nim-version: stable
-      - name: Install locked dependencies
+          publish-packages: "true"
+          objects: macos-peer-close
+      - name: Check OpenSSL availability
         run: |
-          nim --version
-          nimble --version
           if [[ ! -f /opt/homebrew/opt/openssl@3/lib/libssl.dylib ]]; then
             brew install openssl@3
           fi
-          bash .github/install-locked.sh
       - name: Exercise macOS peer teardown and fallback with and without a worker
         run: |
           nim c -r --mm:atomicArc tests/bittorrent/test_peer_close.nim
@@ -97,3 +102,6 @@ jobs:
         run: |
           nim c -r --mm:atomicArc benchmarks/tcp_close.nim
           nim c -r --mm:atomicArc -d:testTrackerPressure benchmarks/tcp_close.nim
+      - name: Show compiler cache statistics
+        if: always() && env.CCACHE_DIR != ''
+        run: ccache --show-stats

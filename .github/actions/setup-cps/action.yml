@@ -1,0 +1,78 @@
+name: Prepare the locked Nim build
+description: Install stable Nim, restore locked packages and cache native compilation.
+inputs:
+  publish-packages:
+    description: Only one job per platform should populate the shared package cache.
+    default: "false"
+  objects:
+    description: Compiler cache partition for this suite. Leave empty for a clean build.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Try the current stable Nim bottle
+      if: runner.os == 'macOS'
+      id: brew-nim
+      shell: bash
+      run: |
+        if bash "$GITHUB_ACTION_PATH/try-brew-nim.sh"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: jiro4989/setup-nim-action@v2
+      if: steps.brew-nim.outputs.ready != 'true'
+      with:
+        nim-version: stable
+    - name: Identify the compiler and package manager
+      id: tools
+      shell: bash
+      run: |
+        nim --version
+        nimble --version
+        nim_version=$(nim --version | awk '/^Nim Compiler Version / { print $4 }')
+        nimble_version=$(nimble --version | awk '/^nimble v/ { print $2 }')
+        test -n "$nim_version"
+        test -n "$nimble_version"
+        echo "id=nim-${nim_version}-nimble-${nimble_version}" >> "$GITHUB_OUTPUT"
+        echo "NIMBLE_DIR=$RUNNER_TEMP/cps-nimble" >> "$GITHUB_ENV"
+    - name: Restore locked packages
+      id: packages
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ runner.temp }}/cps-nimble/pkgs2
+          ${{ runner.temp }}/cps-nimble/packages_official.json
+          ${{ runner.temp }}/cps-nimble/contents.sha256
+        key: pkgs-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools.outputs.id }}-${{ hashFiles('nimble.lock', '*.nimble', 'config.nims', 'nim.cfg', '.github/install-locked.sh') }}
+    - name: Install locked dependencies and regenerate local paths
+      shell: bash
+      env:
+        CPS_NIMBLE_CACHE_HIT: ${{ steps.packages.outputs.cache-hit || 'false' }}
+      run: |
+        bash .github/install-locked.sh
+        git diff --exit-code -- nimble.lock
+    - name: Save locked packages
+      if: inputs.publish-packages == 'true' && github.event_name != 'pull_request' && steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-primary-key != ''
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ runner.temp }}/cps-nimble/pkgs2
+          ${{ runner.temp }}/cps-nimble/packages_official.json
+          ${{ runner.temp }}/cps-nimble/contents.sha256
+        key: ${{ steps.packages.outputs.cache-primary-key }}
+    - name: Prepare the C compiler cache
+      if: inputs.objects != ''
+      id: compiler
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/ccache.sh"
+    - name: Reuse matching C compiler results
+      if: steps.compiler.outputs.id != ''
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/cps-ccache
+        key: obj-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools.outputs.id }}-${{ steps.compiler.outputs.id }}-${{ inputs.objects }}-${{ hashFiles('nimble.lock', '*.nimble', 'config.nims', 'nim.cfg', 'src/**', 'examples/**', 'tests/**', 'benchmarks/**', 'scripts/**') }}
+        restore-keys: |
+          obj-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tools.outputs.id }}-${{ steps.compiler.outputs.id }}-${{ inputs.objects }}-
+    - name: Reset per-job compilation statistics
+      if: steps.compiler.outputs.id != ''
+      shell: bash
+      run: ccache --zero-stats

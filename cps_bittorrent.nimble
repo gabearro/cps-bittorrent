@@ -49,38 +49,59 @@ task testWebTorrent, "Exercise WebSocket signaling and WebRTC BitTorrent on loop
   # Exercise real tracker minimum intervals once, on the same runtime as the app.
   exec "nim c -r" & flags & " -d:testWebRtcMt -d:testWebRtcRetry tests/bittorrent/test_webtorrent_client.nim"
 
+import std/strutils
+
+# One-based CI shards. A local run with no selector always runs every test.
+proc testShard(total: int): tuple[first, stride: int] =
+  let value = getEnv("CPS_TEST_SHARD")
+  if value.len == 0: return (0, 1)
+  let parts = value.split('/')
+  if parts.len != 2:
+    quit "CPS_TEST_SHARD must have the form index/count", 1
+  let index = parseInt(parts[0])
+  let count = parseInt(parts[1])
+  if index < 1 or index > count or count > total:
+    quit "CPS_TEST_SHARD requires 1 <= index <= count <= " & $total, 1
+  result = (index - 1, count)
+
 task testMms, "Run BitTorrent under ARC, ORC, and AtomicARC":
   const managers = ["arc", "orc", "atomicArc"]
   let selected = getEnv("CPS_TEST_MM")
   if selected.len > 0 and selected notin managers:
     quit "CPS_TEST_MM must be arc, orc or atomicArc", 1
+  let shard = testShard(offlineSuites.len)
   for mm in managers:
     if selected.len > 0 and selected != mm: continue
     # Keep one cache per manager. Each suite is a separate executable.
     let dir = ".nimcache/tests-" & mm
     let flags = " --threads:on --mm:" & mm & " --nimcache:" & dir & " --outdir:" & dir
-    exec "nim c --compileOnly" & flags & " src/cps/bittorrent.nim"
-    for suite in offlineSuites:
-      exec "nim c -r" & flags & " tests/bittorrent/test_" & suite & ".nim"
+    if shard.first == 0:
+      exec "nim c --compileOnly" & flags & " src/cps/bittorrent.nim"
+    for i in countup(shard.first, offlineSuites.high, shard.stride):
+      exec "nim c -r" & flags & " tests/bittorrent/test_" & offlineSuites[i] & ".nim"
 
 task testMt, "Exercise client lifecycle and discovery on the worker pool":
-  for (suite, flag) in [("transfer", "testTransferMt"), ("lifecycle", "testLifecycleMt"),
-                        ("httpseed", "testHttpSeedMt"), ("magnet_peers", "testMagnetMt"),
-                        ("magnet_fetch", "testMagnetMt"),
-                        ("network_route", "testRoutesMt"), ("resource_scheduling", "testDiskMt"),
-                        ("dht_extensions", "testDhtMt"),
-                        ("dht_sampling", "testDhtMt"),
-                        ("optimistic_client", "testOptimisticMt"),
-                        ("disk_pipeline", "testDiskMt"), ("transfer_workload", "testWorkloadMt"),
-                        ("dht_service", "testDhtMt"), ("v2_client", "testV2Mt"),
-                        ("dht_bootstrap", "testDhtMt"), ("discovery_inbox", "testDiscoveryMt"),
-                        ("lsd_dispatch", "testDiscoveryMt"), ("tracker_timing", "testTrackerMt"),
-                        ("lsd_interop", "testDiscoveryMt"),
-                        ("tracker_addresses", "testTrackerMt"), ("unchoke", "testUnchokeMt"),
-                        ("pacing", "testPacingMt"), ("holepunch_client", "testHolepunchMt"),
-                        ("holepunch_ipv6", "testHolepunchMt"),
-                        ("holepunch_swarm", "testHolepunchMt"),
-                        ("holepunch_ordering", "testHolepunchMt"),
-                        ("peer_handshakes", "testPeerHandshakesMt"), ("peer_close", "testPeerCloseMt"),
-                        ("utp_stream", "testUtpCancellationMt")]:
+  let suites = [
+    ("transfer", "testTransferMt"), ("lifecycle", "testLifecycleMt"),
+    ("httpseed", "testHttpSeedMt"), ("magnet_peers", "testMagnetMt"),
+    ("magnet_fetch", "testMagnetMt"),
+    ("network_route", "testRoutesMt"), ("resource_scheduling", "testDiskMt"),
+    ("dht_extensions", "testDhtMt"),
+    ("dht_sampling", "testDhtMt"),
+    ("optimistic_client", "testOptimisticMt"),
+    ("disk_pipeline", "testDiskMt"), ("transfer_workload", "testWorkloadMt"),
+    ("dht_service", "testDhtMt"), ("v2_client", "testV2Mt"),
+    ("dht_bootstrap", "testDhtMt"), ("discovery_inbox", "testDiscoveryMt"),
+    ("lsd_dispatch", "testDiscoveryMt"), ("tracker_timing", "testTrackerMt"),
+    ("lsd_interop", "testDiscoveryMt"),
+    ("tracker_addresses", "testTrackerMt"), ("unchoke", "testUnchokeMt"),
+    ("pacing", "testPacingMt"), ("holepunch_client", "testHolepunchMt"),
+    ("holepunch_ipv6", "testHolepunchMt"),
+    ("holepunch_swarm", "testHolepunchMt"),
+    ("holepunch_ordering", "testHolepunchMt"),
+    ("peer_handshakes", "testPeerHandshakesMt"), ("peer_close", "testPeerCloseMt"),
+    ("utp_stream", "testUtpCancellationMt")]
+  let shard = testShard(suites.len)
+  for i in countup(shard.first, suites.high, shard.stride):
+    let (suite, flag) = suites[i]
     exec "nim c -r --threads:on --mm:atomicArc -d:" & flag & " tests/bittorrent/test_" & suite & ".nim"
