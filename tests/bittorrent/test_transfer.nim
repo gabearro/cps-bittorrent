@@ -303,13 +303,24 @@ proc testPacedUpload(root: string, action: UploadAction): CpsFuture[bool] {.cps.
   let request = encodeMessage(requestMsg(0, 0, BlockSize))
   let partial = encodeMessage(requestMsg(0, 7, 32))
   let peer = tc.peers[peerKey("127.0.0.1", 5501)]
+  if action == cancelFast:
+    await stream.write(encodeMessage(haveNoneMsg()))
   await stream.write(encodeMessage(interestedMsg()) & request & partial)
+  if action == cancelFast:
+    let suggestion = await reader.readFrame()
+    doAssert suggestion.id == msgSuggestPiece and suggestion.fastPieceIndex == 0
   # The writer can prefetch the second response before it suspends on the
   # first debit. Both reservations survive that move out of the channel.
   while tc.uploadTokens() > -BlockSize.float / 2 or peer.queuedUploadBlocks.len < 2:
     await cpsSleep(1)
   doAssert peer.queuedUploadBlocks == @[(0, 0, BlockSize), (0, 7, 32)]
   doAssert tc.pieceMgr.uploaded == 0
+  await lock(tc.mtx)
+  let blocked = tc.seedStats()
+  unlock(tc.mtx)
+  doAssert blocked.interested == 1 and blocked.waiting == 0
+  doAssert blocked.pending == 1 and blocked.paced == 1 and blocked.uploadLimit == 1024
+  doAssert blocked.recent == 0 and blocked.contribution == 0
   if action == overloadLegacy:
     await tc.overflowWriter(peer, stream, reader, partial)
     tc.stop()
@@ -344,6 +355,14 @@ proc testPacedUpload(root: string, action: UploadAction): CpsFuture[bool] {.cps.
     let barrier = await reader.readFrame()
     doAssert barrier.id == msgChoke
     doAssert tc.pieceMgr.uploaded == (if action == cancelFast: 32 else: 0)
+    await lock(tc.mtx)
+    let recent = tc.seedStats()
+    let expired = tc.seedStats(epochTime() + SeedReceiptSeconds + 1)
+    unlock(tc.mtx)
+    doAssert recent.pending == 0 and recent.paced == 0
+    doAssert recent.contribution == (if action == cancelFast: 100 else: 0)
+    doAssert recent.scarce == (if action == cancelFast: 1 else: 0)
+    doAssert expired.recent == 0 and expired.contribution == 0
     # The limiter deliberately ignores sub-millisecond debt, at most
     # 1.024 bytes here. A missing refund would leave 16 KiB outstanding.
     doAssert tc.uploadTokens() > -1.024
@@ -526,6 +545,129 @@ proc testWebSeedWake(dir: string): CpsFuture[bool] {.cps.} =
   await worker
   tc.releaseTransfers()
   listener.close()
+  return true
+
+proc testWebSeedStandby(dir: string): CpsFuture[bool] {.cps.} =
+  let tc = fixture("datatail", 4, dir)
+  let listener = tcpListen("127.0.0.1", 0)
+  tc.webSeeds.add(newWebSeed("http://127.0.0.1:" & $listener.localPort & "/"))
+  await tc.setFilePriorities(@["normal", "skip"])
+  doAssert tc.setDownloadStandby(true)
+  let incoming = listener.accept()
+  let worker = tc.webSeedLoop()
+  await cpsSleep(20)
+  await lock(tc.mtx)
+  doAssert not incoming.finished and not worker.finished
+  doAssert tc.webSeedPiece == 0 and tc.seedStats.usableWebSeed
+  doAssert tc.setDownloadStandby(false)
+  unlock(tc.mtx)
+  let stream = (await incoming).AsyncStream
+  let reader = newBufferedReader(stream, 4096)
+  await lock(tc.mtx)
+  doAssert tc.webSeedPiece == 1 and not tc.setDownloadStandby(true, 0)
+  unlock(tc.mtx)
+  await replyRange(stream, reader, "a", "data", true)
+  let verified = await tc.events.recv()
+  doAssert verified.kind == cekPieceVerified
+  await lock(tc.mtx)
+  doAssert tc.payloadBytesReceived == 4 and tc.wantedComplete
+  doAssert not tc.setDownloadStandby(true, 0) # Stale sample from before the response.
+  doAssert tc.setDownloadStandby(true, 4)
+  unlock(tc.mtx)
+  stream.close()
+  await tc.setFilePriority(1, "normal")
+  await cpsSleep(20)
+  await lock(tc.mtx)
+  doAssert not tc.wantedComplete and tc.seedStats.usableWebSeed and tc.webSeedPiece == 0
+  unlock(tc.mtx)
+  tc.stop()
+  await worker
+  tc.releaseTransfers()
+  listener.close()
+  return true
+
+proc standbyConfig(root: string, listener: TcpListener): ClientConfig =
+  ClientConfig(downloadDir: root, sharedListener: listener, maxPeers: 2,
+    sharedNatMgr: NatManager(protocol: npNone), encryptionMode: emPreferPlaintext,
+    maxRacersPerBlock: 1, allowLocalMagnetPeers: true, enableDiskPipeline: true,
+    diskHashWorkers: 2, diskQueueBytes: 1024 * 1024)
+
+proc testMagnetStandby(root: string): CpsFuture[bool] {.cps.} =
+  # Two independent clients and real TCP frames. Keep discovery limited
+  # to the loopback hint, with no tracker, NAT manager or DHT service.
+  const host = "127.0.0.1"
+  var payload, hashes: string
+  for i in 0 ..< 4:
+    let data = repeat(char(ord('a') + i), BlockSize)
+    payload.add(data)
+    for b in sha1mod.sha1(data): hashes.add(char(b))
+  createDir(root / "source" / "demo")
+  writeFile(root / "source" / "demo" / "demo", payload)
+  let torrent = bDict()
+  torrent["info"] = bDict()
+  torrent["info"]["length"] = bInt(payload.len.int64)
+  torrent["info"]["piece length"] = bInt(BlockSize)
+  torrent["info"]["name"] = bStr("demo")
+  torrent["info"]["pieces"] = bStr(hashes)
+  let meta = parseTorrent(encode(torrent))
+  let source = tcpListen(host, 0)
+  let target = tcpListen(host, 0)
+  let seed = newTorrentClient(meta, standbyConfig(root / "source", source))
+  let address = peerKey(host, source.localPort.uint16)
+  let link = parseMagnet("magnet:?xt=urn:btih:" & meta.info.infoHashHex & "&x.pe=" & address)
+  let tc = newMagnetClient(link, standbyConfig(root / "target", target))
+  doAssert tc.setDownloadStandby(true)
+  let sender = seed.start()
+  let receiver = tc.start()
+  try:
+    let seedReady = await seed.events.recv()
+    let started = await tc.events.recv()
+    doAssert seedReady.kind == cekStarted and seed.state == csSeeding
+    doAssert started.kind == cekStarted
+    let stream = await source.accept()
+    let endpoint = stream.peerEndpoint()
+    doAssert endpoint.ip == host
+    await lock(seed.mtx)
+    seed.handleIncomingPeer(stream.AsyncStream, endpoint.ip, endpoint.port)
+    unlock(seed.mtx)
+    var ready = false
+    while not ready:
+      await cpsSleep(10)
+      await lock(tc.mtx)
+      doAssert tc.inDownloadStandby and tc.payloadBytesReceived == 0
+      let report = tc.seedStats()
+      let p = tc.peers.getOrDefault(address)
+      ready = report.observedCopies == 1 and report.readyPeers == 1 and
+        p != nil and p.peerSupportsFastExt and p.suggestedPieces.len > 0
+      unlock(tc.mtx)
+    await lock(seed.mtx)
+    let idle = seed.seedStats()
+    unlock(seed.mtx)
+    doAssert idle.interested == 1 and idle.pending == 0 and idle.recent == 0
+    await lock(tc.mtx)
+    doAssert tc.metainfo.rawInfoDict == meta.rawInfoDict
+    doAssert tc.setDownloadStandby(false)
+    unlock(tc.mtx)
+    var delivered: SeedStats
+    while delivered.observedCopies == 0:
+      await cpsSleep(10)
+      await lock(seed.mtx)
+      delivered = seed.seedStats()
+      unlock(seed.mtx)
+    doAssert delivered.recent == 1 and delivered.scarce == 1 and delivered.contribution == 100
+    await lock(tc.mtx)
+    doAssert tc.state == csSeeding and tc.payloadBytesReceived == payload.len.int64
+    unlock(tc.mtx)
+    doAssert readFile(root / "target" / "demo" / "demo") == payload
+  finally:
+    tc.stop()
+    seed.stop()
+    await waitAllOrTimeout([receiver, sender], 3000)
+    target.close()
+    source.close()
+    doAssert receiver.finished and sender.finished
+    receiver.read()
+    sender.read()
   return true
 
 proc testSingleSource(dir: string): CpsFuture[bool] {.cps.} =
@@ -755,6 +897,10 @@ let dir = createTempDir("cps-transfer-", "")
 try:
   testWebSelection()
   doAssert runCps(withTimeout(testWebSeedWake(dir / "wake"), 3000))
+  doAssert runCps(withTimeout(testWebSeedStandby(dir / "standby"), 3000))
+  echo "PASS: HTTP standby wakes on resume, rejects stale samples and shuts down without another request"
+  doAssert runCps(withTimeout(testMagnetStandby(dir / "magnet"), 12000))
+  echo "PASS: TCP magnet standby negotiates metadata and a Fast suggestion before resuming verified payload"
   doAssert runCps(withTimeout(testSingleSource(dir / "single"), 3000))
   echo "PASS: web seed priority, idle resumption and ordinary single-source verification"
   doAssert runCps(withTimeout(testTransfer(dir), 8000))

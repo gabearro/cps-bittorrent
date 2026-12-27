@@ -146,6 +146,8 @@ const
   MaxUnchokedPeers* = 4        ## Classic count and automatic starting point
   OptimisticUnchokeSec = 30.0
   StaleRequestTimeoutSec* = 30.0  ## Reclaim requests from peers silent for >30s
+  SilentTurnLimit = 2'u8
+  StallDrainWindow = initDuration(seconds = 45)  # Timeout plus refresh and UI scheduling slack.
   UtpReconnectCooldownSec* = 300.0  ## 5-minute cooldown between uTP reconnect attempts per peer
   MaxPendingPeers* = 200          ## Maximum queued peers waiting to connect
   PeerBackoffSec* = 60.0          ## Backoff for peers that failed (connect or handshake)
@@ -695,6 +697,8 @@ type
     seedClaims: Table[int, PeerConn]
     seedOffered: seq[byte]
     seedCursor: int
+    suggestionCursor, suggestionBudget: int
+    suggestionWindow: float
     suggestionCooldown: int  ## Ordinary starts before the next BEP 6 tie-break
     sharePiece: int  ## Piece index plus one. Zero when no piece is authorized.
     shareNextPick: float
@@ -702,6 +706,9 @@ type
     webSeedBytes*: int64
     webSeedFailures*: int
     webSeedActiveUrl*: string
+    discoveryStandby: bool   ## Keep discovery and upload alive without issuing payload requests.
+    stallUntil: MonoTime     # Non-extending deadline while silent request queues drain.
+    stallReceived: int64
     # BEP 53 file selection state
     selectedFiles*: HashSet[int]
     selectedPiecesMask*: seq[bool]   ## true = piece selected for download
@@ -2606,7 +2613,9 @@ proc queueInterest(peer: PeerConn, interested: bool) =
   # The writer can exit between an event and its response. A closed
   # command queue must not terminate dispatch for the entire torrent.
   let msg = if interested: interestedMsg() else: notInterestedMsg()
-  if peer.commands.trySend(msg): peer.amInterested = interested
+  if peer.commands.trySend(msg):
+    if interested and not peer.amInterested: peer.silentTurns = 0
+    peer.amInterested = interested
 
 proc retireInterest(peer: PeerConn) =
   # Don't park the disk completion path behind a slow peer writer. Retry a
@@ -2738,8 +2747,15 @@ proc requestLimit(peer: PeerConn): int {.inline.} =
   if peer.extensions.reqq > 0: min(peer.extensions.reqq, MaxPendingRequests)
   else: MaxPendingRequests
 
+proc requestsHeld(client: TorrentClient, peer: PeerConn): bool {.inline.} =
+  # Standby stops every download. A pending queue yield holds refills only
+  # on repeatedly silent grants. A healthy newcomer can start immediately.
+  client.discoveryStandby or (client.stallUntil.ticks != 0 and
+    peer.silentTurns >= SilentTurnLimit and getMonoTime() < client.stallUntil)
+
 proc queueBlock(client: TorrentClient, peer: PeerConn, key: string,
                 pi, offset, length: int, overlap = false, now = epochTime()): bool =
+  if client.requestsHeld(peer): return false
   if client.config.shareMode and client.sharePiece != pi + 1: return false
   let urgent = overlap or (not client.config.shareMode and client.playback.window.active and
     pi >= client.playback.first and pi < client.playback.past)
@@ -2904,7 +2920,7 @@ proc networkTarget(client: TorrentClient, peer: PeerConn): int {.inline.} =
 proc requestTarget*(client: TorrentClient, peer: PeerConn): int =
   ## Effective request ceiling. Let outstanding requests drain on a decrease.
   ## A full disk queue stops new requests.
-  if peer.slotDraining: return 0
+  if peer.slotDraining or client.requestsHeld(peer): return 0
   var target = client.networkTarget(peer)
   if peer.pacedDepth > 0: target = min(target, peer.pacedDepth)
   let pm = client.pieceMgr
@@ -3220,6 +3236,7 @@ proc suggestedTie(client: TorrentClient, peer: PeerConn, best: int,
 
 proc requestBlocks(client: TorrentClient, peer: PeerConn, knownEndgame = false,
                    firstTurns: openArray[PeerConn] = []) =
+  if client.discoveryStandby: return
   if client.streamPending:
     client.scheduleStream(epochTime())
     return
@@ -3365,6 +3382,7 @@ proc refillEndgame(client: TorrentClient) =
     if not extraVotes and pm.raceTracker.extraOwners >= limit: break
 
 proc refillPeerQueues(client: TorrentClient) =
+  if client.discoveryStandby: return
   let constrained = client.partialWaiters or client.extraWaiters or client.playback.window.active
   client.partialWaiters = false
   client.extraWaiters = false
@@ -3404,6 +3422,124 @@ proc refillPeerQueues(client: TorrentClient) =
     for p in client.activePeers: client.requestBlocks(p)
 
 include "./private/seeding.nim.inc"
+include "./private/seed_insights.nim.inc"
+
+proc inDownloadStandby*(client: TorrentClient): bool {.inline.} =
+  ## True while peer discovery and uploads continue but the scheduler
+  ## has suspended new block requests and HTTP seed reads. Read under mtx.
+  client.discoveryStandby
+
+type StallDecision = enum
+  keepDownloading, drainSilentPeers, enterStandby
+
+proc stallDecision(client: TorrentClient, expected: int64): StallDecision =
+  # A single large pipeline expiring is just one failure. Only repeated
+  # whole-window silences justify a yield. A skipped block does not qualify.
+  if expected < 0 or client.payloadBytesReceived != expected or
+      client.state != csDownloading or client.pieceMgr == nil or not client.needsBlocks or
+      client.metadataWindow != nil or client.layerExchange != nil or
+      client.playback.window.active or client.config.shareMode or
+      client.webSeedPiece != 0 or client.webSeedOpening != nil or
+      client.webSeedActiveUrl.len > 0 or client.storagePressure > 0 or
+      client.pieceMgr.optimisticCount > 0: return
+  # Avoid judging sources on the basis of a slow local or shared budget.
+  let limit = client.bandwidthLimiter.effectiveRate(Download)
+  if limit > 0 and (limit <= BlockSize.float or client.bandwidthLimiter.hasBandwidthWaiters(Download)):
+    return
+  var pending, silent = false
+  for key in client.peerKeysCached:
+    let p {.cursor.} = client.peers.getOrDefault(key)
+    if p == nil or p.state != psActive: continue
+    if p.localReadPaused or p.pendingRequests != p.activeRequests.len: return
+    if not client.readyDownloadSource(p): continue
+    if p.silentTurns < SilentTurnLimit: return
+    silent = true
+    if p.pendingRequests > 0: pending = true
+  if pending: return drainSilentPeers
+  # A cooldown may have just begun on the last outstanding peer. Never
+  # release a slot while the picker still has an owner for any block.
+  if (silent or client.stallUntil.ticks != 0) and client.pieceMgr.raceTracker.raced.len == 0:
+    return enterStandby
+
+proc abandonStallDrain(client: TorrentClient, expired = false) =
+  if client.stallUntil.ticks == 0: return
+  client.stallUntil = default(MonoTime)
+  if expired:
+    # A caller polling continuously cannot extend a drain forever. Give
+    # every source a fresh turn before considering another attempt.
+    for p in client.activePeers: p.silentTurns = 0
+  if client.state == csDownloading and client.pieceMgr != nil:
+    client.refillPeerQueues()
+
+proc tryYieldStalledDownload*(client: TorrentClient, expectedReceived: int64): bool =
+  ## Call under mtx only when another transfer needs the slot and there
+  ## has been no payload progress for at least 180 seconds. Pass the last
+  ## observed payloadBytesReceived. True confirms standby. On false retain
+  ## the slot and retry on the next queue tick. Repeatedly silent sources
+  ## may finish outstanding work for up to 45 seconds without new requests.
+  ## A new grant, payload progress or expiry restores ordinary scheduling.
+  if client == nil: return false
+  if client.discoveryStandby:
+    return client.state == csDownloading and expectedReceived == client.payloadBytesReceived
+  let now = getMonoTime()
+  if client.stallUntil.ticks != 0:
+    if now >= client.stallUntil or expectedReceived != client.stallReceived:
+      client.abandonStallDrain(expired = now >= client.stallUntil)
+      return false
+  case client.stallDecision(expectedReceived)
+  of keepDownloading:
+    client.abandonStallDrain()
+  of drainSilentPeers:
+    if client.stallUntil.ticks == 0:
+      client.stallUntil = now + StallDrainWindow
+      client.stallReceived = expectedReceived
+  of enterStandby:
+    client.stallUntil = default(MonoTime)
+    client.discoveryStandby = true
+    return true
+
+proc refillAfterStandby(client: TorrentClient) =
+  # A new grant may cover the very same block as the oldest silent peer.
+  # Give fresh sources first pick before allowing the ordinary retry pass.
+  # Keep the existing stream, share mode and endgame dispatchers intact.
+  if not client.playback.window.active and not client.config.shareMode and
+      not (client.config.enableRacing and client.inEndgame):
+    var retrying = false
+    for p in client.activePeers:
+      if p.silentTurns >= SilentTurnLimit:
+        retrying = true
+        break
+    if retrying:
+      for p in client.activePeers:
+        if p.silentTurns < SilentTurnLimit and client.readyDownloadSource(p):
+          client.requestBlocks(p)
+  client.refillPeerQueues()
+
+proc setDownloadStandby*(client: TorrentClient, enabled: bool, expectedReceived = -1'i64): bool =
+  ## Called before start or under mtx. A scheduler may yield a slot only
+  ## after this succeeds. Never cancel an active request for a queue change.
+  ## Passing the most recent payloadBytesReceived rejects stale idle
+  ## samples. Disabling standby resumes both peer and HTTP downloads.
+  if client.state in {csStopping, csStopped}: return false
+  if not enabled: client.abandonStallDrain()
+  if client.discoveryStandby == enabled: return true
+  if enabled:
+    if client.state notin {csIdle, csDownloading} or client.webSeedPiece != 0 or
+        (expectedReceived >= 0 and client.payloadBytesReceived != expectedReceived):
+      return false
+    if client.state == csDownloading:
+      if client.disk != nil and client.storagePressure >= 1: return false
+      for p in client.activePeers:
+        if client.readyDownloadSource(p): return false
+    client.stallUntil = default(MonoTime)
+    client.discoveryStandby = true
+  else:
+    client.discoveryStandby = false
+    if client.state == csDownloading:
+      if client.pieceMgr != nil: client.refillAfterStandby()
+      if client.webSeedWake != nil: client.webSeedWake.set()
+      client.wakeScheduler()
+  true
 
 proc resumePartialWaiters(client: TorrentClient) =
   # A full disk queue makes every request target zero. Keep the waiters
@@ -5245,6 +5381,12 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     if evt.extName != UtMetadataName and
         (evt.extName != UtPexName or not client.acceptsFinalExtension(client.peers[key], UtPexName)): return
   let firstAvailability = not client.peers[key].availabilityKnown
+  # A malformed announcement cannot establish availability or confirm a
+  # restored inventory. Only a complete report replaces reconnect hints.
+  if evt.kind == pekHave and client.pieceMgr != nil and
+      evt.haveIndex.int >= client.pieceMgr.totalPieces: return
+  if evt.kind in {pekHaveAll, pekHaveNone, pekBitfield}:
+    client.peers[key].availabilityInherited = false
   if evt.kind in {pekHave, pekHaveAll, pekHaveNone, pekBitfield}:
     client.peers[key].availabilityKnown = true
   if client.pieceMgr == nil and
@@ -5277,6 +5419,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       if peer.remotePeerId == snap.remotePeerId and peer.requestedSwarm == client.swarmHash(snap.swarm):
         btDebug "[UTP-RECON] Successfully upgraded ", key, " to uTP — restoring state"
         if snap.pendingHaveAll or snap.peerBitfield.len > 0:
+          peer.availabilityInherited = true
           peer.pendingHaveAll = snap.pendingHaveAll
           peer.peerBitfield = snap.peerBitfield
           if client.pieceMgr != nil:
@@ -5472,9 +5615,14 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       if peer.peerChoking:
         peer.noteTransition(ptDownloadOpen)
         peer.unchokedAt = peer.requestClock(epochTime())
+        # A new grant can unlock requests rejected while choked. A
+        # duplicate UNCHOKE cannot bypass our reject or timeout backoff.
+        peer.requestRetryAt = 0
+        peer.silentTurns = 0
       peer.peerChoking = false
-      peer.requestRetryAt = 0
       client.requestBlocks(peer)
+      if client.stallUntil.ticks != 0 and peer.silentTurns == 0 and client.readyDownloadSource(peer):
+        client.abandonStallDrain()
 
   of pekInterested:
     let peer = client.peers[key]
@@ -5484,6 +5632,8 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     if peer.amChoking:
       client.refillUploads()
       if peer.amChoking: client.considerReciprocity(peer)
+    if peer.peerSupportsFastExt and client.state == csSeeding:
+      client.suggestScarcePiece(peer, getMonoTime().ticks.float / 1e9)
 
   of pekNotInterested:
     let peer = client.peers[key]
@@ -5591,6 +5741,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
     # Measure response before local dispatch delay, but restart the
     # silence timeout only once the inbox is making progress again.
     peer.requestProgressAt = peer.requestClock(handledAt)
+    peer.silentTurns = 0
     peer.recordDownloadWait(evt.blockBudgetWait)
     client.peerBlockBytes += evt.blockData.len
     var drained: seq[PeerConn]
@@ -5601,6 +5752,7 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       elif not candidate:
         await client.commitPiece(pi, key)
     client.refillAfterBlock(peer, drained, previous, previousExtra)
+    if client.stallUntil.ticks != 0: client.abandonStallDrain()
 
   of pekRequest:
     # Peer requests a block from us
@@ -5874,6 +6026,11 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       let peer = client.peers[key]
       if peer.allowedFastSet.len < MaxAllowedFastPieces and evt.haveIndex notin peer.allowedFastSet:
         peer.allowedFastSet.add(evt.haveIndex)
+        if peer.silentTurns > 0 and peer.peerChoking and client.pieceMgr != nil:
+          let pi = evt.haveIndex.int
+          if pi < client.pieceMgr.totalPieces and client.isSelectedPiece(pi) and
+              hasPiece(peer.peerBitfield, pi) and client.pieceMgr.pieces[pi].state in {psPartial, psEmpty}:
+            peer.silentTurns = 0
       if peer.peerChoking:
         client.requestBlocks(peer)
 
@@ -6902,6 +7059,10 @@ proc refreshRequests(client: TorrentClient, now: float) =
   # Called with mtx held. The live queues and race tracker cover all peer
   # requests. HTTP reservations have their own timeout and cleanup path.
   if client.state notin {csDownloading, csSeeding}: return
+  if client.stallUntil.ticks != 0:
+    let expired = getMonoTime() >= client.stallUntil
+    if expired or client.stallDecision(client.stallReceived) == keepDownloading:
+      client.abandonStallDrain(expired)
   if client.config.superSeeding: client.refreshSeedOffers()
   if client.config.shareMode: client.refreshShare(now)
   if client.config.enableTrackerExchange: client.refreshExchange(now)
@@ -6947,6 +7108,7 @@ proc refreshRequests(client: TorrentClient, now: float) =
       refill = true
     elif p.requestClock(now) - p.requestProgressAt >= StaleRequestTimeoutSec:
       client.recordPeer(key, "Block requests timed out", p.connGeneration)
+      if not p.localReadPaused and p.silentTurns < SilentTurnLimit: inc p.silentTurns
       p.recordRequestFailure(timeout = true)
       p.reduceRequestDepth(client.networkTarget(p))
       discard client.releaseRequests(p, key, cancel = true)
@@ -7991,7 +8153,7 @@ proc utpAcceptLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
       unlock(client.mtx)
 
 proc reserveWebPiece(client: TorrentClient): int =
-  if client.config.shareMode or not client.needsBlocks: return -1
+  if client.discoveryStandby or client.config.shareMode or not client.needsBlocks: return -1
   # Skip the verified prefix only once per priority and disk generation.
   # Never advance past a busy piece. A peer can return its blocks at any
   # time, including on disconnect or a failed hash check.
@@ -8154,6 +8316,7 @@ proc downloadWebPiece(client: TorrentClient, ws: WebSeed,
         client.webSeedOwner = ws
         client.webSeedActiveUrl = ws.url
         ws.state = wssDownloading
+        if client.stallUntil.ticks != 0: client.abandonStallDrain()
   finally:
     unlock(client.mtx)
   if pi < 0: return false
@@ -8295,7 +8458,7 @@ proc webSeedLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
     if not downloadedAny:
       await lock(client.mtx)
       if client.webSeedPiece == 0: client.closeWebSeed()
-      let idle = client.state == csSeeding or
+      let idle = client.discoveryStandby or client.state == csSeeding or
         (client.pieceMgr != nil and not client.needsBlocks)
       unlock(client.mtx)
       if client.state notin {csDownloading, csSeeding}: return

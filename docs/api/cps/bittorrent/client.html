@@ -228,6 +228,14 @@
   targetRequests*, pendingRequests*: int
   sampleRequests*, sampledPieces*, sampleSpacing*: int
   duplicateBytes*, sampledBytes*: int64">RequestStats</a></li>
+<li><a class="reference" href="#SeedStats" title="SeedStats = object
+  sampled*, accepting*, diskPressure*, writerPressure*, usableWebSeed*: bool
+  connected*, incoming*, connecting*, maxPeers*, knownPeers*, observedCopies*: int
+  usefulPeers*, readyPeers*: int
+  retryPeers*: int           ## Ready grants that have repeatedly timed out without delivering a block.
+  interested*, waiting*, granted*, pending*, paced*, diskReads*, slotLimit*: int
+  uploadLimit*: float
+  recent*, scarce*, contribution*: int">SeedStats</a></li>
 <li><a class="reference" href="#TorrentClient" title="TorrentClient = ref object
   config*: ClientConfig
   metainfo*: TorrentMetainfo
@@ -347,6 +355,7 @@
 <li><a class="reference" href="#MinPeers" title="MinPeers = 20">MinPeers</a></li>
 <li><a class="reference" href="#PeerBackoffSec" title="PeerBackoffSec = 60.0">PeerBackoffSec</a></li>
 <li><a class="reference" href="#ReannounceIntervalMs" title="ReannounceIntervalMs = 20000">ReannounceIntervalMs</a></li>
+<li><a class="reference" href="#SeedReceiptSeconds" title="SeedReceiptSeconds = 10.0">SeedReceiptSeconds</a></li>
 <li><a class="reference" href="#StaleRequestTimeoutSec" title="StaleRequestTimeoutSec = 30.0">StaleRequestTimeoutSec</a></li>
 <li><a class="reference" href="#UnchokeIntervalMs" title="UnchokeIntervalMs = 10000">UnchokeIntervalMs</a></li>
 <li><a class="reference" href="#UtpReconnectCooldownSec" title="UtpReconnectCooldownSec = 300.0">UtpReconnectCooldownSec</a></li>
@@ -453,6 +462,10 @@
 </ul>
 <ul class="simple nested-toc-section">includeWebHistory
   <li><a class="reference" href="#includeWebHistory%2Cseq%5BPeerRecord%5D%2CopenArray%5BPeerRecord%5D" title="includeWebHistory(events: var seq[PeerRecord]; older: openArray[PeerRecord])">includeWebHistory(events: var seq[PeerRecord]; older: openArray[PeerRecord])</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">inDownloadStandby
+  <li><a class="reference" href="#inDownloadStandby%2CTorrentClient" title="inDownloadStandby(client: TorrentClient): bool">inDownloadStandby(client: TorrentClient): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">join
@@ -639,6 +652,16 @@
     DhtScrape]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">seedStats
+  <li><a class="reference" href="#seedStats%2CTorrentClient" title="seedStats(client: TorrentClient; now = epochTime()): SeedStats">seedStats(client: TorrentClient; now = epochTime()): SeedStats</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">setDownloadStandby
+  <li><a class="reference" href="#setDownloadStandby%2CTorrentClient%2Cbool%2Cint64" title="setDownloadStandby(client: TorrentClient; enabled: bool;
+                   expectedReceived = -1'i64): bool">setDownloadStandby(client: TorrentClient; enabled: bool;
+                   expectedReceived = -1'i64): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">setFilePriorities
   <li><a class="reference" href="#setFilePriorities%2CTorrentClient%2Cseq%5Bstring%5D" title="setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture">setFilePriorities(client: TorrentClient; priorities: seq[string]): CpsVoidFuture</a></li>
 
@@ -713,6 +736,10 @@
 </ul>
 <ul class="simple nested-toc-section">trackerTiers
   <li><a class="reference" href="#trackerTiers%2CTorrentClient" title="trackerTiers(client: TorrentClient): seq[seq[string]]">trackerTiers(client: TorrentClient): seq[seq[string]]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">tryYieldStalledDownload
+  <li><a class="reference" href="#tryYieldStalledDownload%2CTorrentClient%2Cint64" title="tryYieldStalledDownload(client: TorrentClient; expectedReceived: int64): bool">tryYieldStalledDownload(client: TorrentClient; expectedReceived: int64): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">unchokedPeerCount
@@ -815,7 +842,7 @@
 <li>Share mode acquires one rare, selected piece with sufficient peer demand and earns further pieces through uploaded bytes. It bypasses web seeds, racing and playback order, and does not guarantee a complete download.</li>
 <li>Tracker exchange negotiates BEP 28 only on confirmed public torrents. Peer suggestions stay in memory, require public routes and a successful announce before forwarding. Explicit tracker lists disallow additions.</li>
 </ul>
-Private disk queue. Included by client.nim. All scheduling and statistics live on the torrent executor. Only immutable piece inputs, the stop signal and the exclusively held storage handles cross into the blocking pool.Optional per-session resources. The blocking pool receives immutable inputs only. No pool worker parks waiting for a disk scheduling permit.User-edited tracker tiers and BEP 28 exchange are distinct sources. Never promote a peer-supplied URL to trusted metainfo or to a saved override.Per-source transport hints. Neither a missing flags string nor one introducer's withdrawal negates a different introducer's evidence.Peer policy, shared by discovery, dial and inbound admission. Only the client's executor mutates policy or the bounded history.A trackerless public seed needs live BEP 11 contacts to discover a new downloader between DHT searches. BEP 33 noseed is an optional preference for lookup replies, independent of announcing ourselves as a seed.Per-torrent contact history stays with the client executor. The blocking worker receives a detached, bounded snapshot and never visits peer state.Synchronous controls. Call from the client's executor under client.mtx. Retired peers still deliver pekDisconnected for cleanup of reservations, connection slots, the availability map and the active request windows.A BEP 5 bucket deliberately keeps its healthy members. Successful responses from other endpoints are useful for BEP 51 but must not displace those members, change the routing bounds or enter the cache. All operations here run under dhtSpinLock.BEP 5 PORT exchange. The peer event loop never performs UDP I/O or waits for a slot. One service worker confirms candidates before routing.Optional BEP 16 distribution and libtorrent-style selective sharing. All mutations run with the client mutex held.Included by client.nim after finishPiece. Ordinary peer processing never holds the client lock while waiting for a background hash, read or write. Recheck and selection changes explicitly fence outstanding I/O under the lock before taking exclusive ownership of the file handles.A single executor owns the live tracker set. Announce and scrape share a route lifetime, but use independent permits, requests and response clocks.Shared, bounded KRPC rounds. Each client owns only its current shortlist and tokens. A new round rejoins the same FIFO as every other torrent.Explicit BEP 44 and 51 requests share the active service's endpoint, FIFO permits, transaction matching, round deadlines and stop signal.KRPC responder. Only the socket's single drain task calls these helpers. Network I/O is outside the routing and storage lock.Service lifecycle. A torrent owns its stop signal, peer queue and lookup timers. The last departure joins the shared receiver before permitting a fresh subscription to replace the transport.An optional subscriber to the normal service. No background crawl, additional socket or parallel lookup graph. Calls use the same permit queue and per-endpoint cooldowns as explicit sampling.Per-torrent unchoking. Everything here runs under the torrent lock. Decisions enqueue messages, but never wait for the peer or a rate token.Shared BEP 14 subscriptions and announcements. All mutations run on the client's executor. The reactor only appends raw datagrams.Exact-source bootstrap runs before anything advertises the info hash. A cached transfer keeps its manager, priorities, and storage identity.BEP 9 x.pe endpoints go through the ordinary candidate queue and dial limits. They are hints for initial discovery, never tracker authorization.</p>
+Private disk queue. Included by client.nim. All scheduling and statistics live on the torrent executor. Only immutable piece inputs, the stop signal and the exclusively held storage handles cross into the blocking pool.Optional per-session resources. The blocking pool receives immutable inputs only. No pool worker parks waiting for a disk scheduling permit.User-edited tracker tiers and BEP 28 exchange are distinct sources. Never promote a peer-supplied URL to trusted metainfo or to a saved override.Per-source transport hints. Neither a missing flags string nor one introducer's withdrawal negates a different introducer's evidence.Peer policy, shared by discovery, dial and inbound admission. Only the client's executor mutates policy or the bounded history.A trackerless public seed needs live BEP 11 contacts to discover a new downloader between DHT searches. BEP 33 noseed is an optional preference for lookup replies, independent of announcing ourselves as a seed.Per-torrent contact history stays with the client executor. The blocking worker receives a detached, bounded snapshot and never visits peer state.Synchronous controls. Call from the client's executor under client.mtx. Retired peers still deliver pekDisconnected for cleanup of reservations, connection slots, the availability map and the active request windows.A BEP 5 bucket deliberately keeps its healthy members. Successful responses from other endpoints are useful for BEP 51 but must not displace those members, change the routing bounds or enter the cache. All operations here run under dhtSpinLock.BEP 5 PORT exchange. The peer event loop never performs UDP I/O or waits for a slot. One service worker confirms candidates before routing.Optional BEP 16 distribution and libtorrent-style selective sharing. All mutations run with the client mutex held.Live seeding signals. All routines run under the torrent lock. The snapshot contains no endpoints, raw bitfields, peer IDs or tracker data.Included by client.nim after finishPiece. Ordinary peer processing never holds the client lock while waiting for a background hash, read or write. Recheck and selection changes explicitly fence outstanding I/O under the lock before taking exclusive ownership of the file handles.A single executor owns the live tracker set. Announce and scrape share a route lifetime, but use independent permits, requests and response clocks.Shared, bounded KRPC rounds. Each client owns only its current shortlist and tokens. A new round rejoins the same FIFO as every other torrent.Explicit BEP 44 and 51 requests share the active service's endpoint, FIFO permits, transaction matching, round deadlines and stop signal.KRPC responder. Only the socket's single drain task calls these helpers. Network I/O is outside the routing and storage lock.Service lifecycle. A torrent owns its stop signal, peer queue and lookup timers. The last departure joins the shared receiver before permitting a fresh subscription to replace the transport.An optional subscriber to the normal service. No background crawl, additional socket or parallel lookup graph. Calls use the same permit queue and per-endpoint cooldowns as explicit sampling.Per-torrent unchoking. Everything here runs under the torrent lock. Decisions enqueue messages, but never wait for the peer or a rate token.Shared BEP 14 subscriptions and announcements. All mutations run on the client's executor. The reactor only appends raw datagrams.Exact-source bootstrap runs before anything advertises the info hash. A cached transfer keeps its manager, priorities, and storage identity.BEP 9 x.pe endpoints go through the ordinary candidate queue and dial limits. They are hints for initial discovery, never tracker authorization.</p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
@@ -1163,6 +1190,21 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 
   </dd>
 </div>
+<div id="SeedStats">
+  <dt><pre><a href="client.html#SeedStats"><span class="Identifier">SeedStats</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">sampled</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">accepting</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">diskPressure</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">writerPressure</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">usableWebSeed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">connected</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">incoming</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">connecting</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">maxPeers</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">knownPeers</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">observedCopies</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">usefulPeers</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">readyPeers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">retryPeers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>           <span class="Comment">## Ready grants that have repeatedly timed out without delivering a block.</span>
+  <span class="Identifier">interested</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">waiting</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">granted</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">pending</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">paced</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">diskReads</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">slotLimit</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">uploadLimit</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
+  <span class="Identifier">recent</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">scarce</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">contribution</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <dd>
+
+    observedCopies counts distinct live peer IDs explicitly advertising every piece. It excludes ourselves, absent IDs and unconfirmed cached availability. Peer reports cannot establish physical independence.
+
+  </dd>
+</div>
 <div id="TorrentClient">
   <dt><pre><a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a> <span class="Other">=</span> <span class="Keyword">ref</span> <span class="Keyword">object</span>
   <span class="Identifier">config</span><span class="Operator">*</span><span class="Other">:</span> <a href="client.html#ClientConfig"><span class="Identifier">ClientConfig</span></a>
@@ -1424,6 +1466,14 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Initial retry delay after tracker failure
+
+  </dd>
+</div>
+<div id="SeedReceiptSeconds">
+  <dt><pre><a href="client.html#SeedReceiptSeconds"><span class="Identifier">SeedReceiptSeconds</span></a> <span class="Other">=</span> <span class="FloatNumber">10.0</span></pre></dt>
+  <dd>
+
+    Last successful PIECE write per live receiver.
 
   </dd>
 </div>
@@ -1733,6 +1783,18 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 </div>
 
 </div>
+<div id="inDownloadStandby-procs-all">
+  <div id="inDownloadStandby,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#inDownloadStandby%2CTorrentClient"><span class="Identifier">inDownloadStandby</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    True while peer discovery and uploads continue but the scheduler has suspended new block requests and HTTP seed reads. Read under mtx.
+
+  </dd>
+</div>
+
+</div>
 <div id="join-procs-all">
   <div id="join,LsdDispatcher">
   <dt><pre><span class="Keyword">proc</span> <a href="#join%2CLsdDispatcher"><span class="Identifier">join</span></a><span class="Other">(</span><span class="Identifier">dispatcher</span><span class="Other">:</span> <a href="client.html#LsdDispatcher"><span class="Identifier">LsdDispatcher</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span>
@@ -1949,7 +2011,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 <div id="peerScheduling-procs-all">
   <div id="peerScheduling,TorrentClient,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#peerScheduling%2CTorrentClient%2CPeerConn"><span class="Identifier">peerScheduling</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <a href="peer.html#PeerSchedulingStats"><span class="Identifier">PeerSchedulingStats</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Read under client.mtx. The effective target is zero when the peer cannot currently serve the selection. Outstanding work may outlive a lower limit while its responses drain.
@@ -2110,7 +2172,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 <div id="requestStats-procs-all">
   <div id="requestStats,TorrentClient">
   <dt><pre><span class="Keyword">proc</span> <a href="#requestStats%2CTorrentClient"><span class="Identifier">requestStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#RequestStats"><span class="Identifier">RequestStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Read under mtx. sampledBytes is the subset of valid duplicate block payload attributable to deliberate samples, whichever response won.
@@ -2122,7 +2184,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 <div id="requestTarget-procs-all">
   <div id="requestTarget,TorrentClient,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#requestTarget%2CTorrentClient%2CPeerConn"><span class="Identifier">requestTarget</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Effective request ceiling. Let outstanding requests drain on a decrease. A full disk queue stops new requests.
@@ -2217,6 +2279,32 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Estimate one public swarm before joining it. Supply the verified second routing key for a hybrid. Call on the service executor. The caller must exclude private hashes. Zero responses means no BEP 33 estimate, even when ordinary get_peers replies supply an observed contact count. An optional nonblocking onUpdate receives interim estimates. Cancellation releases only this lookup. A disabled or proxied DHT returns no data without bootstrapping.
+
+  </dd>
+</div>
+
+</div>
+<div id="seedStats-procs-all">
+  <div id="seedStats,TorrentClient">
+  <dt><pre><span class="Keyword">proc</span> <a href="#seedStats%2CTorrentClient"><span class="Identifier">seedStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <a href="client.html#SeedStats"><span class="Identifier">SeedStats</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Hold client.mtx. One bounded observation per connection, independent of torrent size. No rescans of availability maps or inspector histories. readyPeers includes work already in flight. While parked, repeatedly silent grants count only in retryPeers until a new grant arrives.
+
+  </dd>
+</div>
+
+</div>
+<div id="setDownloadStandby-procs-all">
+  <div id="setDownloadStandby,TorrentClient,bool,int64">
+  <dt><pre><span class="Keyword">proc</span> <a href="#setDownloadStandby%2CTorrentClient%2Cbool%2Cint64"><span class="Identifier">setDownloadStandby</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">enabled</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">;</span>
+                        <span class="Identifier">expectedReceived</span> <span class="Other">=</span> <span class="DecNumber">-1'i64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called before start or under mtx. A scheduler may yield a slot only after this succeeds. Never cancel an active request for a queue change. Passing the most recent payloadBytesReceived rejects stale idle samples. Disabling standby resumes both peer and HTTP downloads.
 
   </dd>
 </div>
@@ -2441,6 +2529,19 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Configured trackers in tier order, excluding untrusted peer suggestions. As with other client state, read on the owning executor.
+
+  </dd>
+</div>
+
+</div>
+<div id="tryYieldStalledDownload-procs-all">
+  <div id="tryYieldStalledDownload,TorrentClient,int64">
+  <dt><pre><span class="Keyword">proc</span> <a href="#tryYieldStalledDownload%2CTorrentClient%2Cint64"><span class="Identifier">tryYieldStalledDownload</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">expectedReceived</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Call under mtx only when another transfer needs the slot and there has been no payload progress for at least 180 seconds. Pass the last observed payloadBytesReceived. True confirms standby. On false retain the slot and retry on the next queue tick. Repeatedly silent sources may finish outstanding work for up to 45 seconds without new requests. A new grant, payload progress or expiry restores ordinary scheduling.
 
   </dd>
 </div>

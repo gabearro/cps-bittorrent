@@ -1876,6 +1876,10 @@
 <li><a class="reference external"
           data-doc-search-tag="holepunch: const IncomingConnectGraceSec" href="cps/bittorrent/holepunch.html#IncomingConnectGraceSec">holepunch: const IncomingConnectGraceSec</a></li>
           </ul></dd>
+<dt><a name="inDownloadStandby" href="#inDownloadStandby"><span>inDownloadStandby:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc inDownloadStandby(client: TorrentClient): bool" href="cps/bittorrent/client.html#inDownloadStandby%2CTorrentClient">client: proc inDownloadStandby(client: TorrentClient): bool</a></li>
+          </ul></dd>
 <dt><a name="inEndgame" href="#inEndgame"><span>inEndgame:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="pieces: proc inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool" href="cps/bittorrent/pieces.html#inEndgame%2CPieceManager%2Cseq%5Bbool%5D">pieces: proc inEndgame(pm: PieceManager; wanted: seq[bool] = @[]): bool</a></li>
@@ -4014,9 +4018,21 @@
 <li><a class="reference external"
           data-doc-search-tag="tracker: object ScrapeInfo" href="cps/bittorrent/tracker.html#ScrapeInfo">tracker: object ScrapeInfo</a></li>
           </ul></dd>
+<dt><a name="SeedReceiptSeconds" href="#SeedReceiptSeconds"><span>SeedReceiptSeconds:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: const SeedReceiptSeconds" href="cps/bittorrent/client.html#SeedReceiptSeconds">client: const SeedReceiptSeconds</a></li>
+          </ul></dd>
 <dt><a name="SeedSourceKind" href="#SeedSourceKind"><span>SeedSourceKind:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="storage: enum SeedSourceKind" href="cps/bittorrent/storage.html#SeedSourceKind">storage: enum SeedSourceKind</a></li>
+          </ul></dd>
+<dt><a name="SeedStats" href="#SeedStats"><span>SeedStats:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: object SeedStats" href="cps/bittorrent/client.html#SeedStats">client: object SeedStats</a></li>
+          </ul></dd>
+<dt><a name="seedStats" href="#seedStats"><span>seedStats:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc seedStats(client: TorrentClient; now = epochTime()): SeedStats" href="cps/bittorrent/client.html#seedStats%2CTorrentClient">client: proc seedStats(client: TorrentClient; now = epochTime()): SeedStats</a></li>
           </ul></dd>
 <dt><a name="selectForRequests" href="#selectForRequests"><span>selectForRequests:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4125,6 +4141,12 @@
 <dt><a name="seqNrAfter" href="#seqNrAfter"><span>seqNrAfter:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="utp: proc seqNrAfter(a, b: uint16): bool" href="cps/bittorrent/utp.html#seqNrAfter%2Cuint16%2Cuint16">utp: proc seqNrAfter(a, b: uint16): bool</a></li>
+          </ul></dd>
+<dt><a name="setDownloadStandby" href="#setDownloadStandby"><span>setDownloadStandby:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc setDownloadStandby(client: TorrentClient; enabled: bool;
+                   expectedReceived = -1'i64): bool" href="cps/bittorrent/client.html#setDownloadStandby%2CTorrentClient%2Cbool%2Cint64">client: proc setDownloadStandby(client: TorrentClient; enabled: bool;
+                   expectedReceived = -1'i64): bool</a></li>
           </ul></dd>
 <dt><a name="setFastExtensionBit" href="#setFastExtensionBit"><span>setFastExtensionBit:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4576,6 +4598,10 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: proc tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool" href="cps/bittorrent/peer.html#tryQueueHashes%2CPeerConn%2CHashRequest%2Csinkstring">peer: proc tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool</a></li>
           </ul></dd>
+<dt><a name="tryYieldStalledDownload" href="#tryYieldStalledDownload"><span>tryYieldStalledDownload:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="client: proc tryYieldStalledDownload(client: TorrentClient; expectedReceived: int64): bool" href="cps/bittorrent/client.html#tryYieldStalledDownload%2CTorrentClient%2Cint64">client: proc tryYieldStalledDownload(client: TorrentClient; expectedReceived: int64): bool</a></li>
+          </ul></dd>
 <dt><a name="udpAnnounce" href="#udpAnnounce"><span>udpAnnounce:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="tracker: proc udpAnnounce(announceUrl: string; params: AnnounceParams;
@@ -4659,6 +4685,12 @@
 <dt><a name="UploadBudget" href="#UploadBudget"><span>UploadBudget:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: type UploadBudget" href="cps/bittorrent/peer.html#UploadBudget">peer: type UploadBudget</a></li>
+          </ul></dd>
+<dt><a name="uploadDemand" href="#uploadDemand"><span>uploadDemand:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,
+                                    paced: bool]" href="cps/bittorrent/peer.html#uploadDemand%2CPeerConn">peer: proc uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,
+                                    paced: bool]</a></li>
           </ul></dd>
 <dt><a name="UploadHistory" href="#UploadHistory"><span>UploadHistory:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"

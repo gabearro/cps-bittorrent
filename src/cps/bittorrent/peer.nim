@@ -171,6 +171,9 @@ type
     dryRounds*: int
     sampled*: bool             ## This stretch of interest has had a chance to request.
     retrying*: bool            ## A legacy request needs a new grant after local overload.
+    suggestedAt*: float        ## Last search for an outgoing Fast suggestion.
+    suggestedPiece*: int       ## Piece index plus one, zero before the first suggestion.
+    suggestionCursor*: int     ## Next bounded range to search on this connection.
 
   UploadSlot = object
     index, offset, length: uint32
@@ -251,6 +254,7 @@ type
     wasConnected*: bool       ## Client moved this slot from half-open to active
     slotRotated*: bool        ## Local replacement of a stale peer is not an IP failure
     slotDraining*: bool       ## Finish outstanding payloads before yielding a reduced connection slot
+    silentTurns*: uint8       ## Consecutive silent request windows on the current download grant
     closedByPolicy*: bool     ## A later unban must not turn a local close into a failed dial
     inbound*: bool            ## Accepted this transport locally, including via BEP 55
     transport*: TransportKind
@@ -319,6 +323,7 @@ type
     handledExtHandshake*: bool    ## Received and processed a BEP 10 handshake
     peerShareMode*: bool          ## A selective uploader is not a potential full download.
     availabilityKnown*: bool     ## Received a bitfield, availability shorthand or HAVE.
+    availabilityInherited*: bool ## Reconnect still relies on an earlier transport's inventory.
     superSeedHidden*: bool       ## This connection started with an empty availability map.
     superSeedOffer*: int         ## The one advertised piece plus one, or zero when waiting.
     sentShareModeId*: uint8      ## Last negotiated share_mode ID acknowledged on this connection.
@@ -919,6 +924,28 @@ proc hasPendingUpload*(peer: PeerConn): bool =
   withSpinLock(peer.uploadLock):
     result = peer.uploads.len != 0 or peer.queuedHashBytes > 0 or
       peer.charge[Upload] != nil or peer.writingPayload.load(moRelaxed)
+
+proc uploadDemand*(peer: PeerConn): tuple[queued, delivered: int, sentAt: float, paced: bool] =
+  ## Live PIECE requests only. Negative indices mean no such block. Unlike
+  ## uploadStatus, this snapshot is suitable for the regular swarm sample.
+  ## Control messages, hash replies and cancelled blocks never create demand.
+  result.queued = -1
+  result.delivered = -1
+  withSpinLock(peer.uploadLock):
+    if peer.writingBlock.length > 0:
+      result.queued = peer.writingBlock.index.int
+    else:
+      for slot in peer.uploads:
+        if not slot.cancelled:
+          result.queued = slot.index.int
+          break
+      result.paced = peer.charge[Upload] != nil and peer.chargingPiece and
+        peer.uploads.len > 0 and not peer.uploads.peekFirst().cancelled
+    let log {.cursor.} = peer.receipts
+    if log != nil and log.count > 0:
+      let last = log.recent[((log.count - 1) mod RecentPeerBlockCount).int]
+      result.delivered = last.piece.int
+      result.sentAt = last.finishedAt
 
 proc reserveBytes(peer: PeerConn, length: int): bool =
   # Both piece and BEP 52 responses count against the torrent-wide bound.

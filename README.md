@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.5"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.2.0"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -154,9 +154,10 @@ client. A zero-initialized `ClientConfig()` leaves many features off.
 | Scheduling | Block racing with up to three sources per block. Adaptive upload slots. Super-seeding and share mode off. |
 | Verification | Optimistic verification and the disk pipeline off. Providing `sharedDisk` enables the pipeline. |
 
-Swell supplies its own configuration. For example, a fresh app
-requests 50 peers per transfer and enables the disk pipeline and optimistic
-verification. See its [bridge](https://github.com/gabearro/Swell/blob/master/examples/gui/torrent/bridge.nim)
+Swell supplies its own configuration. A new library requests up to 100 peers
+per transfer, admits four downloads at a time and uses 100% of any configured
+speed limits. Swell also enables the disk pipeline and optimistic verification.
+See its [bridge](https://github.com/gabearro/Swell/blob/master/examples/gui/torrent/bridge.nim)
 for the settings applied to each client.
 
 ## Network routes
@@ -577,10 +578,38 @@ To diagnose low utilization, read [`client.uploadScheduling()`](docs/development
 under `client.mtx`. It reports the last decision, including peers sending
 payload, waiting for local work, holding idle grants and waiting for a turn.
 
+For current upload demand, call `client.seedStats()` under the same lock.
+The result includes interested, granted and waiting receivers, recent
+service, disk and writer pressure, and a contribution estimate. The score
+uses the fraction of demand served and the rarity of the last piece sent
+to each receiver in the last ten seconds. `observedCopies` counts distinct
+live peer IDs advertising every piece. This excludes the local client,
+partial peers and tracker estimates. Peer reports cannot establish physical
+independence. Use `knownPeers` to distinguish missing observations from zero
+reported copies.
+
 Share mode uses a target upload ratio of three by default. Set
 `shareModeTarget` to an integer of at least two. Restore prior payload
 totals through `shareModeDownloaded` and `shareModeUploaded` so restarting
 a client preserves the budget.
+
+### Yield a download slot
+
+A queue manager can call `client.setDownloadStandby(true)` before start or
+under `client.mtx`. Standby keeps discovery, metadata exchange and uploads
+available while suppressing new peer and web-seed payload requests. Pass the
+latest `payloadBytesReceived` as `expectedReceived` when acting on an idle
+sample. Release the slot only after the method returns true. Check
+`client.inDownloadStandby` under the lock and reserve a slot before calling
+`client.setDownloadStandby(false)` to resume.
+
+If another download is waiting and no payload has arrived for at least
+180 seconds, compare `seedStats().readyPeers` with `retryPeers`. When all
+ready peers repeatedly time out, call `client.tryYieldStalledDownload(expectedReceived)`
+under the lock. A false return keeps the slot reserved. Poll again on the
+next queue tick. Outstanding requests get up to 45 seconds to drain without
+refilling. Progress, a fresh source or expiry restores ordinary scheduling.
+Call `setDownloadStandby(false)` if the queue no longer needs the slot.
 
 ## File selection and verification
 
@@ -861,12 +890,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.5` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.2.0` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.5` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.0` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.5` produces the prefix `-NC1150-`. The prefix alone cannot distinguish
+`1.2.0` produces the prefix `-NC1200-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -1185,6 +1214,7 @@ nim c -d:release -o:/tmp/cps-bitfield -r benchmarks/verified_bitfield.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-cache -r benchmarks/cache_reuse.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-resume -r benchmarks/fast_resume.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-storage -r benchmarks/storage_responsiveness.nim
+nim c --mm:atomicArc -d:release -o:/tmp/cps-shared-writes -r benchmarks/shared_writes.nim
 ```
 
 The allocation benchmark compares lazy and eagerly populated block tables
@@ -1193,9 +1223,13 @@ and measures retained memory across interrupted partial pieces. The
 the shared upload cache. Its byte counts model storage demand without
 accessing a drive. The resume benchmark times initial, unchanged and
 modified-file scans. The storage benchmark times disk commits while
-sampling a 1 ms timer. Pass a directory as the last argument to either
-disk benchmark to test a specific volume. Each uses a fresh temporary
-directory and removes it when done.
+sampling a 1 ms timer. The [shared writes benchmark](benchmarks/shared_writes.nim)
+compares one and two writers over four simultaneous transfers. It reports
+the median time for all four and for the three behind a write spanning
+128 files, with ordinary batches for comparison. Each trial checks the
+bytes read back. The resume, storage and shared writes benchmarks accept
+a directory as the last argument to test a specific volume. Each uses a
+fresh temporary directory and removes it when done.
 
 ### Progress under load
 

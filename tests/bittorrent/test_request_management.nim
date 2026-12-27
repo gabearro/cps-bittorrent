@@ -43,6 +43,36 @@ proc deliver(client: TorrentClient, peer: PeerConn, evt: sink PeerEvent) =
 
 discard getEventLoop()
 
+block discoveryStandby:
+  let client = fixture(count = 4)
+  let peer = client.testPeer()
+  peer.peerChoking = true
+  peer.amInterested = true
+  peer.interestCandidate = 1
+  doAssert not client.setDownloadStandby(true, 1)
+  client.webSeedPiece = 1
+  doAssert not client.setDownloadStandby(true)
+  client.webSeedPiece = 0
+  doAssert client.setDownloadStandby(true, 0)
+  doAssert client.inDownloadStandby and client.reserveWebPiece() == -1
+  doAssert peer.amInterested and client.state == csDownloading
+  peer.peerChoking = false
+  client.requestBlocks(peer)
+  client.refillPeerQueues()
+  doAssert peer.pendingRequests == 0 and client.requestTarget(peer) == 0
+  doAssert not client.queueBlock(peer, peer.cachedAddr, 0, 0, BlockSize)
+  doAssert client.setDownloadStandby(false)
+  doAssert peer.pendingRequests > 0 and not client.inDownloadStandby
+  doAssert not client.setDownloadStandby(true)
+  doAssert client.setDownloadStandby(false)
+  let racing = fixture()
+  let available = racing.testPeer()
+  available.interestCandidate = 1
+  available.amInterested = true
+  doAssert not racing.setDownloadStandby(true)
+  doAssert racing.reserveWebPiece() >= 0
+  echo "PASS: standby preserves interest, gates peer and web requests and rejects stale transitions"
+
 block testStaleRequestTimeout:
   let client = fixture()
   let peer = client.testPeer()

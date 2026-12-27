@@ -74,6 +74,7 @@
   wasConnected*: bool        ## Client moved this slot from half-open to active
   slotRotated*: bool         ## Local replacement of a stale peer is not an IP failure
   slotDraining*: bool        ## Finish outstanding payloads before yielding a reduced connection slot
+  silentTurns*: uint8        ## Consecutive silent request windows on the current download grant
   closedByPolicy*: bool      ## A later unban must not turn a local close into a failed dial
   inbound*: bool             ## Accepted this transport locally, including via BEP 55
   transport*: TransportKind
@@ -121,6 +122,7 @@
   handledExtHandshake*: bool ## Received and processed a BEP 10 handshake
   peerShareMode*: bool       ## A selective uploader is not a potential full download.
   availabilityKnown*: bool   ## Received a bitfield, availability shorthand or HAVE.
+  availabilityInherited*: bool ## Reconnect still relies on an earlier transport's inventory.
   superSeedHidden*: bool     ## This connection started with an empty availability map.
   superSeedOffer*: int       ## The one advertised piece plus one, or zero when waiting.
   sentShareModeId*: uint8    ## Last negotiated share_mode ID acknowledged on this connection.
@@ -275,7 +277,10 @@
   sentRate*, receivedRate*: float
   dryRounds*: int
   sampled*: bool             ## This stretch of interest has had a chance to request.
-  retrying*: bool            ## A legacy request needs a new grant after local overload.">UploadHistory</a></li>
+  retrying*: bool            ## A legacy request needs a new grant after local overload.
+  suggestedAt*: float        ## Last search for an outgoing Fast suggestion.
+  suggestedPiece*: int       ## Piece index plus one, zero before the first suggestion.
+  suggestionCursor*: int     ## Next bounded range to search on this connection.">UploadHistory</a></li>
 
     </ul>
   </details>
@@ -565,6 +570,12 @@
   <li><a class="reference" href="#tryQueueHashes%2CPeerConn%2CHashRequest%2Csinkstring" title="tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool">tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">uploadDemand
+  <li><a class="reference" href="#uploadDemand%2CPeerConn" title="uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,
+                                    paced: bool]">uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,
+                                    paced: bool]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">uploadStatus
   <li><a class="reference" href="#uploadStatus%2CPeerConn" title="uploadStatus(peer: PeerConn): PeerUploadSnapshot">uploadStatus(peer: PeerConn): PeerUploadSnapshot</a></li>
 
@@ -625,6 +636,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">wasConnected</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Client moved this slot from half-open to active</span>
   <span class="Identifier">slotRotated</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>         <span class="Comment">## Local replacement of a stale peer is not an IP failure</span>
   <span class="Identifier">slotDraining</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>        <span class="Comment">## Finish outstanding payloads before yielding a reduced connection slot</span>
+  <span class="Identifier">silentTurns</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>        <span class="Comment">## Consecutive silent request windows on the current download grant</span>
   <span class="Identifier">closedByPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## A later unban must not turn a local close into a failed dial</span>
   <span class="Identifier">inbound</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>             <span class="Comment">## Accepted this transport locally, including via BEP 55</span>
   <span class="Identifier">transport</span><span class="Operator">*</span><span class="Other">:</span> <a href="peer.html#TransportKind"><span class="Identifier">TransportKind</span></a>
@@ -672,6 +684,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">handledExtHandshake</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Received and processed a BEP 10 handshake</span>
   <span class="Identifier">peerShareMode</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## A selective uploader is not a potential full download.</span>
   <span class="Identifier">availabilityKnown</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>   <span class="Comment">## Received a bitfield, availability shorthand or HAVE.</span>
+  <span class="Identifier">availabilityInherited</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## Reconnect still relies on an earlier transport's inventory.</span>
   <span class="Identifier">superSeedHidden</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>     <span class="Comment">## This connection started with an empty availability map.</span>
   <span class="Identifier">superSeedOffer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## The one advertised piece plus one, or zero when waiting.</span>
   <span class="Identifier">sentShareModeId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint8</span>    <span class="Comment">## Last negotiated share_mode ID acknowledged on this connection.</span>
@@ -924,7 +937,10 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <span class="Identifier">sentRate</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">receivedRate</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>
   <span class="Identifier">dryRounds</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">sampled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>             <span class="Comment">## This stretch of interest has had a chance to request.</span>
-  <span class="Identifier">retrying</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>            <span class="Comment">## A legacy request needs a new grant after local overload.</span></pre></dt>
+  <span class="Identifier">retrying</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>            <span class="Comment">## A legacy request needs a new grant after local overload.</span>
+  <span class="Identifier">suggestedAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float</span>        <span class="Comment">## Last search for an outgoing Fast suggestion.</span>
+  <span class="Identifier">suggestedPiece</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## Piece index plus one, zero before the first suggestion.</span>
+  <span class="Identifier">suggestionCursor</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>     <span class="Comment">## Next bounded range to search on this connection.</span></pre></dt>
   <dd>
 
     Owned by the torrent under its lock, never touched by the writer.
@@ -1784,6 +1800,18 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     Reserve space until the writer has obtained bandwidth or disconnected.
+
+  </dd>
+</div>
+
+</div>
+<div id="uploadDemand-procs-all">
+  <div id="uploadDemand,PeerConn">
+  <dt><pre><span class="Keyword">proc</span> <a href="#uploadDemand%2CPeerConn"><span class="Identifier">uploadDemand</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">queued</span><span class="Other">,</span> <span class="Identifier">delivered</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">sentAt</span><span class="Other">:</span> <span class="Identifier">float</span><span class="Other">,</span>
+    <span class="Identifier">paced</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Live PIECE requests only. Negative indices mean no such block. Unlike uploadStatus, this snapshot is suitable for the regular swarm sample. Control messages, hash replies and cancelled blocks never create demand.
 
   </dd>
 </div>

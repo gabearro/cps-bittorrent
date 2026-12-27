@@ -262,6 +262,13 @@ proc uploadRank(client: TorrentClient, p: PeerConn, order: int,
   if client.config.uploadPolicy == uspRoundRobin:
     result.score = -p.lastUploadGrant.float
     result.tie = 0
+  elif client.state == csSeeding and client.config.uploadPolicy == uspReciprocal and
+      result.score > 0 and p.uploadCandidate and p.availabilityKnown and
+      client.servingScarce(p, up > 0):
+    # Prefer a scarce block among similarly productive receivers. Keep
+    # real byte rates for capacity adaptation, the optimistic turn for new
+    # peers, and the explicit fastest/round-robin policies unchanged.
+    result.score *= 1.125
 
 proc considerProbe(client: TorrentClient, pool: var UploadPicks, p: PeerConn,
                    automatic: bool) =
@@ -381,6 +388,8 @@ proc refreshUnchokes(client: TorrentClient, now: float) =
       inc sample.unchokes
     if idx < regular: p.lastUploadGrant = client.uploadRound
     p.uploadHistory.offered = client.uploadRound + 1
+    if p.peerSupportsFastExt and client.state == csSeeding:
+      client.suggestScarcePiece(p, now)
   if optimistic != nil and optimistic.amChoking: client.optimisticPeerKey = ""
   if free > 0 and sample.interested > slots - free: client.refillUploads(addr sample)
   if seed:
