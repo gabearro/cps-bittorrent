@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.1.3"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.1.4"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -843,12 +843,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.1.3` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.1.4` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.3` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.1.4` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.1.3` produces the prefix `-NC1130-`. The prefix alone cannot distinguish
+`1.1.4` produces the prefix `-NC1140-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
