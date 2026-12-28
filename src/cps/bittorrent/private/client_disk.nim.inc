@@ -8,7 +8,7 @@ proc rejectUpload(client: TorrentClient, peer: PeerConn, index, offset, length: 
   inc peer.timeline.declined
   if peer.peerSupportsFastExt:
     discard peer.commands.trySend(rejectRequestMsg(index.uint32, offset.uint32, length.uint32))
-  elif peer.queueChoke(true):
+  elif client.queueChoke(peer, true):
     peer.uploadRetrySize = length
     if client.optimisticPeerKey == peer.cachedAddr: client.optimisticPeerKey = ""
     client.refillUploads()

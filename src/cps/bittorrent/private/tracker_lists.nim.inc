@@ -40,20 +40,22 @@ proc validateTrackerTiers*(tiers: seq[seq[string]]): bool =
       if count > MaxTrackerUrls or not validTrackerUrl(url): return false
   true
 
+proc effectiveTrackerTiers(legacy: string, tiers: seq[seq[string]]): seq[seq[string]] =
+  # BEP 12: a parsed announce-list supersedes the legacy announce URL.
+  # Explicit edits and magnet hints already have their own ordered tiers.
+  if tiers.len > 0: return tiers
+  if legacy.len > 0: result = @[@[legacy]]
+
 proc trackerTiers*(client: TorrentClient): seq[seq[string]] =
   ## Configured trackers in tier order, excluding untrusted peer suggestions.
   ## As with other client state, read on the owning executor.
   if client == nil: return
-  result = client.metainfo.announceList
-  let first = client.metainfo.announce
-  if first.len > 0:
-    for tier in result:
-      if first in tier: return
-    result.insert(@[first], 0)
+  effectiveTrackerTiers(client.metainfo.announce, client.metainfo.announceList)
 
 proc originalTrackerTiers*(client: TorrentClient): seq[seq[string]] =
   ## Baseline tiers for restoring a manual override, never TEX suggestions.
-  if client != nil and client.hasTrackerOriginal: return client.originalAnnounceList
+  if client != nil and client.hasTrackerOriginal:
+    return effectiveTrackerTiers(client.originalAnnounce, client.originalAnnounceList)
   client.trackerTiers()
 
 proc canExchangeTrackers(client: TorrentClient): bool {.inline.} =

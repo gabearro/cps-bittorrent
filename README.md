@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.2.0"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.2.1"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -856,6 +856,15 @@ require verification. An empty directory setting, coarse change timestamps
 or an uncertain file identity disable reuse for affected data. Check
 `client.storageMgr.resumeStats()` for hits, misses, bytes hashed and any
 filesystem limitation. A forced recheck bypasses the checkpoint.
+Even without a checkpoint, a scan compares payload file identities, sizes
+and timestamps before and after checking the data. A detected change
+causes one fresh scan. If the files keep changing, the check stops with a
+storage error. Filesystems with coarse timestamps can miss in-place edits.
+
+When restoring a skipped file, the client also checks for changes to
+the files and retained fragments used to verify it. If a change is
+detected, the previous selection remains active. Run a full recheck
+before retrying. Any verified data already written stays on disk.
 
 For an original you only want to share, set `config.downloadDir` to its
 parent and `config.seedSource` to `sskFile` or `sskFolder`. In file mode the
@@ -890,12 +899,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.2.0` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.2.1` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.0` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.1` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.2.0` produces the prefix `-NC1200-`. The prefix alone cannot distinguish
+`1.2.1` produces the prefix `-NC1210-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -1111,6 +1120,11 @@ APIs, ownership, protocol state, or execution behavior.
 
 After [setup](#install), run the deterministic and loopback suite with
 `nimble test -y`. No public swarm is required.
+
+The optional [Lean contracts](formal/README.md) check observable behavior
+independently of the implementation. With Python 3 and the specified Lean
+toolchain available, `nimble testContracts -y` runs the offline probes
+against the engine in both replay orders.
 
 The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
 and logs the Nim and Nimble versions. Each memory manager runs four

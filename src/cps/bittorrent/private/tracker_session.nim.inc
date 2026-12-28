@@ -204,15 +204,25 @@ proc runTrackers(client: TorrentClient, group: TrackerGroup): CpsVoidFuture =
   else: group.changed.set()
   group.task
 
+proc armTrackerCompletion(client: TorrentClient, group: TrackerGroup) =
+  client.trackerCompleted = newCpsVoidFuture()
+  client.trackerCompleted.ensureShared()
+  client.trackerCompleted.addCallback(proc() = group.wakeAnnouncements(force = false))
+
+proc withdrawTrackerCompletion(client: TorrentClient) =
+  # A delayed reply or stop can still be waiting to report completion.
+  # Require a fresh download after losing data. Leave each route's record
+  # of an already sent completion and an initial seed's nil signal intact.
+  if client.trackerCompleted == nil or not client.trackerCompleted.finished: return
+  if client.trackers == nil: client.trackerCompleted = nil
+  else: client.armTrackerCompletion(client.trackers)
+
 proc startAnnounces(client: TorrentClient, urls: seq[string], ipv6: string): CpsVoidFuture =
   let group = client.trackerGroup(urls)
   if not group.announcing:
     group.announcing = true
     group.ipv6 = ipv6
-    if client.state == csDownloading:
-      client.trackerCompleted = newCpsVoidFuture()
-      client.trackerCompleted.ensureShared()
-      client.trackerCompleted.addCallback(proc() = group.wakeAnnouncements(force = false))
+    if client.state == csDownloading: client.armTrackerCompletion(group)
   client.runTrackers(group)
 
 proc trackerLoop(client: TorrentClient): CpsVoidFuture =

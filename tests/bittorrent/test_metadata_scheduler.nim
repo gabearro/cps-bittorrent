@@ -43,13 +43,17 @@ proc send(tc: TorrentClient, peer: PeerConn, evt: sink PeerEvent) =
   finally:
     unlock(tc.mtx)
 
-proc connect(tc: TorrentClient, port: uint16): PeerConn =
-  result = newPeerConn("127.0.0.1", port, tc.metainfo.info.infoHash,
+proc startDial(tc: TorrentClient, ip: string, port: uint16): PeerConn =
+  result = newPeerConn(ip, port, tc.metainfo.info.infoHash,
     tc.peerId, tc.peerEvents, tc.localExtensions)
   inc tc.nextConnGeneration
   result.connGeneration = tc.nextConnGeneration
+  tc.setPeer(result.cachedAddr, result)
+  inc tc.halfOpenCount
+
+proc connect(tc: TorrentClient, port: uint16): PeerConn =
+  result = tc.startDial("127.0.0.1", port)
   result.state = psActive
-  tc.setPeer(peerKey(result.ip, result.port), result)
   tc.send(result, PeerEvent(kind: pekConnected))
   if tc.pieceMgr == nil:
     doAssert result.commands.len == 0
@@ -435,6 +439,60 @@ try:
     let reply = p.take(mtData)
     doAssert reply.totalSize == info.len and reply.data == info
     echo "PASS: serving rejects unavailable metadata and invalid piece numbers"
+
+  block metadataHandoff:
+    let tc = magnet(sampleInfo(), root)
+    tc.config.maxPeers = 2
+    let a = tc.startDial("192.0.2.1", 5800)
+    doAssert tc.queuePeerIfNeeded(a.ip, 5801, srcTracker)
+    doAssert tc.nextDial() < 0 and tc.pendingPeers.len == 1
+    a.state = psActive
+    tc.send(a, PeerEvent(kind: pekConnected))
+    doAssert tc.nextDial() < 0 and not a.commands.isClosed
+    a.connectedAt -= MetadataTimeoutSec + 1
+    doAssert tc.queuePeerIfNeeded("192.0.2.2", 5802, srcTracker)
+    let free = tc.nextDial()
+    doAssert free >= 0 and tc.nextPeer(free).port == 5802
+    doAssert not a.commands.isClosed and tc.pendingPeers.len == 1
+
+    let b = tc.startDial("192.0.2.2", 5802)
+    b.state = psActive
+    tc.send(b, PeerEvent(kind: pekConnected))
+    b.connectedAt -= MetadataTimeoutSec + 1
+    doAssert tc.nextDial() < 0 and a.commands.isClosed
+    doAssert tc.nextDial() < 0 and not b.commands.isClosed
+    tc.send(a, PeerEvent(kind: pekDisconnected))
+    let released = tc.nextDial()
+    doAssert released >= 0 and tc.nextPeer(released).port == 5801
+    tc.stop()
+    tc.releaseNetwork()
+    tc.releaseTransfers()
+    echo "PASS: magnet keeps occupied routes queued, uses a free host and retires only one peer"
+
+  block earlyBlocks:
+    let info = sampleInfo()
+    for fast in [false, true]:
+      let tc = magnet(info, root)
+      let p = tc.connect(5861)
+      p.peerSupportsFastExt = fast
+      tc.announce(p, 0)
+      for granted in [false, true]:
+        if granted:
+          tc.send(p, PeerEvent(kind: pekInterested))
+          doAssert p.commands.tryRecv().get().id == msgUnchoke
+        doAssert p.amChoking != granted
+        tc.send(p, PeerEvent(kind: pekRequest,
+          reqIndex: 1, reqBegin: 0, reqLength: 4))
+        if fast:
+          let reply = p.commands.tryRecv().get()
+          doAssert reply.id == msgRejectRequest
+          doAssert reply.reqIndex == 1 and reply.reqBegin == 0 and reply.reqLength == 4
+        doAssert p.commands.len == 0 and tc.storageMgr == nil
+      doAssert p.timeline.requested == 2 and p.timeline.declined == 2
+      tc.stop()
+      tc.releaseNetwork()
+      tc.releaseTransfers()
+    echo "PASS: requests before metadata get an explicit Fast rejection even after a grant"
 
   block lateConflict:
     let registry = newDownloadDestinations()

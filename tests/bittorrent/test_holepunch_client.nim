@@ -810,7 +810,12 @@ proc ignoredConnect(afterEof: bool) =
     of missing: tc.releasePeerSlot(key)
     of rendezvous: message.extPayload = encodeHolepunchMsg(rendezvousMsg(target.ip, target.port))
     of relayError:
-      tc.hp.recordAttempt(key, relay.cachedAddr, generation = relay.connGeneration)
+      # This refusal predates the current request. Consecutive epochTime()
+      # calls can return the same timestamp on a fast reader.
+      let sent = message.hpReceivedAt - 1
+      relay.connectedAt = sent - 2
+      message.hpReceivedAt = sent - 1
+      tc.hp.recordAttempt(key, relay.cachedAddr, sent, relay.connGeneration, relay.infoHash)
       message.extPayload = encodeHolepunchMsg(errorMsg(target.ip, target.port, HpErrNotConnected))
     of malformed: message.extPayload = "invalid"
     let attempts = tc.hp.attempts
@@ -822,6 +827,8 @@ proc ignoredConnect(afterEof: bool) =
     doAssert tc.hp.attempts == attempts and tc.hp.successes == 0 and tc.hp.lastError.len == 0, $reason
     doAssert tc.peers.len == active and tc.pendingPeers.len == 0 and tc.halfOpenCount == 0, $reason
     doAssert relay.commands.len == 0 and target.commands.len == 0, $reason
+    if reason == relayError:
+      doAssert tc.hp.isExpected(key) and tc.hp.exchange.declines == 0
     if reason == portHint:
       doAssert not tc.hp.claimDeferredConnect(peerKey(target.ip, target.remoteListenPort))
     if reason == priorOwner: doAssert not tc.hp.claimDeferredConnect(key)

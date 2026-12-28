@@ -373,7 +373,7 @@ proc refreshUnchokes(client: TorrentClient, now: float) =
     let p = client.peers.getOrDefault(key)
     if not p.uploadOpen: continue
     if not p.amChoking:
-      if p.uploadHistory.chosen == client.uploadRound or not p.queueChoke(true): dec free
+      if p.uploadHistory.chosen == client.uploadRound or not client.queueChoke(p, true): dec free
       else: inc sample.chokes
     elif seed and p.peerInterested and not p.slotDraining and p.uploadRetrySize == 0 and
         p.uploadHistory.chosen != client.uploadRound:
@@ -383,7 +383,7 @@ proc refreshUnchokes(client: TorrentClient, now: float) =
     let p = winners[idx]
     if p == nil: continue
     if p.amChoking:
-      if free <= 0 or not p.queueChoke(false): continue
+      if free <= 0 or not client.queueChoke(p, false): continue
       dec free
       inc sample.unchokes
     if idx < regular: p.lastUploadGrant = client.uploadRound

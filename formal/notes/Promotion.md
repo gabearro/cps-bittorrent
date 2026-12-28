@@ -1,0 +1,23 @@
+# Restoring a skipped file
+
+[StorageManager.updateSelection](../../src/cps/bittorrent/storage.nim) checks previously verified pieces when a file becomes wanted. The scope includes the neighboring bytes needed to check those pieces. An unrelated file can change without affecting this operation. This local contract complements [full verification and restart checks](Resume.md).
+
+The [Lean model](../Swarm/Promotion.lean) describes each checked piece as obligations on file bytes. `scoped_stability` proves that readings agreeing on those bytes yield the same list of lost pieces. `no_false_accept` proves that a coherent check cannot retain every piece if no version during the operation supports them all. These theorems apply to arbitrary lists of pieces and readings. The executable comparison tests the production implementation on bounded examples.
+
+## Traces
+
+The [Nim probe](../probes/Promotion.nim) uses temporary files, real piece writes, verification and selection calls. In `files` mode it verifies all files and then skips a subset. In `parts` mode it starts with only some files selected, writes complete shared pieces and verifies them. Skipped regions then live in compact fragments. Every fixture starts with a fully verified piece map. The model edits only one-byte files with an unambiguous backing source, leaving movement of valid fragments into payload files to the client.
+
+For example, `2:a+bc+d parts 101>111 2=x @1 0=x,2=d` selects the middle file of three. Piece 0 needs `ab` and piece 1 needs `cd`. File 2 initially contains `x` during the selection change. After one piece is hashed, the probe changes the first byte to `x` before restoring the last byte to `d`. The client can never read a single valid version of both pieces during this operation. The `@1` hook polls the storage worker's byte counter through the cancellation callback and returns false. This schedules an external edit deterministically without racing a timer. A leading `!` replaces a path atomically. A target such as `p0.2` names the fragment of piece 0 belonging to file 2.
+
+Run `python3 formal/check.py Promotion --repeat`. The 96 stable cases compare exact invalidated piece indices, including edits and deletions outside the checked pieces. In the 100 scheduled changes, a refusal leaving the revision unchanged or a report of lost trust is acceptable. The only prohibited outcome is committing the new selection while retaining every checked piece. For a disputed success the probe also reads back the pieces.
+
+## Findings and correction
+
+Before the selection fix, 46 of 196 traces differed in both replay orders. There were 36 failures with ordinary files and 10 with fragments. In 21 cases the readback returned incorrect bytes and in 25 at least one piece was unreadable. The example above returned `kept-all=true,read=xb+cd`. In `3:a+b+c+d+e+f parts 100100>110110 3=x @1 p0.2=x,3=d`, a still-skipped fragment changed after contributing to the first piece. The client retained both pieces but could no longer read the first.
+
+The selection check now records [temporary observations](../../src/cps/bittorrent/fast_resume.nim) for files intersecting the verified pieces it checks. A successful fragment promotion updates the expected stamp from the flushed handle. The last cancellation callback precedes a final metadata check of the observed paths and retained fragments. Cancellation can wait for this pass. It adds no extra piece reads. A detected change raises a storage error, leaves the previous selection and revision active and prevents publishing a clean checkpoint. A full recheck can also cover other pieces of an edited neighbor. The guard does not undo successful writes of verified fragments.
+
+The unchanged 196 cases and 627 resume cases passed in both orders after the correction. The [resume](../../tests/bittorrent/test_fast_resume.nim) and [storage](../../tests/bittorrent/test_storage.nim) tests also passed with atomic ARC, ARC and ORC. A local release-build timing check with atomic ARC reselected one valid 64 KiB file spanning sixteen 4 KiB pieces. Across 20 pairs of alternating runs with 50 warm-ups and 500 timed selections per run, the median of run medians went from 73.2 to 77.9 microseconds. The paired median increase was 4.6 microseconds. This measures a warm temporary filesystem on one machine. Large numbers of small files or slow volumes can have different costs.
+
+This is a metadata check, with no filesystem snapshot or exclusive lock against external writers. Edits hidden by identical metadata or made after a path's last check can go undetected. The tests use no live downloads, network peers or external drives.

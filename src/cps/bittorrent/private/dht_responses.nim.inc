@@ -4,19 +4,16 @@
 proc requestedContacts(service: DhtService, request: DhtMessage, target: NodeId,
                        ipv6: bool, both = false): seq[CompactNodeInfo] =
   let explicit = request.want4 or request.want6
+  let now = epochTime()
   var v4, v6: seq[DhtNode]
   withSpinLock(service.dhtSpinLock):
     if both or request.want4 or (not explicit and not ipv6):
-      v4 = service.dhtRoutingTable.findClosest(target, K + 1)
+      v4 = service.dhtRoutingTable.findReferrals(target, request.queryerId, now)
     if both or request.want6 or (not explicit and ipv6):
-      v6 = service.dhtRoutingTable6.findClosest(target, K + 1)
+      v6 = service.dhtRoutingTable6.findReferrals(target, request.queryerId, now)
   for contacts in [v4, v6]:
-    var n = 0
     for node in contacts:
-      if node.id == request.queryerId or node.port == 0 or node.failCount > 0: continue
       result.add(CompactNodeInfo(id: node.id, ip: node.ip, port: node.port))
-      inc n
-      if n == K: break
 
 proc peerReply(service: DhtService, msg: DhtMessage, ip: string): string =
   let ipv6 = isIpv6(ip)

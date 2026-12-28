@@ -1,7 +1,7 @@
 ## Local caps, fair scheduling and cancellation at both levels.
 import cps/[runtime, eventloop]
 import cps/bittorrent/ratelimit
-import std/[math, importutils]
+import std/[math, importutils, monotimes]
 
 proc run(f: CpsVoidFuture) =
   runCps(f)
@@ -17,6 +17,40 @@ block unlimitedParent:
   transfer.updateLimits(-1, -1)
   doAssert transfer.effectiveRate(Download) == 0
   doAssert transfer.reserveBandwidth(123, Download) == nil
+
+block enableSharedDuringLocalWait:
+  # Freeze refills and return old reservations to drive each handoff.
+  # A previously unlimited parent can become busy before local admission.
+  const size = 1024
+  for d in Direction:
+    for room in [0, size]:
+      let root = newBandwidthLimiter(percent = 100)
+      let child = newTransferLimiter(root, 1, 1)
+      child.buckets[d].lastRefill = high(MonoTime)
+      let local = child.reserveBandwidth(MinBurstBytes, d)
+      let first = child.reserveBandwidth(size, d)
+      let next = child.reserveBandwidth(size, d)
+      doAssert not first.waitForBudget().finished and not next.waitForBudget().finished
+      root.updateLimits(uploadBps = 1, downloadBps = 1)
+      root.buckets[d].lastRefill = high(MonoTime)
+      let busy = newTransferLimiter(root).reserveBandwidth(MinBurstBytes - room, d)
+      doAssert busy.waitForBudget().finished
+      local.refund()
+      doAssert first.waitForBudget().finished == (room == size)
+      doAssert not next.waitForBudget().finished
+      if room == 0: first.waitForBudget().cancel()
+      first.refund()
+      first.refund()
+      doAssert next.waitForBudget().finished == (room == size)
+      busy.refund()
+      doAssert next.waitForBudget().finished
+      for limiter in [root, child]:
+        doAssert limiter.buckets[d].tokens == (MinBurstBytes - size).float
+      next.refund()
+      for limiter in [root, child]:
+        doAssert limiter.buckets[d].tokens == MinBurstBytes.float
+        doAssert not limiter.hasBandwidthWaiters(d)
+  echo "PASS: local waiters respect newly enabled shared limits and refund each charge once"
 
 block admissionAndRefund:
   let root = newBandwidthLimiter(1, 1, 100)

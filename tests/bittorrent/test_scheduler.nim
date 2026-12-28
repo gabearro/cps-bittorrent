@@ -329,6 +329,56 @@ block selectedProgress:
     removeDir(dir)
   echo "PASS: selected progress handles shared files, skip-all, short tail and recheck"
 
+block promotionAnnouncements:
+  # Piece 0 was already announced. Piece 1 crosses the lost file boundary,
+  # and piece 2 shares its uTP batch but remains valid throughout.
+  let dir = createTempDir("cps-promotion-", "")
+  try:
+    let data = ["abcd", "efgh", "ijkl", "m"]
+    var info = TorrentInfo(name: "demo", multiFile: true, totalLength: 13, pieceLength: 4,
+      files: @[FileEntry(path: "a", length: 7), FileEntry(path: "b", length: 6)])
+    for chunk in data:
+      for b in sha1mod.sha1(chunk): info.pieces.add(char(b))
+    let tc = newTorrentClient(TorrentMetainfo(info: info))
+    defer: tc.releaseTransfers()
+    tc.storageMgr = newStorageManager(info, dir)
+    tc.restoreVerifiedPieces(tc.storageMgr.openAndVerify())
+    tc.state = csDownloading
+    let p = tc.addTestPeer(5310, 4)
+    p.transport = ptUtp
+    p.peerSupportsExtensions = true
+    p.peerSupportsFastExt = true
+    p.peerBitfield.setLen(0)
+    var remote = newExtensionRegistry()
+    let withdraw = remote.registerExtension(ExtLtDontHave)
+    p.extensions.decodeExtHandshake(encodeExtHandshake(remote, reqq = 4))
+    tc.sendEvent(p, PeerEvent(kind: pekHaveAll))
+    for pi in 0 .. 2:
+      tc.sendEvent(p, PeerEvent(kind: pekBlock, blockIndex: pi.uint32, blockData: data[pi]))
+      if pi == 0: tc.flushAnnouncements()
+    doAssert p.deferredHaves == @[1'u32, 2'u32]
+    runChecked(tc.setFilePriority(0, "skip"))
+    removeFile(dir / "a")
+    runChecked(tc.setFilePriority(0, "normal"))
+    doAssert tc.pieceMgr.generateBitfield() == @[0x20'u8]
+    # A peer losing piece 1 can trigger an early flush before the next tick.
+    tc.sendEvent(p, PeerEvent(kind: pekExtMessage, extName: ExtLtDontHave,
+      extPayload: encodeLtDonthave(1)))
+    tc.flushAnnouncements()
+    var announced: seq[uint32]
+    var revoked = false
+    while true:
+      let cmd = p.commands.tryRecv()
+      if cmd.isNone: break
+      let msg = cmd.get()
+      if msg.id == msgHave: announced.add(msg.pieceIndex)
+      elif msg.id == msgExtended and msg.extId == withdraw and decodeLtDonthave(msg.extPayload) == 0:
+        revoked = true
+    doAssert revoked and announced == @[0'u32, 2'u32], $announced
+  finally:
+    removeDir(dir)
+  echo "PASS: file promotion revokes published pieces and drops only invalid deferred HAVEs"
+
 block pendingSelection:
   # All selected bytes are awaiting verification, including a short tail.
   # Skipped pieces remain missing, so whole-torrent completion cannot help.

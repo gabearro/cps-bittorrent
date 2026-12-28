@@ -66,6 +66,19 @@ block identity:
   doAssert parseMagnetSource(v2only, Source, data).info.infoHash == v2only.infoHash
   echo "PASS: both identities, safe hints, v2 routing and authenticated layers"
 
+block sourceTierPrecedence:
+  let doc = v2Fixture(true)
+  let old = "https://legacy.example.org/announce"
+  doc["announce"] = bStr(old)
+  let link = linkFor(parseTorrent(encode(doc)))
+  let fallback = parseMagnetSource(link, Source, encode(doc))
+  doAssert fallback.announceList == @[@[Direct], @[old]]
+  doc["announce-list"] = bList(bList(bStr(Udp), bStr(Web)))
+  let listed = parseMagnetSource(link, Source, encode(doc))
+  doAssert listed.announceList == @[@[Direct], @[Udp, Web]]
+  doAssert not listed.sourceTrackerOnly(old)
+  echo "PASS: exact-source tiers override legacy announce and preserve explicit magnet hints"
+
 block lifecycle:
   let data = fixture()
   let link = linkFor(parseTorrent(data))

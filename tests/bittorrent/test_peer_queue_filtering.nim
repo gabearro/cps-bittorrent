@@ -1,4 +1,14 @@
 ## Exercise the same filters as trackers, DHT, PEX and LAN discovery.
+import cps/runtime
+import cps/bittorrent/peer
+import std/monotimes
+
+# Stop at transport startup, after the real scheduler and all admission
+# checks. A successful dial stays half-open until its scripted event.
+proc run(p: PeerConn): CpsVoidFuture = completedVoidFuture()
+let dialTime = monotimes.getMonoTime()
+proc getMonoTime(): MonoTime = dialTime
+
 include cps/bittorrent/client
 import std/options
 
@@ -257,3 +267,136 @@ block latePublicAddress:
   tc.refreshSecureDhtIdentity()
   doAssert tc.dhtNodeId == newId
   echo "PASS: late gateway identity keeps learned DHT contacts"
+
+const
+  busy = "192.0.2.1"
+  free = "192.0.2.2"
+
+proc transfer(seed: bool, cap = 3): TorrentClient =
+  let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
+    files: @[FileEntry(path: "demo", length: 4)], pieces: repeat('x', 20))
+  result = newTorrentClient(TorrentMetainfo(info: info), ClientConfig(maxPeers: cap))
+  result.restoreVerifiedPieces(@[seed])
+  result.state = if seed: csSeeding else: csDownloading
+
+proc finishDial(tc: TorrentClient, p: PeerConn) =
+  p.closeStream()
+  let task = tc.handlePeerEvent(PeerEvent(kind: pekDisconnected, peerAddr: p.cachedAddr,
+    connGeneration: p.connGeneration))
+  runCps(task)
+  task.read()
+  while getEventLoop().poll(): discard
+
+proc closeWorker(tc: TorrentClient, worker: CpsVoidFuture) =
+  tc.stop()
+  runCps(worker)
+  worker.read()
+  tc.releaseTransfers()
+
+block transientPorts:
+  for seed in [false, true]:
+    for prior in [0, IpFailThreshold - 1]:
+      let tc = transfer(seed)
+      doAssert runCps(tc.addPeer(busy, 7000, srcTracker))
+      let incumbent = tc.peers[peerKey(busy, 7000)]
+      incumbent.state = psHandshaking
+      tc.failedIps[busy] = (prior, epochTime())
+      doAssert tc.queuePeerIfNeeded("::ffff:" & busy, 7001, srcTracker)
+      doAssert tc.queuePeerIfNeeded(free, 7001, srcTracker)
+      let worker = tc.connectLoop()
+      doAssert peerKey(free, 7001) in tc.peers and tc.halfOpenCount == 2
+      doAssert peerKey(busy, 7001) in tc.pendingPeerKeys and tc.dialWake != nil
+      doAssert tc.pendingPeers[0].order == 1
+      tc.finishDial(incumbent)
+      doAssert (peerKey(busy, 7001) in tc.peers) == (prior == 0)
+      doAssert tc.failedIps[busy].count == prior + 1 and tc.dialWake != nil
+      tc.closeWorker(worker)
+  echo "PASS: transient IP conflict keeps the other port, respects backoff and permits another IP"
+
+block busyQueue:
+  for seed in [false, true]:
+    let tc = transfer(seed, 2)
+    doAssert runCps(tc.addPeer(busy, 7000, srcTracker))
+    for i in 1 .. MaxPendingPeers:
+      doAssert tc.queuePeerIfNeeded(busy, uint16(7000 + i), srcTracker)
+    doAssert tc.queuePeerIfNeeded(free, 7000, srcTracker)
+    doAssert tc.pendingPeers.len == MaxPendingPeers and tc.pendingPeerKeys.len == MaxPendingPeers
+    doAssert peerKey(busy, 7001) in tc.pendingPeerKeys
+    doAssert peerKey(busy, uint16(7000 + MaxPendingPeers)) notin tc.pendingPeerKeys
+    let worker = tc.connectLoop()
+    doAssert peerKey(free, 7000) in tc.peers and tc.halfOpenCount == 2
+    doAssert tc.pendingPeers.len == MaxPendingPeers - 1 and tc.dialWake != nil
+    tc.closeWorker(worker)
+  echo "PASS: redundant busy-host ports yield space to a usable address without enlarging the heap"
+
+block changedRoster:
+  let tc = transfer(false)
+  doAssert runCps(tc.addPeer(busy, 7000, srcTracker))
+  doAssert tc.queuePeerIfNeeded(busy, 7001, srcTracker)
+  for i in 1 ..< MaxPendingPeers:
+    doAssert tc.queuePeerIfNeeded("203.0.113." & $i, 7000, srcTracker)
+  doAssert not tc.queuePeerIfNeeded(free, 7000, srcTracker)
+  # A full replacement batch can introduce a repeated host.
+  tc.removePendingPeer(peerKey("203.0.113.1", 7000))
+  doAssert tc.queuePeerIfNeeded(busy, 7002, srcTracker)
+  doAssert tc.queuePeerIfNeeded(free, 7000, srcTracker)
+  doAssert peerKey(busy, 7001) in tc.pendingPeerKeys and peerKey(busy, 7002) notin tc.pendingPeerKeys
+  tc.releaseTransfers()
+  echo "PASS: a new queue insertion invalidates the distinct-address shortcut"
+
+block deferredSlice:
+  let tc = transfer(false, 20)
+  for i in 1 .. 10:
+    let ip = "192.0.2." & $i
+    doAssert runCps(tc.addPeer(ip, 7000, srcTracker))
+    doAssert tc.queuePeerIfNeeded(ip, 7001, srcTracker)
+  let worker = tc.connectLoop()
+  # More blocked addresses than the eight-attempt slice must still sleep.
+  doAssert tc.pendingPeers.len == 10 and tc.dialWake != nil
+  let owner = tc.peers[peerKey(busy, 7000)]
+  owner.state = psActive
+  let connected = tc.handlePeerEvent(PeerEvent(kind: pekConnected, peerAddr: owner.cachedAddr,
+    connGeneration: owner.connGeneration))
+  runCps(connected)
+  connected.read()
+  tc.wakeDials()
+  while getEventLoop().poll(): discard
+  doAssert peerKey(busy, 7001) notin tc.pendingPeerKeys and tc.pendingPeers.len == 9
+  doAssert tc.dialWake != nil
+  tc.closeWorker(worker)
+  echo "PASS: a blocked slice sleeps and a settled connection releases obsolete offers"
+
+block seedCredit:
+  let tc = transfer(true, 4)
+  tc.config.enablePex = true
+  doAssert runCps(tc.addPeer(busy, 7000, srcTracker))
+  let incumbent = tc.peers[peerKey(busy, 7000)]
+  doAssert tc.queuePeerIfNeeded(busy, 7001, srcPex, flagsPresent = true)
+  doAssert tc.queuePeerIfNeeded(free, 7001, srcPex, flagsPresent = true)
+  doAssert tc.queuePeerIfNeeded("192.0.2.3", 7001, srcTracker)
+  tc.nextSeedDial[sdkExplore] = dialTime + initDuration(seconds = 60)
+  let worker = tc.connectLoop()
+  doAssert tc.nextSeedDial[sdkReferral] == dialTime + initDuration(milliseconds = SeedSpacingMs[sdkReferral])
+  doAssert peerKey(free, 7001) in tc.peers and tc.pendingPeers.len == 2
+  tc.finishDial(incumbent)
+  doAssert peerKey(busy, 7001) in tc.peers and tc.pendingPeers.len == 1
+  doAssert tc.pendingPeers[0].source == srcTracker
+  tc.closeWorker(worker)
+  echo "PASS: a deferred seeding referral spends no credit and exploration still waits"
+
+block alternateFallback:
+  let tc = transfer(false)
+  tc.metainfo.info.infoHashV2[0] = 2
+  doAssert runCps(tc.addPeer(busy, 7000, srcTracker))
+  let incumbent = tc.peers[peerKey(busy, 7000)]
+  let key = peerKey(busy, 7001)
+  doAssert tc.queuePeerIfNeeded(busy, 7001, srcDht)
+  doAssert not tc.queuePeerIfNeeded(busy, 7001, srcTracker, swarm = srAlternate)
+  let worker = tc.connectLoop()
+  doAssert tc.otherPeerRoutes[key].swarm == srAlternate
+  tc.finishDial(incumbent)
+  doAssert tc.peers[key].source == srcDht
+  tc.finishDial(tc.peers[key])
+  doAssert tc.peers[key].source == srcTracker and tc.peers[key].infoHash == tc.swarmHash(srAlternate)
+  tc.closeWorker(worker)
+  echo "PASS: both advertised swarm identities survive a transient IP conflict"

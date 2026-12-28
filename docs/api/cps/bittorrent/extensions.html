@@ -64,6 +64,7 @@
   metadataSize*: int         ## From remote handshake (BEP 9)
   yourip*: string            ## Our external IP (from remote)
   remoteListenPort*: uint16  ## Remote peer's listening port from &quot;p&quot; (BEP 10)
+  prefersEncryption*: bool   ## Remote &quot;e&quot; preference for peer exchange (BEP 11).
   reqq*: int                 ## Effective request queue size
   reqqAdvertised*: bool      ## Distinguish an explicit limit from our fallback
   uploadOnly*: bool          ## BEP 21: remote is a partial seed (upload only)
@@ -185,6 +186,7 @@
   <span class="Identifier">metadataSize</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>         <span class="Comment">## From remote handshake (BEP 9)</span>
   <span class="Identifier">yourip</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>            <span class="Comment">## Our external IP (from remote)</span>
   <span class="Identifier">remoteListenPort</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>  <span class="Comment">## Remote peer's listening port from &quot;p&quot; (BEP 10)</span>
+  <span class="Identifier">prefersEncryption</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>   <span class="Comment">## Remote &quot;e&quot; preference for peer exchange (BEP 11).</span>
   <span class="Identifier">reqq</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>                 <span class="Comment">## Effective request queue size</span>
   <span class="Identifier">reqqAdvertised</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Distinguish an explicit limit from our fallback</span>
   <span class="Identifier">uploadOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>          <span class="Comment">## BEP 21: remote is a partial seed (upload only)</span>

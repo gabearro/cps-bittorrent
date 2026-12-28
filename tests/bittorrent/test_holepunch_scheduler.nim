@@ -137,6 +137,58 @@ proc consume(tc: TorrentClient, event: sink PeerEvent) =
   finally:
     unlock(tc.mtx)
 
+block bufferedDeclines:
+  # The reader can reach EOF or decode a withdrawal before the client
+  # handles an earlier ERROR. Only a negotiated, matching frame counts.
+  discard getEventLoop()
+  type Frame = enum valid, staleTime, staleGeneration, staleId, wrongPort,
+                    wrongSwarm, policyClosed, afterClose
+  for eof in [false, true]:
+    for frame in Frame:
+      if not eof and frame == afterClose: continue
+      let tc = fixture()
+      tc.config.maxPeers = 2
+      let relay = tc.control(5001)
+      relay.connGeneration = 11
+      let sent = epochTime() - 0.5
+      relay.connectedAt = sent - 1
+      tc.introduce(relay, 6000, sent)
+      tc.scheduleHolepunches(sent)
+      relay.expect(6000)
+      var msg = PeerEvent(kind: pekExtMessage, peerAddr: relay.cachedAddr,
+        connGeneration: relay.connGeneration, extName: UtHolepunchName,
+        hpLocalId: tc.localExtensions.localId(UtHolepunchName), hpReceivedAt: sent + 0.2,
+        extPayload: encodeHolepunchMsg(errorMsg("127.0.0.1", 6000, HpErrNotConnected)))
+      if eof: relay.closeStream()
+      else: relay.extensions.decodeExtHandshake("d1:md12:ut_holepunchi0eee")
+      case frame
+      of valid: discard
+      of staleTime: msg.hpReceivedAt = sent - 0.1
+      of staleGeneration: inc msg.connGeneration
+      of staleId: inc msg.hpLocalId
+      of wrongPort: msg.extPayload = encodeHolepunchMsg(errorMsg("127.0.0.1", 6001, HpErrNotConnected))
+      of wrongSwarm: inc relay.infoHash[0]
+      of policyClosed: relay.closedByPolicy = true
+      of afterClose: relay.transportClosedAt = sent + 0.1
+      tc.consume(msg)
+      tc.consume(msg)
+      let context = $frame & " eof=" & $eof
+      doAssert tc.hp.exchange.declines == int(frame == valid), context
+      doAssert tc.hp.isExpected(target) == (frame != valid), context
+      doAssert relay.commands.len == 0 and tc.halfOpenCount == 0, context
+      if frame == valid:
+        doAssert tc.rendezvousSlots.len == 0 and tc.hp.successes == 0, context
+        if eof:
+          tc.consume(PeerEvent(kind: pekDisconnected, peerAddr: relay.cachedAddr,
+            connGeneration: relay.connGeneration))
+        else:
+          tc.consume(PeerEvent(kind: pekExtHandshake, peerAddr: relay.cachedAddr,
+            connGeneration: relay.connGeneration, extRegistry: relay.extensions))
+        doAssert not tc.hp.mayRequest(target, relay.cachedAddr, sent + 45), context
+        doAssert tc.hp.mayRequest(target, relay.cachedAddr, epochTime() + DefaultErrorBackoffSec), context
+      tc.releaseTransfers()
+  echo "PASS: negotiated refusals survive buffered EOF and withdrawal exactly once"
+
 block transportReports:
   discard getEventLoop()
   let tc = fixture()

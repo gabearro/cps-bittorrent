@@ -54,7 +54,7 @@ type
     offset: int64
     length: int
 
-  PartStamp = tuple[file: FileId, modified: Time]
+  PartStamp = tuple[id: FileIdentity, size: int64, modified: Time]
 
   ResumeStats* = object
     ## Latest completed disk scan. A miss means no checkpoint state was
@@ -684,6 +684,15 @@ proc removePart(sm: StorageManager, piece, index: int) =
     # rmdir is nonrecursive. Leave any unrecognized contents alone.
     if sm.parts.len == 0: discard rmdir(sm.partsDir.cstring)
 
+proc partStamp(info: FileInfo): PartStamp =
+  (info.id, info.size.int64, info.lastWriteTime)
+
+proc partUnchanged(sm: StorageManager, piece, index: int, stamp: PartStamp): bool =
+  try:
+    getFileInfo(sm.partsDir / partName(piece, index)).partStamp == stamp
+  except OSError:
+    false
+
 proc writePart(sm: StorageManager, piece: int, region: FileRegion, data: pointer) =
   # A shared piece can start several GiB into a skipped file.
   # Store only this overlap, never seek into or modify the skipped payload.
@@ -706,9 +715,8 @@ proc writePart(sm: StorageManager, piece: int, region: FileRegion, data: pointer
   when defined(macosx): sm.checkVolume()
   moveFile(staging, path)
   committed = true
-  let info = getFileInfo(path)
   sm.parts.mgetOrPut(piece, initTable[int, PartStamp](4))[region.fileIndex] =
-    (info.id.file, info.lastWriteTime)
+    getFileInfo(path).partStamp
 
 proc readPart(sm: StorageManager, piece: int, region: FileRegion, data: pointer,
               checking: bool): bool =
@@ -731,7 +739,7 @@ proc readPart(sm: StorageManager, piece: int, region: FileRegion, data: pointer,
     if info.size != stop - start: return false
     # A same-size replacement must not be sent as a previously verified
     # block. A full piece check can accept a new file after hashing it.
-    let stamp: PartStamp = (info.id.file, info.lastWriteTime)
+    let stamp = info.partStamp
     let previous = sm.parts[piece][index]
     if not checking and previous != default(PartStamp) and previous != stamp:
       raise newException(StorageError, "Boundary data changed on disk for piece " & $piece)
@@ -817,7 +825,7 @@ proc requireCurrent(slot: ptr FileSlot) =
     slot.cachedPath & ". Recheck the transfer before resuming.")
 
 proc writeRegion(sm: StorageManager, piece: int, region: FileRegion,
-                 data: pointer, flush: bool) =
+                 data: pointer, flush: bool, scan: ScanSnapshot = nil) =
   let f = sm.fileHandle(region.fileIndex, create = true)
   let slot = addr sm.slots[region.fileIndex mod MaxOpenFiles]
   var succeeded = false
@@ -841,6 +849,7 @@ proc writeRegion(sm: StorageManager, piece: int, region: FileRegion,
     raise newException(StorageError, "flush failed for piece " & $piece)
   slot.requireCurrent()
   if sm.resume != nil: sm.resume.afterWrite(region.fileIndex, f, mustFlush)
+  if scan != nil: scan.recordPromotion(region.fileIndex, f)
   if slot.transient and sm.closeSlot(slot) != 0:
     raise newException(StorageError, "Cannot close the payload file for piece " & $piece)
   sm.removePart(piece, region.fileIndex)
@@ -900,7 +909,7 @@ proc resumeStats*(sm: StorageManager): ResumeStats =
       result = sm.stats
 
 proc verifyPiece(sm: StorageManager, piece: int, selected: seq[bool], buf: var string,
-                 readOnly = false): bool =
+                 readOnly = false, scan: ScanSnapshot = nil): bool =
   let length = sm.info.pieceSize(piece)
   if buf.len < length: buf.setLen(length)
   template matches(): bool =
@@ -923,7 +932,11 @@ proc verifyPiece(sm: StorageManager, piece: int, selected: seq[bool], buf: var s
     if intact:
       sm.removePart(piece, region.fileIndex)
     elif selected.selectedFile(region.fileIndex) and sm.hasPart(piece, region.fileIndex):
-      sm.writeRegion(piece, region, addr buf[offset], flush = true)
+      let index = region.fileIndex
+      # Only advance our scan's expected stamp for our own verified write.
+      # An earlier external change must instead cause a clean retry.
+      if scan != nil and not scan.unchanged(sm.info.files[index], index): return false
+      sm.writeRegion(piece, region, addr buf[offset], flush = true, scan = scan)
     offset += region.length
   true
 
@@ -932,7 +945,8 @@ proc updateSelection*(sm: StorageManager, selected, verified: seq[bool],
   ## Switch the file mask and return previously verified pieces invalidated
   ## by checking newly selected files, in ascending order. An empty selection
   ## mask means all files. An empty verified mask means no trusted pieces.
-  ## On cancellation the previous mask stays active. Run with exclusive access
+  ## Cancellation keeps the previous mask. Concurrent edits to checked
+  ## files abort with StorageError and require a recheck. Run with exclusive access
   ## to storage, on the blocking pool when used from the GUI.
   if not sm.opened: raise newException(StorageError, "storage is closed")
   if selected.len > 0 and selected.len != sm.info.files.len:
@@ -955,6 +969,8 @@ proc updateSelection*(sm: StorageManager, selected, verified: seq[bool],
       if not sm.selected.selectedFile(i) and selected.selectedFile(i):
         reset(sm.payloadIds[i])
   var buf: string
+  var scan: ScanSnapshot
+  var retainedParts: seq[int]
   var lastChecked = -1
   for i, file in sm.info.files:
     if sm.selected.selectedFile(i) or not selected.selectedFile(i): continue
@@ -967,12 +983,38 @@ proc updateSelection*(sm: StorageManager, selected, verified: seq[bool],
       # Files are ordered, so only their boundary piece can overlap.
       for piece in max(lastChecked + 1, first.int) .. last.int:
         if cancelled != nil and cancelled(): return @[]
+        if not verified[piece]: continue
         sm.diagnoseVolumeLoss:
-          if verified[piece] and not sm.verifyPiece(piece, selected, buf):
+          # Rechecking a boundary also relies on neighboring files, even
+          # those that stay skipped. Never scan unrelated paths here.
+          if scan == nil: scan = ScanSnapshot(base: sm.baseDir)
+          for region in sm.fileRegions(piece, 0, sm.info.pieceSize(piece)):
+            let index = region.fileIndex
+            scan.observeSelection(sm.info.files[index], index)
+          if not sm.verifyPiece(piece, selected, buf, scan = scan):
             result.add(piece)
+          elif sm.parts.hasKey(piece):
+            retainedParts.add(piece)
       lastChecked = last.int
   when defined(macosx): sm.checkVolume()
   if cancelled != nil and cancelled(): return @[]
+  if scan != nil:
+    # All callbacks precede this final pass. Cancellation can wait for
+    # one metadata check per touched path and retained fragment, but no
+    # additional piece reads or hashing.
+    # A retry limited to the promotion could miss other verified pieces
+    # in an edited neighbor. Leave the mask and revision unchanged.
+    template requireStable(ok: bool) =
+      if not ok:
+        if sm.resume != nil: sm.resume.ready = false
+        raise newException(StorageError,
+          "Files changed during selection. Recheck the transfer before resuming.")
+    for index in scan.observedFiles:
+      requireStable(scan.unchanged(sm.info.files[index], index))
+    for piece in retainedParts:
+      for index, stamp in sm.parts[piece]:
+        if stamp == default(PartStamp): continue
+        requireStable(sm.partUnchanged(piece, index, stamp))
   sm.selected = selected
   discard sm.selectionVersion.fetchAdd(1'u64, moRelaxed)
 
@@ -1017,18 +1059,17 @@ proc knownSparseMiss(sm: StorageManager, piece: int, zero: var ZeroSignature): b
   if check.v1: check.sha1Hash != zero.v1 else: check.piecesRoot != zero.v2
 
 proc beginResumeCheck(sm: StorageManager, info: TorrentInfo, fast: bool,
-                      cancelled: proc(): bool {.gcsafe.}): bool =
-  if sm.resume == nil: return true
-  if not sm.resume.beginValidation(info, fast, cancelled): return false
-  if sm.resume.fallbackReason.len > 0:
+                      cancelled: proc(): bool {.gcsafe.}, scan: ScanSnapshot = nil): bool =
+  if not sm.resume.beginValidation(info, fast, cancelled, scan): return false
+  if sm.resume != nil and sm.resume.fallbackReason.len > 0:
     withSpinLock(sm.statsLock):
       sm.stats.fallbackReason = sm.resume.fallbackReason
     sm.resume = nil
   true
 
-proc scanPieces(sm: StorageManager, info: TorrentInfo,
-                cancelled: proc(): bool {.gcsafe.}, readOnly: bool,
-                fast = false): seq[bool] =
+proc scanAttempt(sm: StorageManager, info: TorrentInfo,
+                 cancelled: proc(): bool {.gcsafe.}, readOnly, fast: bool,
+                 changed: var bool): seq[bool] =
   # A cached stream can still refer to the unlinked inode after an external
   # file replacement. Always verify using the current path.
   sm.dropHandles()
@@ -1051,18 +1092,22 @@ proc scanPieces(sm: StorageManager, info: TorrentInfo,
   let numPieces = info.pieceCount
   result = newSeq[bool](numPieces)
   if numPieces == 0: return
-  if not sm.beginResumeCheck(info, fast, cancelled): return @[]
+  # The first cancellation check for an ordinary scan precedes metadata I/O.
+  sm.scanPosition.store(1, moRelaxed)
+  defer:
+    sm.scanMissingFile = 0
+    sm.scanPosition.store(0, moRelaxed)
+  # Read-only originals have a separate, stricter check in verifySource.
+  let scan = if sm.seedSource == sskNone: ScanSnapshot(base: sm.baseDir) else: nil
+  if not sm.beginResumeCheck(info, fast, cancelled, scan): return @[]
   var stats = ResumeStats(checkpointLoaded: fast and sm.resume != nil and sm.resume.loaded,
                           fallbackReason: sm.resumeStats().fallbackReason)
   # Allocate the reusable hash buffer only on the first miss.
   var buf: string
   var zero: ZeroSignature
-  defer:
-    sm.scanMissingFile = 0
-    sm.scanPosition.store(0, moRelaxed)
   for i in 0 ..< numPieces:
     sm.scanPosition.store(i + 1, moRelaxed)
-    if cancelled != nil and cancelled(): return @[]
+    if (i > 0 or scan == nil) and cancelled != nil and cancelled(): return @[]
     let cached = if stats.checkpointLoaded: sm.cachedState(i) else: Unknown
     if cached != Unknown:
       inc stats.hits
@@ -1072,24 +1117,45 @@ proc scanPieces(sm: StorageManager, info: TorrentInfo,
       inc stats.misses
       if sm.resume == nil or not sm.knownSparseMiss(i, zero):
         sm.diagnoseVolumeLoss:
-          result[i] = sm.verifyPiece(i, sm.selected, buf, readOnly)
+          result[i] = sm.verifyPiece(i, sm.selected, buf, readOnly, scan)
       if sm.seedSource != sskNone and not result[i]:
         raise sourceError(sm.baseDir, "piece " & $(i + 1) & " does not match the torrent")
       if sm.resume != nil:
         sm.resume.remember(i, if result[i]: Present else: Missing)
   when defined(macosx): sm.checkVolume()
-  if sm.resume != nil:
-    if (stats.hits > 0 or zero.size > 0) and not sm.resume.safeToRestore(info, cancelled):
+  if scan != nil:
+    for i, file in info.files:
       if cancelled != nil and cancelled(): return @[]
-      # A file changed during a mixed scan. Reopen and verify everything
-      # before making a single cached piece visible to the client.
-      sm.scanMissingFile = 0
-      return sm.scanPieces(info, cancelled, readOnly)
+      if not scan.unchanged(file, i):
+        changed = true
+        return @[]
+    # A verified shared piece can still depend on a skipped-file fragment.
+    # Promoted fragments were removed and are now covered by the payload.
+    for piece, fragments in sm.parts:
+      if not result[piece]: continue
+      for index, stamp in fragments:
+        if stamp == default(PartStamp): continue # intact payload supplied these bytes
+        if cancelled != nil and cancelled(): return @[]
+        if not sm.partUnchanged(piece, index, stamp):
+          changed = true
+          return @[]
+  if sm.resume != nil:
     reset(sm.resume.freshSparse)
     sm.resume.ready = true
   stats.bytesHashed = sm.hashedBytes
   withSpinLock(sm.statsLock):
     sm.stats = stats
+
+proc scanPieces(sm: StorageManager, info: TorrentInfo,
+                cancelled: proc(): bool {.gcsafe.}, readOnly: bool,
+                fast = false): seq[bool] =
+  # Never publish a mixture of pieces that were valid at different times.
+  # Retry once from current paths, bypassing all hints and cached handles.
+  for attempt in 0 .. 1:
+    var changed = false
+    result = sm.scanAttempt(info, cancelled, readOnly, fast and attempt == 0, changed)
+    if not changed: return
+  raise newException(StorageError, "Torrent files keep changing. Stop other writes and recheck the transfer.")
 
 proc verifySource(sm: StorageManager, selected: seq[bool],
                   cancelled: proc(): bool {.gcsafe.}): seq[bool] =

@@ -241,8 +241,8 @@
 <dt><a name="beginValidation" href="#beginValidation"><span>beginValidation:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="fast_resume: proc beginValidation(tracker: ResumeTracker; info: TorrentInfo; fast: bool;
-                cancelled: proc (): bool {.gcsafe.}): bool" href="cps/bittorrent/fast_resume.html#beginValidation%2CResumeTracker%2CTorrentInfo%2Cbool%2Cproc%29">fast_resume: proc beginValidation(tracker: ResumeTracker; info: TorrentInfo; fast: bool;
-                cancelled: proc (): bool {.gcsafe.}): bool</a></li>
+                cancelled: proc (): bool {.gcsafe.}; scan: ScanSnapshot = nil): bool" href="cps/bittorrent/fast_resume.html#beginValidation%2CResumeTracker%2CTorrentInfo%2Cbool%2Cproc%29%2CScanSnapshot">fast_resume: proc beginValidation(tracker: ResumeTracker; info: TorrentInfo; fast: bool;
+                cancelled: proc (): bool {.gcsafe.}; scan: ScanSnapshot = nil): bool</a></li>
           </ul></dd>
 <dt><a name="BencodeError" href="#BencodeError"><span>BencodeError:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -424,7 +424,7 @@
           </ul></dd>
 <dt><a name="cancelBlockRequest" href="#cancelBlockRequest"><span>cancelBlockRequest:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
-          data-doc-search-tag="pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)" href="cps/bittorrent/pieces.html#cancelBlockRequest%2CPieceManager%2Cint%2Cint">pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
+          data-doc-search-tag="pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int; web = false)" href="cps/bittorrent/pieces.html#cancelBlockRequest%2CPieceManager%2Cint%2Cint">pieces: proc cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int; web = false)</a></li>
           </ul></dd>
 <dt><a name="cancelMsg" href="#cancelMsg"><span>cancelMsg:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -697,6 +697,10 @@
 <dt><a name="consume" href="#consume"><span>consume:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="ratelimit: proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture" href="cps/bittorrent/ratelimit.html#consume%2CBandwidthLimiter%2Cint%2CDirection">ratelimit: proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture</a></li>
+          </ul></dd>
+<dt><a name="consumeCancelledDownload" href="#consumeCancelledDownload"><span>consumeCancelledDownload:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool" href="cps/bittorrent/peer.html#consumeCancelledDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32">peer: proc consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool</a></li>
           </ul></dd>
 <dt><a name="consumeWithDebt" href="#consumeWithDebt"><span>consumeWithDebt:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -1526,6 +1530,12 @@
 <li><a class="reference external"
           data-doc-search-tag="pieces: proc findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int" href="cps/bittorrent/pieces.html#findNeededPiece%2CPieceManager%2Cseq%5Bbyte%5D%2Cseq%5Bbool%5D%2Cint">pieces: proc findNeededPiece(pm: PieceManager; peer: seq[byte]; wanted: seq[bool]; first = 0): int</a></li>
           </ul></dd>
+<dt><a name="findReferrals" href="#findReferrals"><span>findReferrals:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="dht: proc findReferrals(rt: RoutingTable; target, requester: NodeId; now = epochTime()): seq[
+    DhtNode]" href="cps/bittorrent/dht.html#findReferrals%2CRoutingTable%2CNodeId%2CNodeId">dht: proc findReferrals(rt: RoutingTable; target, requester: NodeId; now = epochTime()): seq[
+    DhtNode]</a></li>
+          </ul></dd>
 <dt><a name="finishingDepth" href="#finishingDepth"><span>finishingDepth:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: proc finishingDepth(peer: PeerConn; target: int): int" href="cps/bittorrent/peer.html#finishingDepth%2CPeerConn%2Cint">peer: proc finishingDepth(peer: PeerConn; target: int): int</a></li>
@@ -2188,7 +2198,7 @@
           </ul></dd>
 <dt><a name="markBlockRequested" href="#markBlockRequested"><span>markBlockRequested:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
-          data-doc-search-tag="pieces: proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)" href="cps/bittorrent/pieces.html#markBlockRequested%2CPieceManager%2Cint%2Cint">pieces: proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
+          data-doc-search-tag="pieces: proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int; web = false)" href="cps/bittorrent/pieces.html#markBlockRequested%2CPieceManager%2Cint%2Cint">pieces: proc markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int; web = false)</a></li>
           </ul></dd>
 <dt><a name="markFailed" href="#markFailed"><span>markFailed:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -2781,6 +2791,14 @@
 <dt><a name="notInterestedMsg" href="#notInterestedMsg"><span>notInterestedMsg:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer_protocol: proc notInterestedMsg(): PeerMessage" href="cps/bittorrent/peer_protocol.html#notInterestedMsg">peer_protocol: proc notInterestedMsg(): PeerMessage</a></li>
+          </ul></dd>
+<dt><a name="observedFiles" href="#observedFiles"><span>observedFiles:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="fast_resume: iterator observedFiles(scan: ScanSnapshot): int" href="cps/bittorrent/fast_resume.html#observedFiles.i%2CScanSnapshot">fast_resume: iterator observedFiles(scan: ScanSnapshot): int</a></li>
+          </ul></dd>
+<dt><a name="observeSelection" href="#observeSelection"><span>observeSelection:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="fast_resume: proc observeSelection(scan: ScanSnapshot; file: FileEntry; index: int)" href="cps/bittorrent/fast_resume.html#observeSelection%2CScanSnapshot%2CFileEntry%2Cint">fast_resume: proc observeSelection(scan: ScanSnapshot; file: FileEntry; index: int)</a></li>
           </ul></dd>
 <dt><a name="observeTimestamp" href="#observeTimestamp"><span>observeTimestamp:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3512,6 +3530,10 @@
 <li><a class="reference external"
           data-doc-search-tag="peer: proc queuedBytes(budget: UploadBudget): int" href="cps/bittorrent/peer.html#queuedBytes%2CUploadBudget">peer: proc queuedBytes(budget: UploadBudget): int</a></li>
           </ul></dd>
+<dt><a name="queueDownloadCancel" href="#queueDownloadCancel"><span>queueDownloadCancel:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool" href="cps/bittorrent/peer.html#queueDownloadCancel%2CPeerConn%2Cint%2Cint%2Cint">peer: proc queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool</a></li>
+          </ul></dd>
 <dt><a name="queuedUploadBlocks" href="#queuedUploadBlocks"><span>queuedUploadBlocks:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: proc queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]" href="cps/bittorrent/peer.html#queuedUploadBlocks%2CPeerConn">peer: proc queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]</a></li>
@@ -3600,6 +3622,10 @@
 <li><a class="reference external"
           data-doc-search-tag="utp: proc receiveWindow(sock: UtpSocket): int" href="cps/bittorrent/utp.html#receiveWindow%2CUtpSocket">utp: proc receiveWindow(sock: UtpSocket): int</a></li>
           </ul></dd>
+<dt><a name="recentDownload" href="#recentDownload"><span>recentDownload:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="peer: proc recentDownload(peer: PeerConn; piece, offset, length: uint32): bool" href="cps/bittorrent/peer.html#recentDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32">peer: proc recentDownload(peer: PeerConn; piece, offset, length: uint32): bool</a></li>
+          </ul></dd>
 <dt><a name="recentDownloads" href="#recentDownloads"><span>recentDownloads:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="peer: proc recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,
@@ -3659,6 +3685,10 @@
 <dt><a name="recordFailure" href="#recordFailure"><span>recordFailure:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="webseed: proc recordFailure(seed: WebSeed; reason: string; retryAfterSeconds = 0)" href="cps/bittorrent/webseed.html#recordFailure%2CWebSeed%2Cstring%2Cint">webseed: proc recordFailure(seed: WebSeed; reason: string; retryAfterSeconds = 0)</a></li>
+          </ul></dd>
+<dt><a name="recordPromotion" href="#recordPromotion"><span>recordPromotion:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="fast_resume: proc recordPromotion(scan: ScanSnapshot; index: int; f: File)" href="cps/bittorrent/fast_resume.html#recordPromotion%2CScanSnapshot%2Cint%2CFile">fast_resume: proc recordPromotion(scan: ScanSnapshot; index: int; f: File)</a></li>
           </ul></dd>
 <dt><a name="recordRelay" href="#recordRelay"><span>recordRelay:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -3993,6 +4023,10 @@
 <dt><a name="saveResume" href="#saveResume"><span>saveResume:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="fast_resume: proc saveResume(tracker: ResumeTracker; info: TorrentInfo): bool" href="cps/bittorrent/fast_resume.html#saveResume%2CResumeTracker%2CTorrentInfo">fast_resume: proc saveResume(tracker: ResumeTracker; info: TorrentInfo): bool</a></li>
+          </ul></dd>
+<dt><a name="ScanSnapshot" href="#ScanSnapshot"><span>ScanSnapshot:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="fast_resume: type ScanSnapshot" href="cps/bittorrent/fast_resume.html#ScanSnapshot">fast_resume: type ScanSnapshot</a></li>
           </ul></dd>
 <dt><a name="scrape" href="#scrape"><span>scrape:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4615,6 +4649,10 @@
     ScrapeInfo]" href="cps/bittorrent/tracker.html#udpScrape%2Cstring%2Carray%5B%2Cbyte%5D%2CCpsVoidFuture%2CNetworkRoute">tracker: proc udpScrape(announceUrl: string; infoHash: array[20, byte];
           cancelled: CpsVoidFuture = nil; route: NetworkRoute = NetworkRoute()): CpsFuture[
     ScrapeInfo]</a></li>
+          </ul></dd>
+<dt><a name="unchanged" href="#unchanged"><span>unchanged:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="fast_resume: proc unchanged(scan: ScanSnapshot; file: FileEntry; index: int): bool" href="cps/bittorrent/fast_resume.html#unchanged%2CScanSnapshot%2CFileEntry%2Cint">fast_resume: proc unchanged(scan: ScanSnapshot; file: FileEntry; index: int): bool</a></li>
           </ul></dd>
 <dt><a name="unchokedPeerCount" href="#unchokedPeerCount"><span>unchokedPeerCount:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"

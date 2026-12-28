@@ -424,14 +424,23 @@ proc addNode*(rt: var RoutingTable, node: DhtNode): bool =
   ## Add or update a node in the routing table. Returns true if added.
   rt.addNodeImpl(node, 0)
 
-proc findClosest*(rt: RoutingTable, target: NodeId, count: int = K): seq[DhtNode] =
-  ## Find the K closest nodes to a target ID using partial selection.
+proc selectClosest(rt: RoutingTable, target: NodeId, count: int,
+                   forReply: static bool, requester: NodeId = default(NodeId),
+                   now = 0.0): seq[DhtNode] =
   ## O(n·K) instead of O(n log n) full sort — K is typically 8.
   if count <= 0: return
   result = newSeqOfCap[DhtNode](count)
   var resultDists = newSeqOfCap[NodeId](count)
   for bucket in rt.buckets:
     for node in bucket.nodes:
+      when forReply:
+        # BEP 5 requires a prior response. A subsequent query from the
+        # same endpoint can renew that evidence for another 15 minutes.
+        # Filter before ranking so skipped entries cannot consume slots.
+        if node.id == requester or node.port == 0 or node.failCount > 0 or
+            node.lastQueried <= 0 or
+            now - max(node.lastSeen, node.lastQueried) >= BucketRefreshInterval.float:
+          continue
       let dist = xorDistance(node.id, target)
       if result.len < count:
         # Insert maintaining sorted order (small K, so linear insert is fine)
@@ -449,6 +458,15 @@ proc findClosest*(rt: RoutingTable, target: NodeId, count: int = K): seq[DhtNode
         resultDists.insert(dist, pos)
         result.setLen(count)
         resultDists.setLen(count)
+
+proc findClosest*(rt: RoutingTable, target: NodeId, count: int = K): seq[DhtNode] =
+  ## Nearest local lookup candidates, including routes that need confirmation.
+  rt.selectClosest(target, count, false)
+
+proc findReferrals*(rt: RoutingTable, target, requester: NodeId,
+                    now = epochTime()): seq[DhtNode] =
+  ## Up to K nearest good contacts to advertise in a DHT reply.
+  rt.selectClosest(target, K, true, requester, now)
 
 proc markFailed*(rt: var RoutingTable, id: NodeId) =
   ## Mark a node as having failed a query.

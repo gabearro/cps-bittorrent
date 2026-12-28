@@ -336,6 +336,10 @@
   <li><a class="reference" href="#closeStream%2CPeerConn" title="closeStream(peer: PeerConn)">closeStream(peer: PeerConn)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">consumeCancelledDownload
+  <li><a class="reference" href="#consumeCancelledDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32" title="consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool">consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">contributedBytes
   <li><a class="reference" href="#contributedBytes%2CPeerConn" title="contributedBytes(peer: PeerConn): int64">contributedBytes(peer: PeerConn): int64</a></li>
 
@@ -420,8 +424,16 @@
   <li><a class="reference" href="#queuedBytes%2CUploadBudget" title="queuedBytes(budget: UploadBudget): int">queuedBytes(budget: UploadBudget): int</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">queueDownloadCancel
+  <li><a class="reference" href="#queueDownloadCancel%2CPeerConn%2Cint%2Cint%2Cint" title="queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool">queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">queuedUploadBlocks
   <li><a class="reference" href="#queuedUploadBlocks%2CPeerConn" title="queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]">queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">recentDownload
+  <li><a class="reference" href="#recentDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32" title="recentDownload(peer: PeerConn; piece, offset, length: uint32): bool">recentDownload(peer: PeerConn; piece, offset, length: uint32): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">recentDownloads
@@ -1132,6 +1144,18 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 </div>
 
 </div>
+<div id="consumeCancelledDownload-procs-all">
+  <div id="consumeCancelledDownload,PeerConn,uint32,uint32,uint32">
+  <dt><pre><span class="Keyword">proc</span> <a href="#consumeCancelledDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32"><span class="Identifier">consumeCancelledDownload</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Consume one response only, including when a seek reissued this tuple.
+
+  </dd>
+</div>
+
+</div>
 <div id="contributedBytes-procs-all">
   <div id="contributedBytes,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#contributedBytes%2CPeerConn"><span class="Identifier">contributedBytes</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -1369,6 +1393,18 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 </div>
 
 </div>
+<div id="queueDownloadCancel-procs-all">
+  <div id="queueDownloadCancel,PeerConn,int,int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#queueDownloadCancel%2CPeerConn%2Cint%2Cint%2Cint"><span class="Identifier">queueDownloadCancel</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Called under the client lock. A Fast peer can answer a CANCEL with a PIECE or a REJECT. Remember the tuple separately from active ownership.
+
+  </dd>
+</div>
+
+</div>
 <div id="queuedUploadBlocks-procs-all">
   <div id="queuedUploadBlocks,PeerConn">
   <dt><pre><span class="Keyword">proc</span> <a href="#queuedUploadBlocks%2CPeerConn"><span class="Identifier">queuedUploadBlocks</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span><span class="Other">]</span> {.
@@ -1376,6 +1412,18 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
   <dd>
 
     Bounded copy. Do no formatting or JSON construction under the writer lock.
+
+  </dd>
+</div>
+
+</div>
+<div id="recentDownload-procs-all">
+  <div id="recentDownload,PeerConn,uint32,uint32,uint32">
+  <dt><pre><span class="Keyword">proc</span> <a href="#recentDownload%2CPeerConn%2Cuint32%2Cuint32%2Cuint32"><span class="Identifier">recentDownload</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">piece</span><span class="Other">,</span> <span class="Identifier">offset</span><span class="Other">,</span> <span class="Identifier">length</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    A replay of a recent answer is not a never-requested block.
 
   </dd>
 </div>

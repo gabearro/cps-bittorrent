@@ -129,6 +129,58 @@ block test_syn_requires_current_ack:
     doAssert client.processIncoming(reply).stateChanged and client.state == usConnected
   echo "PASS: stale STATE and RESET cannot change a pending SYN, including at sequence wrap"
 
+block retransmittedOpen:
+  for start in [1'u16, high(uint16)]:
+    let dial = newUtpSocket(122)
+    let accept = newUtpSocket(0)
+    accept.seqNr = start
+    let syn = dial.makeSynPacket()
+    let lost = accept.processIncoming(syn).response
+    let first = accept.makeDataPacket("first")
+    let second = accept.makeDataPacket("next")
+    let next = accept.seqNr
+    let retry = accept.processIncoming(syn).response
+    doAssert decodeHeader(retry).seqNr == decodeHeader(lost).seqNr
+    doAssert accept.seqNr == next and accept.bytesAcked == 0
+    doAssert dial.processIncoming(retry).stateChanged
+    let gap = dial.processIncoming(second)
+    doAssert gap.payload.len == 0
+    discard accept.processIncoming(gap.response)
+    doAssert accept.bytesAcked == 4 and accept.curWindow == 5
+    let filled = dial.processIncoming(first)
+    doAssert filled.payload == "firstnext"
+    discard accept.processIncoming(filled.response)
+    doAssert accept.curWindow == 0 and accept.bytesAcked == 9
+    doAssert decodeHeader(accept.makeDataPacket("last")).seqNr == next
+    doAssert accept.processIncoming(dial.makeDataPacket("inbound")).payload == "inbound"
+    doAssert accept.processIncoming(syn).response.len == 0
+  echo "PASS: resending a lost SYN reply keeps all early data readable exactly once"
+
+block reorderedReceiveWindows:
+  for start in [1'u16, high(uint16)]:
+    let rx = newUtpSocket(123, receiveLimit = 1500)
+    let tx = newUtpSocket(0)
+    tx.seqNr = start
+    discard rx.processIncoming(tx.processIncoming(rx.makeSynPacket()).response)
+    let packet = repeat('d', 750)
+    var earlier = decodeHeader(rx.processIncoming(tx.makeDataPacket(packet), true).response)
+    var full = decodeHeader(rx.processIncoming(tx.makeDataPacket(packet), true).response)
+    earlier.timestamp = high(uint32) - 10
+    full.timestamp = high(uint32) - 1
+    discard tx.processIncoming(encodeHeader(full))
+    doAssert tx.wndSize == 0 and tx.bytesAcked == 1500
+    discard tx.processIncoming(encodeHeader(earlier))
+    doAssert tx.wndSize == 0 and tx.sendWindowAvailable() == 0
+    doAssert rx.takeReceived(high(int)) == packet & packet
+    var read = decodeHeader(rx.windowUpdate())
+    read.timestamp = 2
+    doAssert read.ackNr == full.ackNr
+    discard tx.processIncoming(encodeHeader(read))
+    doAssert tx.sendWindowAvailable() == 1500
+    discard tx.processIncoming(encodeHeader(full))
+    doAssert tx.sendWindowAvailable() == 1500 and tx.bytesAcked == 1500
+  echo "PASS: stale reports cannot reopen or close newer windows at sequence or time wrap"
+
 block test_state_packet:
   let sock = newUtpSocket(300)
   sock.ackNr = 5

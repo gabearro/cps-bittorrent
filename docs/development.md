@@ -61,10 +61,16 @@ and verification marks a piece complete before it is announced to peers.
 - Track wire traffic separately from useful file data. Tracker download totals
   use accepted peer payload and web seed bytes, including retries. Rechecking
   existing files changes verified progress without creating network traffic.
-- Announce to each tracker on its own schedule. Honor minimum intervals and
-  keep scrape failures separate from announce status.
+- A nonempty announce-list supersedes the legacy announce URL. Announce to
+  each eligible tracker on its own schedule. Honor minimum intervals even
+  across private failover. Keep scrape failures separate from announce
+  status. Withdraw a pending completion when verified data is lost.
 - Count both live peers and pending dials before filling connection slots.
   Return outstanding requests to the scheduler on disconnect or deselection.
+- Fast peers answer ordinary requests explicitly on choke. Retain ownership
+  until the reply or a separate cancellation, timeout or disconnect. A
+  local choke retires pending ordinary upload reads even if another grant
+  follows immediately. Preserve eligible Allowed Fast reads.
 - Keep peer interest current even when the remaining selection is unavailable.
   Cache a matching piece per peer. When it commits, search for the next one
   and wrap to include earlier HAVEs. Refresh after replacing the bitfield,
@@ -88,7 +94,8 @@ and verification marks a piece complete before it is announced to peers.
 - Consume clean checkpoints before accepting writes. A missing, changed
   or uncertain file stamp invalidates every piece touching that file.
   Include boundary fragments for skipped files. A recheck reads the data
-  even on a checkpoint hit.
+  even on a checkpoint hit. Compare file observations around every scan
+  and retry once on a change before returning an error.
 - Read-only sources use `sskFile` or `sskFolder`. Open every member read-only,
   insist on exact sizes and verify all pieces. Ignore fragments and resume
   checkpoints. Abort a failed recheck before reopening the request queue.

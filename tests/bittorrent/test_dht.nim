@@ -68,6 +68,30 @@ block: # routing table - add and find
   assert firstDist < secondDist or firstDist == secondDist, "sorted by distance"
   echo "PASS: routing table - add and find"
 
+block: # BEP 5 referrals must be both responsive and recently active.
+  const now = 4000.0
+  proc id(n: int): NodeId = result[0] = byte(n)
+  var rt = newRoutingTable(id(255))
+  for i in 1..12:
+    let seen = if i == 2: now - 900 else: now - 1
+    doAssert rt.addNode(DhtNode(id: id(i * 16), ip: "192.0.2." & $i, port: 6881,
+      lastSeen: seen, lastQueried: if i == 1: 0.0 else: seen))
+  rt.markFailed(id(48))
+  # Inbound-only, expired, failed and requester entries remain available
+  # for local lookups. None should displace an eligible referral.
+  doAssert rt.findClosest(id(1), 12).len == 12
+  let contacts = rt.findReferrals(id(1), id(64), now)
+  doAssert contacts.len == K
+  for i, contact in contacts: doAssert contact.id == id(80 + i * 16)
+  # An inbound query refreshes a confirmed endpoint only at its known port.
+  var ping = DhtNode(id: id(32), ip: "192.0.2.2", port: 6882, lastSeen: now)
+  doAssert not rt.addNode(ping)
+  doAssert rt.findReferrals(id(1), id(64), now)[0].id == id(80)
+  ping.port = 6881
+  doAssert rt.addNode(ping)
+  doAssert rt.findReferrals(id(1), id(64), now)[0].id == id(32)
+  echo "PASS: DHT replies fill all slots with the nearest good contacts"
+
 block: # routing table - don't add self
   let ownId = generateNodeId()
   var rt = newRoutingTable(ownId)

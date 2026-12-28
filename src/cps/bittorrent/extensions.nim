@@ -31,6 +31,7 @@ type
     metadataSize*: int  ## From remote handshake (BEP 9)
     yourip*: string     ## Our external IP (from remote)
     remoteListenPort*: uint16  ## Remote peer's listening port from "p" (BEP 10)
+    prefersEncryption*: bool  ## Remote "e" preference for peer exchange (BEP 11).
     reqq*: int          ## Effective request queue size
     reqqAdvertised*: bool ## Distinguish an explicit limit from our fallback
     uploadOnly*: bool   ## BEP 21: remote is a partial seed (upload only)
@@ -168,6 +169,9 @@ proc decodeExtHandshake*(reg: var ExtensionRegistry, payload: string) =
   let ip = root.getOrDefault("yourip")
   if ip != nil and ip.kind == bkStr:
     reg.yourip = ip.strVal
+  let encryption = root.getOrDefault("e")
+  if encryption != nil and encryption.kind == bkInt and encryption.intVal in 0'i64 .. 1'i64:
+    reg.prefersEncryption = encryption.intVal == 1
   let upload = root.getOrDefault("upload_only")
   if upload != nil and upload.kind == bkInt:
     reg.uploadOnly = upload.intVal != 0

@@ -491,7 +491,9 @@ proc reserveBandwidth*(limiter: BandwidthLimiter, bytes: int,
   let local = limiter.reserve(bytes, dir, true)
   if limiter == nil or limiter.parent == nil: return local
   if local == nil: return limiter.parent.reserve(bytes, dir, true, limiter)
-  if not limiter.parent.isLimited(dir): return local
+  # A locally queued frame reaches the shared budget only after its local
+  # grant. A global cap may have been enabled while it waited.
+  if local.ready == nil and not limiter.parent.isLimited(dir): return local
   let ready = newCpsVoidFuture()
   ready.ensureShared()
   ready.pinFutureRuntime()

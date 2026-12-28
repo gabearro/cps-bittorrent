@@ -35,29 +35,29 @@ nim	UtpPacketHeader	cps/bittorrent/utp.html#UtpPacketHeader	object UtpPacketHead
 nim	UtpPacket	cps/bittorrent/utp.html#UtpPacket	object UtpPacket		66
 nim	OutstandingPacket	cps/bittorrent/utp.html#OutstandingPacket	object OutstandingPacket		71
 nim	UtpSocket	cps/bittorrent/utp.html#UtpSocket	type UtpSocket		79
-nim	seqNrAfter	cps/bittorrent/utp.html#seqNrAfter,uint16,uint16	proc seqNrAfter(a, b: uint16): bool		138
-nim	newUtpSocket	cps/bittorrent/utp.html#newUtpSocket,uint16	proc newUtpSocket(connId: uint16; receiveLimit = DefaultWindowSize): UtpSocket		142
-nim	readableBytes	cps/bittorrent/utp.html#readableBytes,UtpSocket	proc readableBytes(sock: UtpSocket): int		167
-nim	receiveWindow	cps/bittorrent/utp.html#receiveWindow,UtpSocket	proc receiveWindow(sock: UtpSocket): int		171
-nim	canPairAck	cps/bittorrent/utp.html#canPairAck,UtpSocket,UtpPacketHeader,int	proc canPairAck(sock: UtpSocket; hdr: UtpPacketHeader; size: int): bool		175
-nim	takeReceived	cps/bittorrent/utp.html#takeReceived,UtpSocket,int	proc takeReceived(sock: UtpSocket; size: int): string		205
-nim	getBaseDelay	cps/bittorrent/utp.html#getBaseDelay,UtpSocket	proc getBaseDelay(sock: UtpSocket): uint32		238
-nim	updateBaseDelay	cps/bittorrent/utp.html#updateBaseDelay,UtpSocket,uint32	proc updateBaseDelay(sock: UtpSocket; delaySample: uint32)		286
-nim	observeTimestamp	cps/bittorrent/utp.html#observeTimestamp,UtpSocket,uint32	proc observeTimestamp(sock: UtpSocket; timestamp: uint32; receivedAt = epochTime())		290
-nim	computeTimestampDiff	cps/bittorrent/utp.html#computeTimestampDiff,UtpSocket	proc computeTimestampDiff(sock: UtpSocket): uint32		297
-nim	encodeHeader	cps/bittorrent/utp.html#encodeHeader,UtpPacketHeader	proc encodeHeader(h: UtpPacketHeader): string		316
-nim	decodeHeader	cps/bittorrent/utp.html#decodeHeader,string	proc decodeHeader(data: string): UtpPacketHeader		320
-nim	decodePacket	cps/bittorrent/utp.html#decodePacket,string	proc decodePacket(data: string): UtpPacket		335
-nim	encodePacket	cps/bittorrent/utp.html#encodePacket,UtpPacket	proc encodePacket(pkt: UtpPacket): string		362
-nim	makeSynPacket	cps/bittorrent/utp.html#makeSynPacket,UtpSocket	proc makeSynPacket(sock: UtpSocket): string		394
-nim	makeStatePacket	cps/bittorrent/utp.html#makeStatePacket,UtpSocket	proc makeStatePacket(sock: UtpSocket): string		423
-nim	windowUpdate	cps/bittorrent/utp.html#windowUpdate,UtpSocket	proc windowUpdate(sock: UtpSocket): string		428
-nim	queueDataPacket	cps/bittorrent/utp.html#queueDataPacket,UtpSocket,openArray[char]	proc queueDataPacket(sock: UtpSocket; payload: openArray[char])		440
-nim	makeDataPacket	cps/bittorrent/utp.html#makeDataPacket,UtpSocket,string	proc makeDataPacket(sock: UtpSocket; payload: string): string		459
-nim	makeFinPacket	cps/bittorrent/utp.html#makeFinPacket,UtpSocket	proc makeFinPacket(sock: UtpSocket; releaseInput = false): string		464
-nim	makeResetPacket	cps/bittorrent/utp.html#makeResetPacket,UtpSocket	proc makeResetPacket(sock: UtpSocket): string		489
-nim	takeFastRetransmits	cps/bittorrent/utp.html#takeFastRetransmits,UtpSocket	proc takeFastRetransmits(sock: UtpSocket): seq[string]		702
-nim	processIncoming	cps/bittorrent/utp.html#processIncoming,UtpSocket,string,float	proc processIncoming(sock: UtpSocket; data: string; bufferPayload = false;\n                receivedAt = 0.0): tuple[response: string, payload: string,\n    stateChanged: bool]		713
-nim	canSend	cps/bittorrent/utp.html#canSend,UtpSocket	proc canSend(sock: UtpSocket): bool		824
-nim	sendWindowAvailable	cps/bittorrent/utp.html#sendWindowAvailable,UtpSocket	proc sendWindowAvailable(sock: UtpSocket): int		831
-nim	checkTimeouts	cps/bittorrent/utp.html#checkTimeouts,UtpSocket	proc checkTimeouts(sock: UtpSocket): seq[string]		856
+nim	seqNrAfter	cps/bittorrent/utp.html#seqNrAfter,uint16,uint16	proc seqNrAfter(a, b: uint16): bool		144
+nim	newUtpSocket	cps/bittorrent/utp.html#newUtpSocket,uint16	proc newUtpSocket(connId: uint16; receiveLimit = DefaultWindowSize): UtpSocket		148
+nim	readableBytes	cps/bittorrent/utp.html#readableBytes,UtpSocket	proc readableBytes(sock: UtpSocket): int		173
+nim	receiveWindow	cps/bittorrent/utp.html#receiveWindow,UtpSocket	proc receiveWindow(sock: UtpSocket): int		177
+nim	canPairAck	cps/bittorrent/utp.html#canPairAck,UtpSocket,UtpPacketHeader,int	proc canPairAck(sock: UtpSocket; hdr: UtpPacketHeader; size: int): bool		181
+nim	takeReceived	cps/bittorrent/utp.html#takeReceived,UtpSocket,int	proc takeReceived(sock: UtpSocket; size: int): string		211
+nim	getBaseDelay	cps/bittorrent/utp.html#getBaseDelay,UtpSocket	proc getBaseDelay(sock: UtpSocket): uint32		244
+nim	updateBaseDelay	cps/bittorrent/utp.html#updateBaseDelay,UtpSocket,uint32	proc updateBaseDelay(sock: UtpSocket; delaySample: uint32)		292
+nim	observeTimestamp	cps/bittorrent/utp.html#observeTimestamp,UtpSocket,uint32	proc observeTimestamp(sock: UtpSocket; timestamp: uint32; receivedAt = epochTime())		296
+nim	computeTimestampDiff	cps/bittorrent/utp.html#computeTimestampDiff,UtpSocket	proc computeTimestampDiff(sock: UtpSocket): uint32		302
+nim	encodeHeader	cps/bittorrent/utp.html#encodeHeader,UtpPacketHeader	proc encodeHeader(h: UtpPacketHeader): string		321
+nim	decodeHeader	cps/bittorrent/utp.html#decodeHeader,string	proc decodeHeader(data: string): UtpPacketHeader		325
+nim	decodePacket	cps/bittorrent/utp.html#decodePacket,string	proc decodePacket(data: string): UtpPacket		340
+nim	encodePacket	cps/bittorrent/utp.html#encodePacket,UtpPacket	proc encodePacket(pkt: UtpPacket): string		367
+nim	makeSynPacket	cps/bittorrent/utp.html#makeSynPacket,UtpSocket	proc makeSynPacket(sock: UtpSocket): string		399
+nim	makeStatePacket	cps/bittorrent/utp.html#makeStatePacket,UtpSocket	proc makeStatePacket(sock: UtpSocket): string		428
+nim	windowUpdate	cps/bittorrent/utp.html#windowUpdate,UtpSocket	proc windowUpdate(sock: UtpSocket): string		433
+nim	queueDataPacket	cps/bittorrent/utp.html#queueDataPacket,UtpSocket,openArray[char]	proc queueDataPacket(sock: UtpSocket; payload: openArray[char])		445
+nim	makeDataPacket	cps/bittorrent/utp.html#makeDataPacket,UtpSocket,string	proc makeDataPacket(sock: UtpSocket; payload: string): string		464
+nim	makeFinPacket	cps/bittorrent/utp.html#makeFinPacket,UtpSocket	proc makeFinPacket(sock: UtpSocket; releaseInput = false): string		469
+nim	makeResetPacket	cps/bittorrent/utp.html#makeResetPacket,UtpSocket	proc makeResetPacket(sock: UtpSocket): string		494
+nim	takeFastRetransmits	cps/bittorrent/utp.html#takeFastRetransmits,UtpSocket	proc takeFastRetransmits(sock: UtpSocket): seq[string]		707
+nim	processIncoming	cps/bittorrent/utp.html#processIncoming,UtpSocket,string,float	proc processIncoming(sock: UtpSocket; data: string; bufferPayload = false;\n                receivedAt = 0.0): tuple[response: string, payload: string,\n    stateChanged: bool]		739
+nim	canSend	cps/bittorrent/utp.html#canSend,UtpSocket	proc canSend(sock: UtpSocket): bool		872
+nim	sendWindowAvailable	cps/bittorrent/utp.html#sendWindowAvailable,UtpSocket	proc sendWindowAvailable(sock: UtpSocket): int		879
+nim	checkTimeouts	cps/bittorrent/utp.html#checkTimeouts,UtpSocket	proc checkTimeouts(sock: UtpSocket): seq[string]		904

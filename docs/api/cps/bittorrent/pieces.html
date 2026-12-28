@@ -188,7 +188,7 @@
 
 </ul>
 <ul class="simple nested-toc-section">cancelBlockRequest
-  <li><a class="reference" href="#cancelBlockRequest%2CPieceManager%2Cint%2Cint" title="cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)">cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
+  <li><a class="reference" href="#cancelBlockRequest%2CPieceManager%2Cint%2Cint" title="cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int; web = false)">cancelBlockRequest(pm: PieceManager; pieceIdx: int; offset: int; web = false)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">cancelPeerRequests
@@ -323,7 +323,7 @@
 
 </ul>
 <ul class="simple nested-toc-section">markBlockRequested
-  <li><a class="reference" href="#markBlockRequested%2CPieceManager%2Cint%2Cint" title="markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)">markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int)</a></li>
+  <li><a class="reference" href="#markBlockRequested%2CPieceManager%2Cint%2Cint" title="markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int; web = false)">markBlockRequested(pm: PieceManager; pieceIdx: int; offset: int; web = false)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">markOptimistic
@@ -865,11 +865,11 @@
 </div>
 <div id="cancelBlockRequest-procs-all">
   <div id="cancelBlockRequest,PieceManager,int,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#cancelBlockRequest%2CPieceManager%2Cint%2Cint"><span class="Identifier">cancelBlockRequest</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#cancelBlockRequest%2CPieceManager%2Cint%2Cint"><span class="Identifier">cancelBlockRequest</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
+                        <span class="Identifier">web</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Cancel a block request (mark as empty again). If other peers are still racing this block, keep it as bsRequested.
+    Release the block only when neither a peer nor HTTP still owns it.
 
   </dd>
 </div>
@@ -1209,11 +1209,11 @@
 </div>
 <div id="markBlockRequested-procs-all">
   <div id="markBlockRequested,PieceManager,int,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#markBlockRequested%2CPieceManager%2Cint%2Cint"><span class="Identifier">markBlockRequested</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#markBlockRequested%2CPieceManager%2Cint%2Cint"><span class="Identifier">markBlockRequested</span></a><span class="Other">(</span><span class="Identifier">pm</span><span class="Other">:</span> <a href="pieces.html#PieceManager"><span class="Identifier">PieceManager</span></a><span class="Other">;</span> <span class="Identifier">pieceIdx</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">offset</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
+                        <span class="Identifier">web</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Mark a block as requested (in-flight).
+    Mark a block as requested. The single HTTP owner is independent of the peer race list and shares the same partial-piece slot.
 
   </dd>
 </div>

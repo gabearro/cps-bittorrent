@@ -428,6 +428,9 @@ proc webDialog(client: TorrentClient, session: WebSession, group: TrackerGroup):
     if not reading.finished:
       await sleepOrSignal(int(clamp(limit - now, 1, 3_600_000)), route.delay)
     route.delay = nil
+    # The read waker also exists during an in-flight announce. A manual
+    # refresh at that point is satisfied by the pending reply.
+    if awaitingReply: route.forced = false
     if not client.webLive(session): return
     if not reading.finished: continue
     let text = reading.read()
@@ -477,9 +480,15 @@ proc closeWebSession(client: TorrentClient, session: WebSession): CpsVoidFuture 
     if p.phase notin {wpTransferred, wpRetired}: p.stream.close()
     if p.task != nil and not p.task.finished: pending.add(p.task)
   if session.open and session.announced and not client.shutdownSignal.finished:
-    let msg = webTorrentAnnounce(client.webParams(session, teStopped), [])
-    let stopping = session.socket.sendText(msg)
-    await waitAllOrSignal([stopping], 200, client.shutdownSignal)
+    # Completion can arrive while a regular announce awaits its reply.
+    # The socket serializes whole frames. Queue both in order under the
+    # same bounded close deadline, without waiting for another response.
+    var finalWrites: seq[CpsVoidFuture]
+    if not session.completed and client.trackerCompleted != nil and client.trackerCompleted.finished:
+      session.completed = true
+      finalWrites.add(session.socket.sendText(webTorrentAnnounce(client.webParams(session, teCompleted), [])))
+    finalWrites.add(session.socket.sendText(webTorrentAnnounce(client.webParams(session, teStopped), [])))
+    await waitAllOrSignal(finalWrites, 200, client.shutdownSignal)
   session.socket.close()
   if pending.len > 0: await waitAll(pending)
   session.pending.setLen(0)

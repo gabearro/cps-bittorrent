@@ -2,14 +2,22 @@
 ## A record is consumed before opening a payload for writes and only replaced
 ## after a clean stop. Loss, corruption or an I/O error costs a disk scan.
 
-import std/[os, strutils]
+import std/[os, strutils, tables]
 import metainfo, sha1
 when defined(posix):
   import std/posix
+else:
+  import std/times
 
 type
   # Native-endian, fixed-width values. The format is local to this machine.
   FileStamp = array[7, uint64]
+  ScanSnapshot* = ref object
+    ## Temporary observations also cover short files, missing paths and
+    ## volumes unsuitable for durable checkpoints. Never serialize them.
+    base*: string
+    files: seq[FileStamp]
+    selection: Table[int, FileStamp]  # Sparse instead of files during priority changes.
   ResumeTracker* = ref object
     base, path, header, volume: string
     fallbackReason*: string
@@ -72,14 +80,17 @@ when defined(posix):
     # 10 ms. A second write during that tick would leave a stale signature.
     s.st_ctim.tv_nsec mod 10_000_000 == 0
 
+  proc observation(s: Stat): FileStamp =
+    [s.st_dev.uint64, s.st_ino.uint64, s.st_size.uint64,
+     s.st_mtim.tv_sec.uint64, s.st_mtim.tv_nsec.uint64,
+     s.st_ctim.tv_sec.uint64, s.st_ctim.tv_nsec.uint64]
+
   proc stamp(s: Stat): FileStamp =
     # Without a regular, uniquely named inode and a fine-grained status
     # change time we cannot distinguish edits which preserved mtime.
     if not S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_ino == 0 or
         s.coarseChangeTime: return
-    [s.st_dev.uint64, s.st_ino.uint64, s.st_size.uint64,
-     s.st_mtim.tv_sec.uint64, s.st_mtim.tv_nsec.uint64,
-     s.st_ctim.tv_sec.uint64, s.st_ctim.tv_nsec.uint64]
+    s.observation
 
   proc stamp(fd: cint): FileStamp =
     var s: Stat
@@ -175,12 +186,24 @@ proc startResume*(info: TorrentInfo, base, directory, volume: string): ResumeTra
     except CatchableError:
       result = nil
 
-proc pathStamp(tracker: ResumeTracker, file: FileEntry,
-               flush: bool): tuple[value: FileStamp, coarse: bool] =
+when not defined(posix):
+  proc observation(status: FileInfo): FileStamp =
+    [status.id.device.uint64, status.id.file.uint64, status.size.uint64,
+     status.lastWriteTime.toUnix.uint64, status.lastWriteTime.nanosecond.uint64, 0'u64, 0'u64]
+
+proc pathStamp(base: string, file: FileEntry, flush: bool,
+               observe = false): tuple[value, seen: FileStamp, coarse: bool] =
+  let path = base / file.path
   when defined(posix):
-    let path = tracker.base / file.path
     var s: Stat
     if lstat(path.cstring, s) != 0: return
+    if observe:
+      # Ordinary downloads open the target of an alias, but an alias must
+      # never qualify for checkpoint reuse.
+      if S_ISLNK(s.st_mode):
+        if stat(path.cstring, s) == 0: result.seen = s.observation
+        return
+      result.seen = s.observation
     result.coarse = file.length > 0 and S_ISREG(s.st_mode) and s.coarseChangeTime
     if s.st_size.int64 != file.length: return
     result.value = s.stamp
@@ -191,6 +214,11 @@ proc pathStamp(tracker: ResumeTracker, file: FileEntry,
         return
       defer: discard posix.close(fd)
       if not fd.sync() or fd.stamp != result.value: result.value = default(FileStamp)
+  else:
+    if observe:
+      try:
+        result.seen = getFileInfo(path).observation
+      except OSError: discard
 
 proc recordSparseFile*(tracker: ResumeTracker, index: int, f: File) =
   ## Record the identity immediately after this open created a zero-filled
@@ -203,12 +231,17 @@ proc recordSparseFile*(tracker: ResumeTracker, index: int, f: File) =
     tracker.stamps[index] = current
 
 proc beginValidation*(tracker: ResumeTracker, info: TorrentInfo, fast: bool,
-                      cancelled: proc(): bool {.gcsafe.}): bool =
-  ## Capture pre-scan stamps so changes during use cannot be mistaken for
-  ## the contents we originally verified at startup.
-  tracker.ready = false
-  tracker.fallbackReason = ""
-  if not fast:
+                      cancelled: proc(): bool {.gcsafe.},
+                      scan: ScanSnapshot = nil): bool =
+  ## A live check needs its own view even with no checkpoint. Collect both
+  ## observations in one metadata pass on the warm path.
+  if scan != nil: scan.files.setLen(info.files.len)
+  if tracker == nil and scan == nil: return true
+  let base = if tracker != nil: tracker.base else: scan.base
+  if tracker != nil:
+    tracker.ready = false
+    tracker.fallbackReason = ""
+  if tracker != nil and not fast:
     # A missing destination may still have a checkpoint from an older
     # copy. No prior piece state applies to a new directory.
     tracker.loaded = false
@@ -216,7 +249,9 @@ proc beginValidation*(tracker: ResumeTracker, info: TorrentInfo, fast: bool,
   var coarse, reusable = false
   for i, file in info.files:
     if cancelled != nil and cancelled(): return false
-    let (current, rounded) = tracker.pathStamp(file, false)
+    let (current, seen, rounded) = base.pathStamp(file, false, observe = scan != nil)
+    if scan != nil: scan.files[i] = seen
+    if tracker == nil: continue
     coarse = coarse or rounded
     reusable = reusable or (file.length > 0 and current != default(FileStamp))
     let matches = current != default(FileStamp) and tracker.stamps[i] == current
@@ -233,14 +268,42 @@ proc beginValidation*(tracker: ResumeTracker, info: TorrentInfo, fast: bool,
     tracker.fallbackReason = "Coarse file timestamps require verification."
   true
 
+proc observeSelection*(scan: ScanSnapshot, file: FileEntry, index: int) =
+  ## Keep the first observation even when several checked pieces overlap
+  ## this file. Demotions and unverified pieces need no observations.
+  if index notin scan.selection:
+    scan.selection[index] = scan.base.pathStamp(file, false, observe = true).seen
+
+iterator observedFiles*(scan: ScanSnapshot): int =
+  ## Visit each payload path covered by a selection change exactly once.
+  for index in scan.selection.keys: yield index
+
+proc unchanged*(scan: ScanSnapshot, file: FileEntry, index: int): bool =
+  ## Compare this path with the first observation or the most recent
+  ## verified promotion at the same file index.
+  let expected = if scan.files.len > 0: scan.files[index] else: scan.selection[index]
+  scan.base.pathStamp(file, false, observe = true).seen == expected
+
+proc recordPromotion*(scan: ScanSnapshot, index: int, f: File) =
+  ## Observe the handle we actually flushed, never a later path replacement.
+  when defined(posix):
+    var status: Stat
+    if fstat(getFileHandle(f).cint, status) != 0: raiseOSError(osLastError())
+    let observed = status.observation
+  else:
+    let observed = f.getFileInfo().observation
+  if scan.files.len > 0: scan.files[index] = observed
+  else: scan.selection[index] = observed
+
 proc safeToRestore*(tracker: ResumeTracker, info: TorrentInfo,
                     cancelled: proc(): bool {.gcsafe.}): bool =
-  ## Revalidate after mixed cache hits and physical reads.
+  ## Revalidate checkpoint shortcuts only. A complete disk scan checks every
+  ## observed file using its independent ScanSnapshot, including cache misses.
   for i, file in info.files:
     if cancelled != nil and cancelled(): return false
     if tracker.unchanged[i] or (tracker.freshSparse.len > 0 and tracker.freshSparse[i]):
       if tracker.stamps[i] == default(FileStamp) or
-         tracker.pathStamp(file, false).value != tracker.stamps[i]:
+         tracker.base.pathStamp(file, false).value != tracker.stamps[i]:
         return false
   true
 
@@ -280,7 +343,7 @@ proc saveResume*(tracker: ResumeTracker, info: TorrentInfo): bool =
     var raw = tracker.header
     raw.setLen(start + count)
     for i, file in info.files:
-      let current = tracker.pathStamp(file, tracker.dirty[i]).value
+      let current = tracker.base.pathStamp(file, tracker.dirty[i]).value
       if current != tracker.stamps[i]:
         tracker.stamps[i] = default(FileStamp)
     if count > 0: copyMem(addr raw[start], addr tracker.stamps[0], count)

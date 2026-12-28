@@ -292,6 +292,47 @@ block trustedManual:
     tc.releaseTransfers()
   echo "PASS: private metadata retains only independently tracker-confirmed routes"
 
+block trackerProvenance:
+  let ip = "203.0.113.23"
+  let key = peerKey(ip, 6881)
+  for source in [srcDht, srcPex]:
+    for swarm in [srPrimary, srAlternate]:
+      for manual in [false, true]:
+        let tc = hybridMagnet()
+        doAssert tc.queuePeerIfNeeded(ip, 6881, source)
+        doAssert tc.queuePeerIfNeeded(ip, 6882, source)
+        doAssert not tc.queuePeerIfNeeded(ip, 6881, srcTracker, swarm = swarm)
+        if manual: doAssert tc.addManualPeer(key)
+        tc.isPrivate = true
+        tc.applyPrivateProtocolGating()
+        doAssert tc.pendingPeerKeys.len == 1 and tc.pendingPeers.len == 1
+        let retained = tc.popPendingPeer()
+        doAssert retained.key == key and retained.source == srcTracker
+        doAssert retained.swarm == swarm and tc.otherPeerRoutes.len == 0
+        tc.releaseTransfers()
+    let active = hybridMagnet()
+    let peer = active.attach(ip, 1)
+    peer.source = source
+    doAssert not active.queuePeerIfNeeded(ip, 6881, srcTracker)
+    doAssert peer.source == source
+    active.isPrivate = true
+    active.applyPrivateProtocolGating()
+    doAssert active.peers.len == 0 and active.pendingPeers.len == 1
+    let next = active.popPendingPeer()
+    doAssert next.key == key and next.source == srcTracker and next.swarm == srPrimary
+    active.releaseTransfers()
+    let expired = hybridMagnet()
+    doAssert expired.queuePeerIfNeeded(ip, 6881, source)
+    doAssert not expired.queuePeerIfNeeded(ip, 6881, srcTracker)
+    expired.updatePeerPolicy(nil, @[ip])
+    expired.updatePeerPolicy(nil, @[])
+    doAssert expired.queuePeerIfNeeded(ip, 6881, source)
+    expired.isPrivate = true
+    expired.applyPrivateProtocolGating()
+    doAssert expired.pendingPeers.len == 0 and expired.pendingPeerKeys.len == 0
+    expired.releaseTransfers()
+  echo "PASS: tracker evidence follows the exact endpoint and swarm, ending on eviction"
+
 block manualPriority:
   let tc = hybridMagnet()
   for i in 1..MaxPendingPeers:

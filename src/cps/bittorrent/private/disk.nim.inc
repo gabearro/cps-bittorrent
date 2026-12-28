@@ -172,6 +172,33 @@ proc discardReads(q: DiskQueue, peer: PeerConn) =
     q.uploads.dropTurn(turn, peer)
   q.wake.set()
 
+proc chokeReads(q: DiskQueue, peer: PeerConn) =
+  # CHOKE ends the old grant even if UNCHOKE arrives before disk completion.
+  # Compact only this connection's bounded FIFO. The submitted head must
+  # stay in place until finishRead, including when a CANCEL already won.
+  if q == nil or q.uploads.len == 0: return
+  let turn = q.uploads.peers.getOrDefault(cast[pointer](peer))
+  if turn == nil: return
+  let submitted = q.reading != nil and turn == q.uploads.turns.head
+  var keep = 0
+  for i in 0 ..< turn.value.len:
+    let request = turn.value[i]
+    if not request.cancelled and
+        not (peer.peerSupportsFastExt and request.index.uint32 in peer.outboundAllowedFast):
+      request.cancelled = true
+      inc peer.timeline.declined
+      if peer.peerSupportsFastExt:
+        discard peer.commands.trySend(rejectRequestMsg(request.index.uint32,
+          request.offset.uint32, request.length.uint32))
+    if not request.cancelled or (submitted and i == 0):
+      if keep < i: turn.value[keep] = request
+      inc keep
+  if keep == turn.value.len: return
+  dec q.uploads.len, turn.value.len - keep
+  while turn.value.len > keep: discard turn.value.popLast()
+  if keep == 0: q.uploads.dropTurn(turn, peer)
+  q.wake.set()
+
 proc popFirst(uploads: var DiskUploads): DiskUpload =
   # Rotate only when retiring a request. The head owns q.reading across
   # cancellation, new arrivals, and storage fences until finishRead pops it.

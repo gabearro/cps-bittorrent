@@ -80,13 +80,9 @@ proc parseMagnetSource*(magnet: MagnetLink, source, data: string): TorrentMetain
   result.info.infoHash = magnet.infoHash
   var hints = MagnetSourceHints(sourceKey: bytesToHex(sha256(source)),
     trackerTiers: move(result.announceList), webSeeds: move(result.urlList))
-  if result.announce.len > 0:
-    var found = false
-    for tier in hints.trackerTiers:
-      if result.announce in tier:
-        found = true
-        break
-    if not found: hints.trackerTiers.insert(@[result.announce], 0)
+  # Apply BEP 12 within the source document before merging explicit magnet hints.
+  if hints.trackerTiers.len == 0 and result.announce.len > 0:
+    hints.trackerTiers.add(@[result.announce])
   result.applyMagnetHints(magnet, hints)
 
 proc sourceTrackerOnly*(meta: TorrentMetainfo, url: string): bool =

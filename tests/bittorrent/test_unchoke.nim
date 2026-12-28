@@ -2,10 +2,10 @@
 include cps/bittorrent/client
 import std/options
 
-proc fixture(count: int, state = csDownloading, interested = true):
+proc fixture(count: int, state = csDownloading, interested = true, pieces = 1):
     tuple[tc: TorrentClient, peers: seq[PeerConn]] =
-  let info = TorrentInfo(name: "demo", totalLength: 4, pieceLength: 4,
-    pieces: repeat('x', 20), files: @[FileEntry(path: "demo", length: 4)])
+  let info = TorrentInfo(name: "demo", totalLength: 4 * pieces, pieceLength: 4,
+    pieces: repeat('x', 20 * pieces), files: @[FileEntry(path: "demo", length: 4 * pieces)])
   let tc = newTorrentClient(TorrentMetainfo(info: info))
   tc.state = state
   for i in 0 ..< count:
@@ -32,6 +32,65 @@ proc messages(peer: PeerConn): seq[MessageId] =
     let cmd = peer.commands.tryRecv()
     if cmd.isNone: return
     result.add(cmd.get.id)
+
+proc revokeReads(fast, submitted, cancelFirst: bool): CpsVoidFuture {.cps.} =
+  # Delay disk completion across a rotation and immediate vacancy. A queued
+  # writer reply predates CHOKE and must not also receive a rejection.
+  let group = fixture(2, csSeeding, false, pieces = 2)
+  let tc = group.tc
+  let a = group.peers[0]
+  let b = group.peers[1]
+  tc.config.uploadPolicy = uspRoundRobin
+  tc.config.uploadSlots = 1
+  tc.restoreVerifiedPieces(@[true, true])
+  let q = newDiskQueue(0, 1)
+  tc.disk = q
+  q.cacheWindow(ReadWindow(index: 0, data: "abcd"))
+  q.cacheWindow(ReadWindow(index: 1, data: "wxyz"))
+  a.peerSupportsFastExt = fast
+  if fast: a.outboundAllowedFast = @[1'u32]
+  await tc.event(a, pekInterested)
+  tc.refreshUnchokes(100)
+  await tc.event(b, pekInterested)
+  doAssert a.messages() == @[msgUnchoke]
+  await a.sendPieceBlock(0, 3, "d")
+  await lock(tc.mtx)
+  try:
+    for i in 0 .. 2:
+      tc.queueDiskRead(a, 0, i, 1)
+      if fast: tc.queueDiskRead(a, 1, i, 1)
+    if submitted: q.reading = completedFuture("abcd")
+    if cancelFirst: doAssert tc.cancelQueuedRead(a, 0, 0, 1)
+    tc.refreshUnchokes(110)
+    doAssert a.amChoking and not b.amChoking
+    doAssert q.uploads.len == ord(submitted) + 3 * ord(fast)
+    if submitted: doAssert q.uploads.peekFirst().cancelled
+    doAssert a.commands.tryRecv().get().id == msgPiece
+    if fast and cancelFirst: doAssert a.commands.tryRecv().get().id == msgRejectRequest
+    doAssert a.commands.tryRecv().get().id == msgChoke
+    if fast:
+      for i in ord(cancelFirst) .. 2:
+        let r = a.commands.tryRecv().get()
+        doAssert r.id == msgRejectRequest and r.reqIndex == 0
+        doAssert r.reqBegin == i.uint32 and r.reqLength == 1
+    doAssert a.timeline.declined == int64(3 - ord(cancelFirst))
+    doAssert not tc.cancelQueuedRead(a, 0, 0, 1)
+    await tc.handlePeerEvent(PeerEvent(kind: pekNotInterested, peerAddr: b.cachedAddr,
+      connGeneration: b.connGeneration))
+    doAssert a.messages() == @[msgUnchoke]
+    tc.queueDiskRead(a, 0, 0, 1)  # A new request for the old range is independent.
+  finally:
+    unlock(tc.mtx)
+  await tc.drainDisk()
+  if fast:
+    for i in 0 .. 2:
+      let r = a.commands.tryRecv().get()
+      doAssert r.id == msgPiece and r.blockIndex == 1 and r.blockBegin == i.uint32
+  let fresh = a.commands.tryRecv().get()
+  doAssert fresh.id == msgPiece and fresh.blockIndex == 0 and fresh.blockBegin == 0
+  doAssert a.commands.len == 0 and q.uploads.len == 0 and q.uploads.peers.len == 0
+  tc.stop()
+  tc.releaseTransfers()
 
 proc intervalRates() =
   let (tc, peers) = fixture(7)
@@ -373,11 +432,11 @@ proc seedVacancies() =
   doAssert tc.optimisticPeerKey == returning.cachedAddr
   doAssert not returning.amChoking and silent.amChoking and arrival.amChoking
   returning.peerInterested = false
-  doAssert returning.queueChoke(true)
+  doAssert tc.queueChoke(returning, true)
   tc.refillUploads()
   doAssert not arrival.amChoking and silent.amChoking
   arrival.peerInterested = false
-  doAssert arrival.queueChoke(true)
+  doAssert tc.queueChoke(arrival, true)
   tc.refillUploads()
   doAssert tc.unchokedPeerCount == 4 and (not silent.amChoking or not incumbent.amChoking)
   echo "PASS: dry probes and vacancies prefer demonstrated or new demand and still fill the last grant"
@@ -525,12 +584,17 @@ proc steadySeedLimit() =
     tick()
     doAssert tc.uploadSlotLimit == 8 and tc.unchokedPeerCount == 8
     if i > 1: doAssert tc.uploadScheduling.rateLimited
-  # Actual local queue pressure must still allow a narrowing trial.
+  # Keep the read queue full across both samples. A grant rotation would
+  # withdraw ordinary requests and relieve the pressure between ticks.
   tc.disk = newDiskQueue(0, 1)
+  for i in 0 .. 7:
+    peers[i].peerSupportsFastExt = true
+    peers[i].outboundAllowedFast = @[0'u32]
   for i in 0 ..< DiskReadPressure:
     tc.disk.uploads.addLast(DiskUpload(peer: peers[i mod 8], length: 4))
   tick()
   tick()
+  doAssert tc.disk.uploads.len == DiskReadPressure
   doAssert tc.uploadScheduling.queuePressure and tc.uploadSlotLimit < 8
   echo "PASS: a full link keeps productive grants while a backed-up disk can still narrow them"
 
@@ -712,6 +776,11 @@ proc actualLoop(): CpsVoidFuture {.cps.} =
 
 proc exercise(): CpsVoidFuture {.cps.} =
   await cpsYield()
+  for fast in [false, true]:
+    for submitted in [false, true]:
+      for cancelFirst in [false, true]:
+        await revokeReads(fast, submitted, cancelFirst)
+  echo "PASS: CHOKE retires old reads once, preserving Allowed Fast and fresh requests"
   intervalRates()
   await rotation()
   await eagerSlots()

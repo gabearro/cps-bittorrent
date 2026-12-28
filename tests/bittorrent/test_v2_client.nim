@@ -333,6 +333,57 @@ proc scarceLayerSlot(root: string): CpsVoidFuture {.cps.} =
   tc.stop()
   tc.releaseTransfers()
 
+proc legacyHandshake(tc: TorrentClient, ip: string): PeerConn =
+  result = newPeerConn(ip, 5700, tc.metainfo.info.infoHashV1,
+    tc.peerId, tc.peerEvents, tc.localExtensions)
+  inc tc.nextConnGeneration
+  result.connGeneration = tc.nextConnGeneration
+  result.source = srcTracker
+  tc.setPeer(result.cachedAddr, result)
+  inc tc.halfOpenCount
+
+proc layerSlotHandoff(root: string): CpsVoidFuture {.cps.} =
+  let meta = parseTorrent(encode(v2Fixture(true)))
+  var config = offlineConfig(root)
+  config.metadataOnly = true
+  config.maxPeers = 2
+  let tc = newMagnetClient(MagnetLink(infoHash: meta.info.infoHash,
+    hasV1: true, infoHashV2: meta.info.infoHashV2), config)
+  tc.state = csDownloading
+  await tc.receiveMetainfo(meta.rawInfoDict, epochTime())
+  doAssert tc.layerExchange != nil
+
+  # A separate port cannot use the IP during a handshake or after a
+  # close until the old connection's disconnect has been processed.
+  let a = tc.legacyHandshake("192.0.2.1")
+  doAssert tc.queuePeerIfNeeded(a.ip, 5701, srcTracker, swarm = srAlternate)
+  doAssert tc.nextDial() < 0 and tc.pendingPeers.len == 1
+  a.state = psActive
+  await tc.handlePeerEvent(PeerEvent(kind: pekConnected, peerAddr: a.cachedAddr,
+    connGeneration: a.connGeneration))
+  doAssert tc.queuePeerIfNeeded("192.0.2.2", 5702, srcTracker, swarm = srAlternate)
+  let spare = tc.nextDial()
+  doAssert spare >= 0 and tc.nextPeer(spare).port == 5702 and not a.commands.isClosed
+  doAssert tc.nextDial() < 0 and a.commands.isClosed
+  doAssert tc.nextDial() < 0 and tc.pendingPeers.len == 1
+  await tc.handlePeerEvent(PeerEvent(kind: pekDisconnected, peerAddr: a.cachedAddr,
+    connGeneration: a.connGeneration))
+  let freed = tc.nextDial()
+  doAssert freed >= 0 and tc.nextPeer(freed).port == 5701
+
+  # One queued layer source needs only one slot, even across wakeups.
+  let b = tc.legacyHandshake("192.0.2.3")
+  let c = tc.legacyHandshake("192.0.2.4")
+  for peer in [b, c]:
+    peer.state = psActive
+    await tc.handlePeerEvent(PeerEvent(kind: pekConnected, peerAddr: peer.cachedAddr,
+      connGeneration: peer.connGeneration))
+  doAssert tc.queuePeerIfNeeded("192.0.2.5", 5703, srcTracker, swarm = srAlternate)
+  doAssert tc.nextDial() < 0 and tc.nextDial() < 0
+  doAssert b.commands.isClosed xor c.commands.isClosed
+  tc.stop()
+  tc.releaseTransfers()
+
 proc loopback(root: string, hybrid, preview: bool,
               alternate: bool = false, paddedV1: bool = false,
               viaV2: bool = false, stalePrimary: bool = false,
@@ -463,6 +514,7 @@ try:
   echo "PASS: swarm-specific peer exchange, private gating and magnet route validation"
   checked(scarceMetadataSlot(root / "scarce-metadata"))
   checked(scarceLayerSlot(root / "scarce"))
+  checked(layerSlotHandoff(root / "handoff"))
   checked(loopback(root / "alternate-only", true, false, viaV2 = true))
   checked(loopback(root / "retry", true, true, viaV2 = true, stalePrimary = true))
   echo "PASS: alternate-only MSE transfer, stale primary retry, and a single slot for hash layers"

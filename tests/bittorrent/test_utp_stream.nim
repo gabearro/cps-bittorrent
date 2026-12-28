@@ -982,7 +982,7 @@ proc testSelectiveRecovery(): CpsVoidFuture {.cps.} =
   mgr.close()
   echo "PASS: one selective ACK triggers two immediate stream repairs before the RTO"
 
-type CloseCase = enum loseData, loseFin, retire, resetPeer, reconnect, shutdown
+type CloseCase = enum loseData, loseFin, loseOpening, retire, resetPeer, reconnect, shutdown
 
 proc closeCase(mode: CloseCase): CpsFuture[bool] {.cps.} =
   # A scripted peer drops exactly one packet. Keep the manager running,
@@ -993,9 +993,10 @@ proc closeCase(mode: CloseCase): CpsFuture[bool] {.cps.} =
   remote.bindAddr("127.0.0.1", 0)
   let rx = newUtpSocket(90)
   let accepted = mgr.utpAccept()
-  await remote.sendToAddr(rx.makeSynPacket(), "127.0.0.1", mgr.port)
+  let syn = rx.makeSynPacket()
+  await remote.sendToAddr(syn, "127.0.0.1", mgr.port)
   let opened = await remote.recvFrom(1500)
-  discard rx.processIncoming(opened.data)
+  if mode != loseOpening: discard rx.processIncoming(opened.data)
   let stream = await accepted
   await stream.write("final")
   if mode == retire:
@@ -1015,12 +1016,21 @@ proc closeCase(mode: CloseCase): CpsFuture[bool] {.cps.} =
   else:
     doAssert decodeHeader(last.data).packetType == StFin
   case mode
-  of loseData, loseFin:
+  of loseData, loseFin, loseOpening:
+    if mode == loseOpening:
+      # Lose STATE and the first DATA. The exact SYN must recover the
+      # retained write, even though no active application stream remains.
+      await remote.sendToAddr(syn, "127.0.0.1", mgr.port)
+      let repeated = await withTimeout(remote.recvFrom(1500), 800)
+      doAssert decodeHeader(repeated.data).packetType == StState
+      doAssert decodeHeader(repeated.data).seqNr == decodeHeader(opened.data).seqNr
+      doAssert rx.processIncoming(repeated.data).stateChanged
+      doAssert mgr.connectionCount == 0
     let received = rx.processIncoming(if mode == loseFin: body.data else: last.data)
     doAssert rx.state == usConnected
     await remote.sendToAddr(received.response, "127.0.0.1", mgr.port)
     let retry = await remote.recvFrom(1500)
-    let lost = if mode == loseData: body.data else: last.data
+    let lost = if mode == loseFin: last.data else: body.data
     doAssert decodeHeader(retry.data).seqNr == decodeHeader(lost).seqNr
     let delivered = rx.processIncoming(retry.data)
     doAssert received.payload & delivered.payload == "final"

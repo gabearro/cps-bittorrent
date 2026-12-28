@@ -168,7 +168,7 @@ proc phase(s: var Swarm, name: string, rate, rounds: int) =
       for i, p in s.peers:
         p.peerInterested = (i + 4 * (t div 30)) mod s.peers.len < s.peers.len div 2
         if not p.peerInterested:
-          discard p.queueChoke(true)
+          discard s.tc.queueChoke(p, true)
           if s.tc.optimisticPeerKey == p.cachedAddr: s.tc.optimisticPeerKey = ""
       s.tc.refillUploads()
       s.untilDecision = min(s.untilDecision, s.tc.interval())

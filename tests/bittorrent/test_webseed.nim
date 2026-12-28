@@ -239,6 +239,23 @@ block test_parse_web_seeds:
   assert urls[1] == "http://seed2.com/file"
   echo "PASS: parseWebSeeds"
 
+block scriptQueryDelimiters:
+  let info = TorrentInfo(name: "demo", pieceLength: 4, totalLength: 8,
+    files: @[FileEntry(path: "demo", length: 8)], pieces: newString(40))
+  const script = "http://fixture.test/seed"
+  # A literal question mark can terminate a value, including before a fragment.
+  for (suffix, prefix) in [("", "?"), ("?", "?"), ("?tag=x", "?tag=x&"),
+      ("?tag=x&", "?tag=x&"), ("?tag=x%3F", "?tag=x%3F&"),
+      ("?tag=x?", "?tag=x?&"), ("?tag=x?#section", "?tag=x?&")]:
+    let seed = newWebSeed(script & suffix, wskHttpSeed)
+    var pending = @[seed.buildRangeUrl(info, 1, 0, 1), seed.buildRangeUrl(info, 1, 2, 1)]
+    var index = 0
+    let request = nextHttpSeedRange(info, 1, pending, index, 4)
+    doAssert index == 2
+    doAssert request.url == script & prefix & "info_hash=" & info.infoHashUrlEncoded &
+      "&piece=1&ranges=0-0,2-2"
+  echo "PASS: HTTP seed queries retain literal question marks before disjoint ranges"
+
 block responseFraming:
   privateAccess(WebSeedConn)
   discard getEventLoop()

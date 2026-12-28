@@ -1,6 +1,6 @@
 ## Fast startup is only a shortcut for the same, unchanged payload.
 ## All fixtures are local and under a unique temporary directory.
-import std/[os, tempfiles]
+import std/[importutils, os, tempfiles]
 import cps/bittorrent/[storage, metainfo, sha1]
 
 proc fixture(): TorrentInfo =
@@ -296,3 +296,194 @@ when defined(posix):
     doAssert failed and readFile(original) == "defgh" and readFile(replacement) == "other"
     sm.closeFiles()
     echo "PASS: retargeting a symlink during a download rejects the stale write"
+
+# No instant here has all three pieces. A scan that accepts piece 0 before
+# the first write and piece 2 after the second must discard its mixed result.
+proc editDuringCheck(sm: StorageManager, dir, cache, mode: string): seq[bool] =
+  var scans = 0
+  proc edit(): bool {.gcsafe.} =
+    if sm.verificationProgress.checked == 1:
+      inc scans
+      if scans == 1:
+        writeFile(dir / "a", "xxx")
+        writeFile(dir / "c", "ijk")
+  case mode
+  of "recheck": result = sm.verifyExistingFiles(sm.info, edit)
+  of "inspect": result = sm.inspectStoredPieces(edit)
+  of "cold": result = sm.openAndVerify(cancelled = edit)
+  else: result = sm.openAndVerify(cache, cancelled = edit)
+  doAssert scans == 2 and sm.verificationProgress == (0, 0)
+
+for mode in ["cold", "initial", "mixed", "recheck", "inspect", "short"]:
+  withFiles:
+    writeFile(dir / "c", "bad")
+    if mode == "mixed":
+      doAssert sm.openAndVerify(cache) == @[true, true, false]
+      sm.closeWithResume(@[0xc0'u8])
+      # Only piece 1 is reusable. The edited files must both be read.
+      for name in ["a", "c"]:
+        writeFile(dir / "next", readFile(dir / name))
+        moveFile(dir / "next", dir / name)
+    elif mode == "recheck":
+      doAssert sm.openAndVerify(cache) == @[true, true, false]
+    elif mode == "short":
+      # Neither changed file is eligible for checkpoint stamps.
+      writeFile(dir / "a", "abc-extra")
+      writeFile(dir / "c", "x")
+    doAssert sm.editDuringCheck(dir, cache, mode) == @[false, true, true]
+    doAssert sm.resumeStats.hits == 0 and sm.resumeStats.bytesHashed == 11
+    if mode != "inspect":
+      doAssert sm.readPiece(2, 3) == "ijk"
+      sm.closeWithResume(@[0x60'u8])
+      doAssert sm.openAndVerify(cache) == @[false, true, true]
+      sm.closeFiles()
+    doAssert readFile(dir / "a") == "xxx" and readFile(dir / "c") == "ijk"
+echo "PASS: physical reads, mixed hits, short files, inspection and recheck require one stable view"
+
+proc churn(sm: StorageManager, dir, cache: string, cancelRetry: bool) =
+  var scans = 0
+  proc changeFirst(): bool {.gcsafe.} =
+    if sm.verificationProgress.checked == 1:
+      inc scans
+      if scans == 2 and cancelRetry: return true
+      writeFile(dir / "next", if scans == 1: "xxx" else: "abc")
+      moveFile(dir / "next", dir / "a")
+  if cancelRetry:
+    doAssert sm.openAndVerify(cache, cancelled = changeFirst).len == 0
+  else:
+    doAssertRaises(StorageError):
+      discard sm.openAndVerify(cache, cancelled = changeFirst)
+  doAssert scans == 2 and sm.verificationProgress == (0, 0)
+
+for cancelRetry in [false, true]:
+  withFiles:
+    sm.seed(cache)
+    sm.churn(dir, cache, cancelRetry)
+    sm.closeWithResume(FullBits)
+    doAssert not fileExists(record)
+    doAssert sm.openAndVerify(cache) == @[not cancelRetry, true, true]
+    doAssert not sm.resumeStats.checkpointLoaded
+    sm.closeFiles()
+echo "PASS: a retry can be cancelled and repeated edits fail without publishing a checkpoint"
+
+withFiles:
+  let selected = @[true, false, true]
+  removeFile(dir / "b")
+  sm.openFiles(selected = selected)
+  sm.writePiece(0, "abcd")
+  sm.closeFiles()
+  let part = dir / (".cps-parts-" & info.infoHashHex) / "0-1.part"
+  proc changePart(sm: StorageManager, cache, part: string,
+                  selected: seq[bool]): seq[bool] =
+    var changed = false
+    proc replacePart(): bool {.gcsafe.} =
+      if not changed and sm.verificationProgress.checked == 1:
+        changed = true
+        writeFile(part & ".new", "x")
+        moveFile(part & ".new", part)
+    result = sm.openAndVerify(cache, selected, replacePart)
+    doAssert changed
+  doAssert sm.changePart(cache, part, selected) == @[false, false, true]
+  sm.closeWithResume(@[0x20'u8])
+  doAssert not fileExists(dir / "b") and readFile(part) == "x"
+  writeFile(part, "d")
+  doAssert sm.openAndVerify(cache) == @[true, false, true]
+  doAssert not fileExists(part) and readFile(dir / "b")[0] == 'd'
+  doAssert sm.resumeStats.hits == 1 # verified promotion did not cause an unnecessary retry
+  sm.closeFiles()
+  echo "PASS: skipped fragments can change during verification and stable promotion stays on the fast path"
+
+proc promoteWhileEditing(sm: StorageManager, dir, cache, record, mode: string) =
+  privateAccess(StorageManager)
+  let unrelated = mode == "unrelated"
+  let old = @[true, false, unrelated]
+  doAssert sm.openAndVerify(cache) == Complete
+  doAssert sm.updateSelection(old, @[]).len == 0
+  let revision = sm.selectionRevision
+  let start = sm.hashedBytes
+  if not unrelated: writeFile(dir / "c", "bad")
+  var fired = false
+  proc betweenPieces(): bool {.gcsafe.} =
+    if not fired and sm.hashedBytes > start:
+      fired = true
+      if unrelated:
+        writeFile(dir / "c", "bad")
+      else:
+        # The first piece needs 'a' even though only b and c are promoted.
+        if mode == "replace":
+          writeFile(dir / "replacement", "xxx")
+          moveFile(dir / "replacement", dir / "a")
+        else:
+          writeFile(dir / "a", "xxx")
+        writeFile(dir / "c", "ijk")
+        return mode == "cancel"
+  if unrelated or mode == "cancel":
+    doAssert sm.updateSelection(@[], Complete, betweenPieces).len == 0
+  else:
+    doAssertRaises(StorageError):
+      discard sm.updateSelection(@[], Complete, betweenPieces)
+  doAssert fired
+  if unrelated:
+    doAssert sm.selectionRevision == revision + 1 and sm.selected.len == 0
+    doAssert sm.hashedBytes - start == 8 # only the two pieces involving b
+  else:
+    doAssert sm.selectionRevision == revision and sm.selected == old
+  sm.closeWithResume(FullBits)
+  if mode in ["edit", "replace"]: doAssert not fileExists(record)
+  doAssert sm.openAndVerify(cache) == @[unrelated, true, not unrelated]
+  sm.closeFiles()
+
+for mode in ["edit", "replace", "cancel", "unrelated"]:
+  withFiles:
+    sm.promoteWhileEditing(dir, cache, record, mode)
+echo "PASS: promotion checks neighboring files, keeps cancellation distinct and ignores unrelated edits"
+
+proc promoteWithParts(mode: string) =
+  privateAccess(StorageManager)
+  let dir = createTempDir("cps-promote-parts-", "")
+  defer: removeDir(dir)
+  var info = TorrentInfo(name: "demo", totalLength: 6, pieceLength: 3, multiFile: true)
+  for i in 0 .. 5: info.files.add(FileEntry(path: $i, length: 1))
+  for data in ["abc", "def"]:
+    for b in sha1(data): info.pieces.add(char(b))
+  info.infoHash = sha1(info.pieces)
+  let old = @[true, false, false, true, false, false]
+  let wanted = @[true, true, false, true, true, false]
+  let sm = newStorageManager(info, dir)
+  defer: sm.closeFiles()
+  sm.openFiles(selected = old)
+  sm.writePiece(0, "abc")
+  sm.writePiece(1, "def")
+  let verified = sm.verifyExistingFiles(info)
+  doAssert verified == @[true, true]
+  let revision = sm.selectionRevision
+  let part = sm.partsDir / "0-2.part"
+  if mode == "fragment": writeFile(dir / "3", "x")
+  let trigger = if mode == "last": "4" else: "1"
+  var fired = false
+  proc afterPromotion(): bool {.gcsafe.} =
+    if not fired and fileExists(dir / trigger):
+      fired = true
+      if mode == "fragment":
+        writeFile(part & ".new", "x")
+        moveFile(part & ".new", part)
+        writeFile(dir / "3", "d")
+      elif mode == "last":
+        # The last callback is after both writes. A later change of the
+        # first materialized file must still defeat the selection.
+        writeFile(dir / "1", "x")
+  if mode != "stable":
+    doAssertRaises(StorageError):
+      discard sm.updateSelection(wanted, verified, afterPromotion)
+    doAssert sm.selectionRevision == revision and sm.selected == old
+    doAssert sm.verifyExistingFiles(info) == @[false, true]
+  else:
+    doAssert sm.updateSelection(wanted, verified, afterPromotion).len == 0
+    doAssert sm.selectionRevision == revision + 1 and sm.selected == wanted
+    doAssert sm.readPiece(0, 3) == "abc" and sm.readPiece(1, 3) == "def"
+  doAssert fired and readFile(dir / "1") == (if mode == "last": "x" else: "b")
+  doAssert fileExists(part)
+  doAssert not fileExists(dir / "2")
+
+for mode in ["stable", "fragment", "last"]: promoteWithParts(mode)
+echo "PASS: promotion checks retained fragments and flushed payloads after the last callback"

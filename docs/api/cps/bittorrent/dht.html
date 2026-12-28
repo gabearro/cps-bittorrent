@@ -317,6 +317,12 @@
   <li><a class="reference" href="#findClosest%2CRoutingTable%2CNodeId%2Cint" title="findClosest(rt: RoutingTable; target: NodeId; count: int = K): seq[DhtNode]">findClosest(rt: RoutingTable; target: NodeId; count: int = K): seq[DhtNode]</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">findReferrals
+  <li><a class="reference" href="#findReferrals%2CRoutingTable%2CNodeId%2CNodeId" title="findReferrals(rt: RoutingTable; target, requester: NodeId; now = epochTime()): seq[
+    DhtNode]">findReferrals(rt: RoutingTable; target, requester: NodeId; now = epochTime()): seq[
+    DhtNode]</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">generateNodeId
   <li><a class="reference" href="#generateNodeId" title="generateNodeId(): NodeId">generateNodeId(): NodeId</a></li>
 
@@ -1159,7 +1165,20 @@ Compare two values for equality.Compare two values using their inclusive protoco
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Find the K closest nodes to a target ID using partial selection. O(n·K) instead of O(n log n) full sort — K is typically 8.
+    Nearest local lookup candidates, including routes that need confirmation.
+
+  </dd>
+</div>
+
+</div>
+<div id="findReferrals-procs-all">
+  <div id="findReferrals,RoutingTable,NodeId,NodeId">
+  <dt><pre><span class="Keyword">proc</span> <a href="#findReferrals%2CRoutingTable%2CNodeId%2CNodeId"><span class="Identifier">findReferrals</span></a><span class="Other">(</span><span class="Identifier">rt</span><span class="Other">:</span> <a href="dht.html#RoutingTable"><span class="Identifier">RoutingTable</span></a><span class="Other">;</span> <span class="Identifier">target</span><span class="Other">,</span> <span class="Identifier">requester</span><span class="Other">:</span> <a href="dht.html#NodeId"><span class="Identifier">NodeId</span></a><span class="Other">;</span>
+                   <span class="Identifier">now</span> <span class="Other">=</span> <span class="Identifier">epochTime</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="dht.html#DhtNode"><span class="Identifier">DhtNode</span></a><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Up to K nearest good contacts to advertise in a DHT reply.
 
   </dd>
 </div>

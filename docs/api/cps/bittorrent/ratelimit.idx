@@ -20,10 +20,10 @@ nim	isLimited	cps/bittorrent/ratelimit.html#isLimited,BandwidthLimiter,Direction
 nim	hasBandwidthWaiters	cps/bittorrent/ratelimit.html#hasBandwidthWaiters,BandwidthLimiter,Direction	proc hasBandwidthWaiters(limiter: BandwidthLimiter; dir: Direction): bool		178
 nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthReservation	proc refund(ticket: BandwidthReservation)		350
 nim	reserveBandwidth	cps/bittorrent/ratelimit.html#reserveBandwidth,BandwidthLimiter,int,Direction	proc reserveBandwidth(limiter: BandwidthLimiter; bytes: int; dir: Direction): BandwidthReservation		486
-nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthReservation	proc waitForBudget(ticket: BandwidthReservation): CpsVoidFuture		505
-nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthLimiter,int,Direction	proc refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)		510
-nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthLimiter,Direction	proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture		522
-nim	consume	cps/bittorrent/ratelimit.html#consume,BandwidthLimiter,int,Direction	proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture		528
-nim	updateLimits	cps/bittorrent/ratelimit.html#updateLimits,BandwidthLimiter,int,int,int	proc updateLimits(limiter: BandwidthLimiter; uploadBps: int = 0;\n             downloadBps: int = 0; percent: int = 0)		535
-nimgrp	waitforbudget	cps/bittorrent/ratelimit.html#waitForBudget-procs-all	proc		505
+nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthReservation	proc waitForBudget(ticket: BandwidthReservation): CpsVoidFuture		507
+nim	refund	cps/bittorrent/ratelimit.html#refund,BandwidthLimiter,int,Direction	proc refund(limiter: BandwidthLimiter; bytes: int; dir: Direction)		512
+nim	waitForBudget	cps/bittorrent/ratelimit.html#waitForBudget,BandwidthLimiter,Direction	proc waitForBudget(limiter: BandwidthLimiter; dir: Direction): CpsVoidFuture		524
+nim	consume	cps/bittorrent/ratelimit.html#consume,BandwidthLimiter,int,Direction	proc consume(limiter: BandwidthLimiter; bytes: int; dir: Direction): CpsVoidFuture		530
+nim	updateLimits	cps/bittorrent/ratelimit.html#updateLimits,BandwidthLimiter,int,int,int	proc updateLimits(limiter: BandwidthLimiter; uploadBps: int = 0;\n             downloadBps: int = 0; percent: int = 0)		537
+nimgrp	waitforbudget	cps/bittorrent/ratelimit.html#waitForBudget-procs-all	proc		507
 nimgrp	refund	cps/bittorrent/ratelimit.html#refund-procs-all	proc		350

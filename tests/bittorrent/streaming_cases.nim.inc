@@ -172,6 +172,36 @@ block streamSeek:
   doAssert not tc.playbackWindow.active
   echo "PASS: streaming seek reclaims a bounded partial slot and preserves timing on normal advances"
 
+block seekNeedsDispatchCapacity:
+  # A previous window occupies both the normal and urgent piece slots.
+  # Do not tear down either train to make room for work we cannot issue.
+  for streaming in [false, true]:
+    for diskFull in [false, true]:
+      var cfg = defaultConfig()
+      cfg.partialBytes = 2 * BlockSize
+      let tc = streamFixture(4, 2, cfg)
+      let p = tc.streamPeer(6252, 4)
+      finish(tc.setStreamingWindow(0, 0, 4 * BlockSize))
+      doAssert tc.pieceMgr.atPartialLimit(urgent = true) and p.pendingRequests == 4
+      while not p.commands.isEmpty: discard p.commands.tryRecv()
+      if diskFull:
+        tc.disk = newDiskQueue(2 * BlockSize, 1)
+        tc.disk.maxPiece = 2 * BlockSize
+        tc.disk.jobs.add(DiskPiece())
+        tc.disk.stats.queueBytes = 2 * BlockSize
+      else:
+        p.extensions.decodeExtHandshake(encodeExtHandshake(newExtensionRegistry(), reqq = 1))
+      if streaming: finish(tc.setStreamingWindow(0, 4 * BlockSize, 2 * BlockSize))
+      else: finish(tc.setPlaybackWindow(0, 4 * BlockSize, 2 * BlockSize))
+      doAssert tc.pieceDeadline(2) > 0 and p.pendingRequests == 4
+      doAssert p.commands.isEmpty and tc.pieceMgr.raceTracker.raced.len == 4
+      tc.disk = nil
+      p.extensions.decodeExtHandshake(encodeExtHandshake(newExtensionRegistry(), reqq = 4))
+      if streaming: finish(tc.setStreamingWindow(0, 6 * BlockSize, 2 * BlockSize))
+      else: finish(tc.setPlaybackWindow(0, 6 * BlockSize, 2 * BlockSize))
+      doAssert tc.pieceRequests(3).requestCount == 2 and p.pendingRequests == 4
+  echo "PASS: seeks preserve outstanding work through disk pressure and a reduced request cap"
+
 block disjoint:
   let tc = streamFixture(32, 8)
   let a = tc.streamPeer(6260, 8)

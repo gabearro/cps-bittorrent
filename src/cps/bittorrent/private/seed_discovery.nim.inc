@@ -70,18 +70,20 @@ proc spareReferralWait(client: TorrentClient, now: MonoTime): int =
   if client.halfOpenCount >= SeedHalfOpen div 2: return high(int)
   client.seedBudgetWait(sdkReferral, now, reserve = 2)
 
-proc preferredSeedDial(client: TorrentClient, now = getMonoTime()): int =
+proc preferredSeedDial(client: TorrentClient, now = getMonoTime(),
+                       deferred = default(HashSet[string])): int =
   # Never infer demand from a missing flag byte. Preserve BEP 40 and FIFO
   # within each group and the first contacts of an isolated swarm.
   let first {.cursor.} = client.pendingPeers[0]
   let reserved = client.rendezvousSlots.len > 0
-  if not reserved and (client.pendingPeers.len == 1 or first.source == srcManual or
+  let immediate = not reserved and (deferred.len == 0 or first.ip notin deferred)
+  if immediate and (client.pendingPeers.len == 1 or first.source == srcManual or
       first.tcpOnly or client.isPrivate): return 0
   # A depleted bucket must not stall the other classes. Compute the waits
   # once per class, even if the heap contains hundreds of endpoints.
   var waits: array[SeedDialKind, int]
   for kind in SeedDialKind: waits[kind] = client.seedBudgetWait(kind, now)
-  if not reserved and waits[first.dialKind] == 0 and (first.recentReferral or
+  if immediate and waits[first.dialKind] == 0 and (first.recentReferral or
       (first.seedOnlyHint and client.wantsSeedContacts(first.swarm))): return 0
   let boostedDelay = min(waits[sdkReferral], waits[sdkExplore])
   let rosterDelay = min(waits[sdkExplore], client.spareReferralWait(now))
@@ -102,6 +104,7 @@ proc preferredSeedDial(client: TorrentClient, now = getMonoTime()): int =
   var best: tuple[waitMs, tier: int]
   for i in 0 ..< client.pendingPeers.len:
     let candidate {.cursor.} = client.pendingPeers[i]
+    if deferred.len != 0 and candidate.ip in deferred: continue
     if reserved:
       # An exact match can join its introduction without a budget wait.
       # Rank every other dial normally within the remaining capacity.

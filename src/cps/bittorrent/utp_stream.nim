@@ -656,12 +656,27 @@ proc dispatchPacket(mgr: UtpManager, data: string, srcIp: string, srcPort: int,
     let synKey = utpConnKey(connId, srcIp, srcPort)
     # A retransmitted SYN may be the peer's only way to recover a lost
     # STATE. Answer from the existing stream without a second accept.
-    if mgr.connections.tryGet(synKey, stream):
-      if stream.sock.state == usConnected and stream.sock.sendConnectionId == hdr.connectionId and
-          stream.sock.ackNr == hdr.seqNr:
-        stream.sock.observeTimestamp(hdr.timestamp)
-        mgr.sendPacket(stream.sock.makeStatePacket(), srcIp, srcPort)
-      return
+    let active = mgr.connections.tryGet(synKey, stream)
+    var responder: UtpSocket
+    if active:
+      if stream.sock.state != usConnected: return
+      responder = stream.sock
+    elif mgr.closing.len > 0:
+      # The application can finish writing and close before the opener
+      # ever receives our STATE. An exact SYN retry still belongs to the
+      # retained flight. A fresh SYN can reuse the same address and ID.
+      let route = mgr.closing.getOrDefault(synKey)
+      if route != nil and route.sock.state == usFinSent:
+        responder = route.sock
+    if responder != nil:
+      try:
+        let reply = responder.processIncoming(data).response
+        if reply.len > 0:
+          mgr.sendPacket(reply, srcIp, srcPort)
+          return
+      except ValueError:
+        return
+      if active: return
 
     let now = epochTime()
     var synAt = if originalSynAt > 0: originalSynAt else: now

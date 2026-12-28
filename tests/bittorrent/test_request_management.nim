@@ -171,6 +171,98 @@ block testEndgameRequestsTracked:
   doAssert client.pieceMgr.getRacingPeers(0, 0) == @[second.cachedAddr]
   echo "PASS: endgame tracks each racer once and a reject preserves the other owner (#86)"
 
+block fastChokeWaitsForAnswers:
+  let client = fixture(count = 2)
+  let p = client.testPeer()
+  p.peerSupportsFastExt = true
+  p.extensions.reqq = 1
+  doAssert client.queueBlock(p, p.cachedAddr, 0, 0, BlockSize)
+  client.deliver(p, PeerEvent(kind: pekAllowedFast, haveIndex: 1))
+  client.deliver(p, PeerEvent(kind: pekChoke))
+  doAssert p.activeRequests == @[(0, 0)] and p.commands.len == 1
+  doAssert client.pieceMgr.getNeededBlocks(0).len == 0
+  client.deliver(p, PeerEvent(kind: pekRejectRequest, reqLength: BlockSize))
+  doAssert p.activeRequests == @[(1, 0)] and p.commands.len == 2
+  doAssert client.pieceMgr.getNeededBlocks(0).len == 1
+  doAssert p.requestRetryAt == 0 and client.peerScheduling(p).rejected == 0
+  client.deliver(p, PeerEvent(kind: pekRejectRequest, reqIndex: 1, reqLength: BlockSize))
+  doAssert p.pendingRequests == 0 and client.peerScheduling(p).rejected == 1
+  echo "PASS: a Fast choke preserves ownership until rejection and leaves allowed work eligible"
+
+block fastCancelledReplies:
+  let client = fixture(blocks = 2)
+  let p = client.testPeer()
+  p.peerSupportsFastExt = true
+  doAssert client.queueBlock(p, p.cachedAddr, 0, 0, BlockSize)
+  doAssert client.releaseRequests(p, p.cachedAddr, cancel = true)
+  client.deliver(p, PeerEvent(kind: pekBlock, blockData: newString(BlockSize)))
+  doAssert p.state == psActive and client.pieceMgr.downloaded == 0
+  # A seek can cancel and reissue the same request before a REJECT arrives.
+  doAssert client.queueBlock(p, p.cachedAddr, 0, 0, BlockSize)
+  doAssert client.releaseRequests(p, p.cachedAddr, cancel = true)
+  doAssert client.queueBlock(p, p.cachedAddr, 0, 0, BlockSize)
+  client.deliver(p, PeerEvent(kind: pekRejectRequest, reqLength: BlockSize))
+  doAssert p.activeRequests == @[(0, 0)] and p.requestRetryAt == 0
+  client.deliver(p, PeerEvent(kind: pekChoke))
+  for i in 0..1:
+    client.deliver(p, PeerEvent(kind: pekBlock, blockData: newString(BlockSize)))
+  doAssert p.state == psActive and client.pieceMgr.downloaded == BlockSize
+  doAssert client.peerBlockBytes == BlockSize and p.pendingRequests == 0
+  client.deliver(p, PeerEvent(kind: pekBlock, blockBegin: BlockSize, blockData: newString(BlockSize)))
+  doAssert p.state == psDisconnected and p.commands.isClosed
+  doAssert client.pieceMgr.downloaded == BlockSize
+  client.deliver(p, PeerEvent(kind: pekDisconnected))
+  doAssert client.connectedPeerCount == 0 and client.peers.len == 0
+  echo "PASS: crossed Fast replies preserve the new request and an unsolicited block retires the peer"
+
+block fastNegotiation:
+  let client = fixture()
+  for msg in [haveAllMsg(), haveNoneMsg(), suggestPieceMsg(0), allowedFastMsg(0),
+              rejectRequestMsg(0, 0, BlockSize)]:
+    let p = newPeerConn("127.0.0.1", 5001, client.metainfo.info.infoHash,
+      client.peerId, client.peerEvents)
+    p.bandwidthLimiter = client.bandwidthLimiter
+    let stream = newBufferStream()
+    var handshake = encodeHandshake(p.infoHash, generatePeerId(), supportExtensions = false)
+    handshake[27] = '\0'
+    runCps(stream.write(handshake & encodeMessage(msg)))
+    stream.signalEof()
+    stream.writeProc = proc(s: AsyncStream, data: string): CpsVoidFuture = completedVoidFuture()
+    let operation = withTimeout(p.runIncoming(stream), 2000)
+    runCps(operation)
+    operation.read()
+    var rejected = false
+    while not client.peerEvents.isEmpty:
+      let event = client.peerEvents.tryRecv().unsafeGet
+      case event.kind
+      of pekError: rejected = "without negotiation" in event.errMsg
+      of pekHandshake, pekConnected, pekDisconnected: discard
+      else: doAssert false, $event.kind
+    doAssert rejected and stream.closed
+  echo "PASS: Fast-only frames are rejected at the wire reader without negotiation"
+
+block mixedHttpRace:
+  let client = fixture(blocks = 3)
+  let pm = client.pieceMgr
+  let lead = client.testPeer()
+  let helper = client.testPeer(5002)
+  doAssert client.queueBlock(lead, lead.cachedAddr, 0, BlockSize, BlockSize)
+  var offsets: seq[int]
+  var bytes: int
+  discard client.webRanges(newWebSeed("http://fixture.invalid/tail"), 0, offsets, bytes)
+  doAssert offsets == @[0, 2 * BlockSize] and pm.inEndgame
+  client.requestBlocks(helper)
+  doAssert helper.activeRequests == @[(0, 0)]
+  doAssert client.releaseRequests(helper, helper.cachedAddr, cancel = true)
+  doAssert pm.inEndgame and pm.getNeededBlocks(0).len == 0
+  client.requestBlocks(helper)
+  for offset in offsets: pm.cancelBlockRequest(0, offset, web = true)
+  doAssert pm.getNeededBlocks(0) == @[(2 * BlockSize, BlockSize)]
+  doAssert client.releaseRequests(helper, helper.cachedAddr, cancel = true)
+  doAssert client.releaseRequests(lead, lead.cachedAddr, cancel = true)
+  doAssert pm.getNeededBlocks(0).len == 3 and not pm.pieces[0].hasRequests
+  echo "PASS: HTTP and peer releases preserve each other and free only unowned ranges"
+
 block testOversizedPieceRejected:
   let client = fixture()
   let peer = newPeerConn("127.0.0.1", 5001, client.metainfo.info.infoHash,

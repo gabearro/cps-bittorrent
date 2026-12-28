@@ -308,6 +308,7 @@ type
     uploadHistory*: UploadHistory
     pendingRequests*: int
     activeRequests*: seq[tuple[pieceIdx: int, offset: int]]  ## Blocks currently in-flight to this peer
+    cancelledDownloads: Deque[tuple[piece, offset, length: uint32]]
     lastActivity*: float
     lastPieceTime*: float   ## Last time we received piece data from this peer
     bytesDownloaded*: int64
@@ -499,6 +500,33 @@ proc noteReceivedBlock*(peer: PeerConn, piece, offset, length: uint32, at: float
   ## Called once per correctly sized, matched block. No payload retained.
   peer.receivedBlocks.remember(BlockReceipt(piece: piece, offset: offset,
     length: length, finishedAt: at))
+
+proc queueDownloadCancel*(peer: PeerConn, piece, offset, length: int): bool =
+  ## Called under the client lock. A Fast peer can answer a CANCEL with a
+  ## PIECE or a REJECT. Remember the tuple separately from active ownership.
+  let key = (piece.uint32, offset.uint32, length.uint32)
+  if not peer.commands.trySend(cancelMsg(key[0], key[1], key[2])): return false
+  if peer.peerSupportsFastExt:
+    # Keep two maximum pipelines, even if a remote never answers cancels.
+    if peer.cancelledDownloads.len == 2 * MaxPendingRequests:
+      discard peer.cancelledDownloads.popFirst()
+    peer.cancelledDownloads.addLast(key)
+  true
+
+proc consumeCancelledDownload*(peer: PeerConn, piece, offset, length: uint32): bool =
+  ## Consume one response only, including when a seek reissued this tuple.
+  for i in 0 ..< peer.cancelledDownloads.len:
+    if peer.cancelledDownloads[i] == (piece, offset, length):
+      if i > 0: peer.cancelledDownloads[i] = peer.cancelledDownloads[0]
+      discard peer.cancelledDownloads.popFirst()
+      return true
+
+proc recentDownload*(peer: PeerConn, piece, offset, length: uint32): bool =
+  ## A replay of a recent answer is not a never-requested block.
+  let log = peer.receivedBlocks
+  if log != nil:
+    for r in latest(log.recent, log.count):
+      if r.piece == piece and r.offset == offset and r.length == length: return true
 
 proc firstReceivedAt*(peer: PeerConn): float =
   ## Receipt time of the first matching block, or zero before one arrives.
@@ -1414,6 +1442,9 @@ proc readLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
     if readResult.isKeepAlive: continue
 
     var msg: PeerMessage = move(readResult.msg)
+    if not peer.peerSupportsFastExt and msg.id in
+        {msgHaveAll, msgHaveNone, msgSuggestPiece, msgRejectRequest, msgAllowedFast}:
+      raise newException(AsyncIoError, "Fast extension message without negotiation")
     case msg.id
     of msgChoke:
       await peer.emitEvent(PeerEvent(kind: pekChoke))

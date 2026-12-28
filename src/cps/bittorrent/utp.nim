@@ -82,11 +82,17 @@ type
     sendConnectionId*: uint16      ## Their connection ID (send)
     seqNr*: uint16                 ## Next sequence number to send
     ackNr*: uint16                 ## Last ack'd packet from peer
+    synReplySeq: uint16            # Initial receive anchor for a retransmitted SYN
+    synTimestamp: uint32           # Distinguish an exact retry from ID reuse during close
+    answeredSyn: bool
     # Congestion control (LEDBAT)
     maxWindow*: int                ## Max send window (bytes)
     windowFraction: float          # Signed LEDBAT adjustment below one byte
     curWindow*: int                ## Current bytes in flight
     wndSize*: uint32               ## Peer's advertised window
+    windowAck: uint16
+    windowTimestamp: uint32
+    windowReceived: float
     slowStart*: bool               ## True until first congestion signal
     ssthresh*: int                 ## Slow start threshold
     # Delay measurement
@@ -288,8 +294,7 @@ proc updateBaseDelay*(sock: UtpSocket, delaySample: uint32) =
   discard sock.recordDelay(delaySample, epochTime())
 
 proc observeTimestamp*(sock: UtpSocket, timestamp: uint32, receivedAt = epochTime()) {.inline.} =
-  ## Capture a peer timestamp at receipt, including a repeated SYN handled
-  ## outside processIncoming. This does not update the peer's flow-control state.
+  ## Capture a peer timestamp at receipt without changing flow control.
   sock.lastPeerTimestamp = timestamp
   sock.replyMicros = microsAt(receivedAt) - timestamp
   sock.hasPeerTimestamp = true
@@ -710,6 +715,27 @@ proc takeFastRetransmits*(sock: UtpSocket): seq[string] =
     if packet.len == 0: break
     result.add(packet)
 
+proc currentWindow(sock: UtpSocket, hdr: UtpPacketHeader, now: float): bool {.inline.} =
+  # Window advertisements describe the sender's current receive queue.
+  # A reordered report can still carry useful SACKs, but cannot undo a
+  # newer pause or reopen. The live flight is shorter than one sequence
+  # wrap, including the optional FIN just beyond the last DATA.
+  if sock.state in {usConnected, usFinSent}:
+    if hdr.packetType notin {StState, StData, StFin}: return false
+    let behind = int(sock.seqNr - 1'u16 - hdr.ackNr)
+    if behind > sock.outBuffer.len + ord(sock.state == usFinSent): return false
+    # STATE consumes no sequence number. Compare sender timestamps modulo
+    # 2^32 only for the same ACK. Equal clocks carry no ordering evidence.
+    # After an idle interval or a clock reset, allow a fresh baseline.
+    if hdr.ackNr == sock.windowAck and sock.windowReceived != 0 and
+        cast[int32](hdr.timestamp - sock.windowTimestamp) < 0 and
+        now - sock.windowReceived < MaxDelayMicros.float / 1e6:
+      return false
+    sock.windowAck = hdr.ackNr
+    sock.windowTimestamp = hdr.timestamp
+    sock.windowReceived = now
+  true
+
 proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false,
                       receivedAt = 0.0): tuple[
     response: string, payload: string, stateChanged: bool] =
@@ -729,16 +755,38 @@ proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false,
       (hdr.connectionId != sock.connectionId or hdr.ackNr != sock.seqNr - 1'u16):
     return
 
+  if hdr.packetType == StSyn and sock.state in {usConnected, usFinSent}:
+    # Losing the first STATE must not shift the peer's stream start past
+    # any DATA we queued in the meantime. Refresh only the timing fields
+    # and receive credit. Never change the live send cursor.
+    if sock.answeredSyn and hdr.connectionId == sock.sendConnectionId and
+        hdr.seqNr == sock.ackNr and sock.bytesReceived == 0 and
+        (sock.state == usConnected or hdr.timestamp == sock.synTimestamp):
+      sock.observeTimestamp(hdr.timestamp, if receivedAt > 0: receivedAt else: now)
+      var reply = sock.makePacketHeader(StState, sock.sendConnectionId, hdr.seqNr)
+      reply.seqNr = sock.synReplySeq
+      result.response = encodeHeader(reply)
+    return
+
   sock.lastRecvTime = now
   sock.observeTimestamp(hdr.timestamp, if receivedAt > 0: receivedAt else: now)
   # If a blocked packet fits again, resend it before allowing new DATA
   # through. A probe that was refused must not create a gap for one RTO.
-  let reopened = hdr.packetType == StState and sock.state in {usConnected, usFinSent} and
+  let current = sock.currentWindow(hdr, now)
+  let reopened = current and hdr.packetType == StState and sock.state in {usConnected, usFinSent} and
     sock.outBuffer.len > 0 and sock.outBuffer[0].seqNr == hdr.ackNr + 1 and
     sock.outBuffer[0].data.len - UtpHeaderSize > sock.wndSize.int and
     sock.outBuffer[0].data.len - UtpHeaderSize <= hdr.windowSize.int
-  let duplicate = hdr.packetType == StState and hdr.windowSize <= sock.wndSize
-  sock.wndSize = hdr.windowSize
+  # A repeated ACK with unchanged credit still provides loss evidence
+  # when reports arrive out of timestamp order. processAck checks its
+  # sequence separately. A stale change in credit is never a duplicate.
+  let duplicate = hdr.packetType == StState and
+    (hdr.windowSize == sock.wndSize or (current and hdr.windowSize < sock.wndSize))
+  if current: sock.wndSize = hdr.windowSize
+  if hdr.packetType == StSyn and sock.state in {usIdle, usSynSent}:
+    sock.synReplySeq = sock.seqNr
+    sock.synTimestamp = hdr.timestamp
+    sock.answeredSyn = true
 
   case sock.state
   of usIdle:

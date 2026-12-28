@@ -38,6 +38,7 @@ type
     offset*: int
     length*: int
     state*: BlockState
+    webReserved: bool  ## A live HTTP range can share this slot with peer requests.
 
   BlockAgreement* = object
     crc*: uint32           ## Diagnostic only. Agreement requires an exact byte comparison.
@@ -363,7 +364,9 @@ proc transition(pm: PieceManager, pi: int, state: PieceState, optimistic = false
     piece.sampleMatched = false
     if piece.keepBlocks:
       let uniform = if state == psVerified: bsReceived else: bsEmpty
-      for slot in piece.blockStorage.mitems: slot.state = uniform
+      for slot in piece.blockStorage.mitems:
+        slot.state = uniform
+        slot.webReserved = false
     else:
       reset(piece.blockStorage)
   if state == psEmpty:
@@ -542,6 +545,7 @@ proc receiveBlock*(pm: PieceManager, pieceIdx: int, offset: int, data: sink stri
     # A sampled duplicate can still have an owner after the first response.
     pm.releaseRequest(pieceIdx)
   slot.state = bsReceived
+  slot.webReserved = false
   piece.lastBlockTime = epochTime()
   if piece.state == psPartial: pm.buffered -= piece[].payloadSize
   piece.receivedBytes += data.len
@@ -590,7 +594,9 @@ proc receiveWholePiece*(pm: PieceManager, pi: int, data: sink string): bool =
   if not pm.validPieceIdx(pi): return false
   let piece = addr pm.pieces[pi]
   if piece.state != psEmpty or piece.totalLength != data.len or data.len == 0: return false
-  for slot in piece[].activeBlocks().mitems: slot.state = bsReceived
+  for slot in piece[].activeBlocks().mitems:
+    slot.state = bsReceived
+    slot.webReserved = false
   piece.lastBlockTime = epochTime()
   piece.receivedBytes = data.len
   pm.downloaded += data.len
@@ -694,8 +700,9 @@ proc getNeededBlocks*(pm: PieceManager, pieceIdx: int, maxBlocks: int = 5): seq[
       if result.len >= maxBlocks:
         break
 
-proc markBlockRequested*(pm: PieceManager, pieceIdx: int, offset: int) =
-  ## Mark a block as requested (in-flight).
+proc markBlockRequested*(pm: PieceManager, pieceIdx: int, offset: int, web = false) =
+  ## Mark a block as requested. The single HTTP owner is independent of
+  ## the peer race list and shares the same partial-piece slot.
   if not pm.validPieceIdx(pieceIdx) or pm.pieces[pieceIdx].state notin {psEmpty, psPartial}: return
   let piece = addr pm.pieces[pieceIdx]
   if offset < 0 or offset >= piece.totalLength or offset mod BlockSize != 0: return
@@ -708,15 +715,19 @@ proc markBlockRequested*(pm: PieceManager, pieceIdx: int, offset: int) =
     inc piece.requested
     pm.claimEmpty(pieceIdx)
     slot.state = bsRequested
+  if web and slot.state == bsRequested: slot.webReserved = true
 
-proc cancelBlockRequest*(pm: PieceManager, pieceIdx: int, offset: int) =
-  ## Cancel a block request (mark as empty again).
-  ## If other peers are still racing this block, keep it as bsRequested.
+proc cancelBlockRequest*(pm: PieceManager, pieceIdx: int, offset: int, web = false) =
+  ## Release the block only when neither a peer nor HTTP still owns it.
   if not pm.validPieceIdx(pieceIdx): return
   let piece = addr pm.pieces[pieceIdx]
   let bi = blockIndex(offset)
   if bi < 0 or bi >= piece.blockStorage.len or piece.blockStorage[bi].offset != offset or
      piece.blockStorage[bi].state != bsRequested: return
+  if web:
+    # A reset or verification failure may already have reopened this slot.
+    if not piece.blockStorage[bi].webReserved: return
+    piece.blockStorage[bi].webReserved = false
   let key: BlockKey = (pieceIdx, offset)
   var remaining = 0
   pm.raceTracker.raced.withValue(key, info):
@@ -724,7 +735,7 @@ proc cancelBlockRequest*(pm: PieceManager, pieceIdx: int, offset: int) =
   # A later natural race must not inherit credit for a cancelled sample.
   if bi < 8 and remaining < 2:
     piece.sampleMask = piece.sampleMask and not (1'u8 shl bi)
-  if remaining > 0: return
+  if remaining > 0 or piece.blockStorage[bi].webReserved: return
   piece.blockStorage[bi].state = bsEmpty
   if piece.emptyBlocks == 0: pm.invalidateCandidates()
   inc piece.emptyBlocks

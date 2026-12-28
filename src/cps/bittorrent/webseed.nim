@@ -203,8 +203,10 @@ proc nextHttpSeedRange*(info: TorrentInfo, piece: int, ranges: var seq[WebSeedRa
   result.kind = wskHttpSeed
   result.pieceOffset = ranges[index].pieceOffset
   result.url = withoutFragment(ranges[index].url)
-  if '?' notin result.url: result.url.add('?')
-  elif result.url[^1] notin {'?', '&'}: result.url.add('&')
+  # Only the first '?' opens the query. A later one may be part of a value.
+  let query = result.url.find('?')
+  if query < 0: result.url.add('?')
+  elif query < result.url.high and result.url[^1] != '&': result.url.add('&')
   let hash = if info.infoHashV1 != default(array[20, byte]): info.infoHashV1
              else: info.infoHash
   result.url.add("info_hash=" & TorrentInfo(infoHash: hash).infoHashUrlEncoded &

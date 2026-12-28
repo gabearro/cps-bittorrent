@@ -1,9 +1,9 @@
-version = "1.2.0"
+version = "1.2.1"
 author = "Gabriel Arrouye"
 description = "BitTorrent client with DHT, uTP, trackers and disk storage for the CPS Nim runtime."
 license = "MIT"
 srcDir = "src"
-skipDirs = @["tests", "examples", "benchmarks", ".github", "scripts"]
+skipDirs = @["tests", "examples", "benchmarks", ".github", "scripts", "formal"]
 
 requires "nim >= 2.0.0"
 requires "https://github.com/gabearro/cps-runtime == 2.1.5"
@@ -16,12 +16,15 @@ task checkDocs, "Verify developer documentation coverage":
 task docs, "Generate the HTML API reference":
   exec "python3 scripts/build_docs.py"
 
+task testContracts, "Check Lean contracts and replay offline traces against the engine":
+  exec "python3 formal/check.py --repeat"
+
 const offlineSuites = [
   "bencode", "metainfo", "metadata", "metadata_scheduler", "peer_protocol", "extensions",
   "dht_validation", "dht_bootstrap", "discovery_inbox", "lsd_dispatch", "pieces", "storage", "webseed",
   "availability_dedup", "availability_rebuild", "unchoke_logic",
   "transfer", "lifecycle", "optimistic_verify", "optimistic_client", "scheduler", "unchoke", "tracker_timing", "tracker_addresses",
-  "tracker_protocol", "scrape", "ipv6_canonical", "extract_ip_port", "udp_dualstack",
+  "tracker_protocol", "tracker_session_offline", "scrape", "ipv6_canonical", "extract_ip_port", "udp_dualstack",
   "peer_priority", "peer_queue_filtering", "peer_filter", "peer_controls",
   "magnet_peers", "magnet_fetch", "magnet_sources", "httpseed", "network_route", "seeding", "tracker_control",
   "tracker_exchange_interop", "protocol_preferences", "dht_sampling", "trackerless_pex", "lsd_interop",
@@ -44,7 +47,7 @@ task test, "Run deterministic and loopback BitTorrent tests":
 
 task testWebTorrent, "Exercise WebSocket signaling and WebRTC BitTorrent on loopback":
   let flags = " --threads:on --mm:atomicArc -d:cpsWebTorrent --nimcache:.nimcache/webtorrent --outdir:.nimcache/webtorrent"
-  for suite in ["websocket_tracker", "webtorrent", "webtorrent_client"]:
+  for suite in ["websocket_tracker", "webtorrent", "webtorrent_client", "tracker_session_offline"]:
     exec "nim c -r" & flags & " tests/bittorrent/test_" & suite & ".nim"
   # Exercise real tracker minimum intervals once, on the same runtime as the app.
   exec "nim c -r" & flags & " -d:testWebRtcMt -d:testWebRtcRetry tests/bittorrent/test_webtorrent_client.nim"

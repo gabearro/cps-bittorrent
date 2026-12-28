@@ -1,0 +1,13 @@
+name = "swarmContracts"
+version = "0.1.0"
+defaultTargets = ["Swarm"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Swarm"
+globs = ["Swarm.+"]
+
+[[lean_lib]]
+name = "Audit"

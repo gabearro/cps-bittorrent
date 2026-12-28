@@ -12,7 +12,7 @@ proc prunePeerPolicy(client: TorrentClient) =
     let item = client.pendingPeers.pop()
     if client.peerIpBlocked(item.ip):
       client.pendingPeerKeys.del(item.key)
-      client.otherPeerRoutes.del(item.key)
+      client.forgetPeerRoutes(item.key)
     else:
       keep.push(item)
   client.pendingPeers = move(keep)
@@ -23,7 +23,7 @@ proc prunePeerPolicy(client: TorrentClient) =
   for key in client.snapshotPeerKeys():
     let peer = client.peers.getOrDefault(key)
     if peer == nil or not client.peerIpBlocked(peer.ip): continue
-    client.otherPeerRoutes.del(key)
+    client.forgetPeerRoutes(key)
     client.hp.removeTarget(key)
     client.hp.forgetRelay(key)
     client.forgetPexTransport(key)
@@ -83,6 +83,8 @@ proc addManualPeer*(client: TorrentClient, endpoint: string): bool =
     # Reprioritize the manual hint without losing independent authorization
     # if the magnet turns out to be private after metadata arrives.
     if client.metadataWindow != nil:
+      client.metadataWindow.confirmedRoutes.withValue(key, confirmed):
+        trackerRoutes.incl(confirmed[])
       let other = client.otherPeerRoutes.getOrDefault(key)
       if other.source == srcTracker: trackerRoutes.incl(other.swarm)
       for i in 0 ..< client.pendingPeers.len:
