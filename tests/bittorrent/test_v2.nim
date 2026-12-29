@@ -1,7 +1,7 @@
 ## BEP 52 metainfo, authenticated piece proofs, hybrid layout and storage.
 import std/[os, strutils, tables, tempfiles]
 import cps/bittorrent/[bencode, hash_exchange, metadata, metainfo, peer_protocol,
-                       pieces, storage, webseed]
+                       pieces, storage, webseed, sha1]
 include v2_fixture
 
 template rejected(kind: typedesc, action: untyped) =
@@ -15,7 +15,14 @@ template rejected(kind: typedesc, action: untyped) =
 
 proc checkStorage(info: TorrentInfo) =
   let dir = createTempDir("cps-v2-test-", "")
-  let sm = newStorageManager(info, dir)
+  var held, borrowed: int
+  proc permit(acquire: bool): bool {.gcsafe.} =
+    if acquire:
+      inc held
+      inc borrowed
+    else: dec held
+    true
+  let sm = newStorageManager(info, dir, scanWorker = permit)
   try:
     when defined(posix):
       let fresh = dir / "sparse"
@@ -68,6 +75,22 @@ proc checkStorage(info: TorrentInfo) =
     pm.restoreVerifiedPiece(0)
     doAssert pm.bytesRemaining == 0
     doAssert sm.verifyExistingFiles(info) == @[true, true, true, true, true]
+    # Only the two complete pieces in file b can run together. The short
+    # tails and padding on either side need their own exact geometry.
+    when defined(macosx) and defined(gcAtomicArc):
+      doAssert borrowed == 1 and held == 0
+    doAssert sm.resumeStats.bytesHashed == info.totalLength
+    sm.writePiece(2, repeat('!', V2Size))
+    doAssert sm.verifyExistingFiles(info) == @[true, true, false, true, true]
+    if info.hasV1 and info.metaVersion == 2:
+      # Make the v1 digest match the bad bytes. The independent piece
+      # layer must still reject them on the parallel inspection path.
+      var conflicting = info
+      for i, b in sha1(repeat('!', V2Size)): conflicting.pieces[40 + i] = char(b)
+      let inspect = newStorageManager(conflicting, dir, scanWorker = permit)
+      doAssert inspect.inspectStoredPieces() == @[true, true, false, true, true]
+    doAssert held == 0
+    sm.writePiece(2, v2Bytes(2))
     sm.closeFiles()
     doAssert readFile(dir / "a") == "abc"
     doAssert readFile(dir / "b") == repeat('x', 2 * V2Size + 213)

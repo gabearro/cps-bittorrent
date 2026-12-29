@@ -98,6 +98,11 @@ jobs:
         run: |
           nim c -r --mm:atomicArc -d:testTrackerMt tests/bittorrent/test_tracker_addresses.nim
           nim c -r --mm:atomicArc tests/bittorrent/test_tracker_admission.nim
+      - name: Exercise macOS parallel file verification and shared scan limits
+        run: |
+          nim c -r --mm:atomicArc tests/bittorrent/test_storage.nim
+          nim c -r --mm:atomicArc tests/bittorrent/test_v2.nim
+          nim c -r --mm:atomicArc -d:testDiskMt tests/bittorrent/test_resource_scheduling.nim
       - name: Measure the timer impact of a slow socket close
         run: |
           nim c -r --mm:atomicArc benchmarks/tcp_close.nim

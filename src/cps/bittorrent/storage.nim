@@ -11,7 +11,7 @@ import sha1
 import cps/private/spinlock
 when defined(posix):
   from std/posix import Stat, stat, lstat, fstat, S_ISREG, S_ISDIR, rmdir,
-    O_RDONLY, O_CLOEXEC, O_NONBLOCK, ENOENT, EACCES, EPERM
+    O_RDONLY, O_CLOEXEC, O_NONBLOCK, ENOENT, EACCES, EPERM, pread, Off, EINTR
   var sourceNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
 
 # std/syncio.flushFile discards the return code, including delayed write errors.
@@ -23,6 +23,11 @@ proc closeChecked(f: File): cint {.importc: "fclose", header: "<stdio.h>".}
 const MaxOpenFiles = 32
 
 type
+  ScanWorkerPermit* = proc(acquire: bool): bool {.closure, gcsafe.}
+    ## Optional gate for extra workers during a full macOS AtomicARC scan. The
+    ## blocking scan thread tries acquire=true without waiting, then calls
+    ## with false once per successful acquisition after the batch joins.
+
   FileCacheBudget* = ref object
     ## Shared across storage managers. Individual managers still require
     ## serialized access, but different managers may run on different workers.
@@ -90,6 +95,9 @@ type
       mountDevice: DeviceId
       mountActive: bool
       volatileFileIds: bool
+      scanWorker: ScanWorkerPermit
+      scanAheadFile: int
+      scanAheadEnd: int64
 
   StorageError* = object of CatchableError
 
@@ -237,7 +245,8 @@ proc tryRetain(budget: FileCacheBudget): bool =
 
 proc newStorageManager*(info: TorrentInfo, baseDir: string,
                         expectedVolumeId = "", seedSource = sskNone,
-                        fileCacheBudget: FileCacheBudget = nil): StorageManager =
+                        fileCacheBudget: FileCacheBudget = nil,
+                        scanWorker: ScanWorkerPermit = nil): StorageManager =
   ## Create a new storage manager.
   ## Supply a previously saved storageVolumeId to require the same drive.
   ## For sskFile, baseDir is the original file named by info.name. For
@@ -250,6 +259,7 @@ proc newStorageManager*(info: TorrentInfo, baseDir: string,
   ## Choose the actual source, without symlinks at or below its root.
   ## Share a fileCacheBudget to limit retained handles across torrents.
   ## Without one, only this manager's own cache size applies.
+  ## Without a scanWorker gate, disk scans hash one piece at a time.
   result = StorageManager(
     baseDir: baseDir,
     seedSource: seedSource,
@@ -263,6 +273,7 @@ proc newStorageManager*(info: TorrentInfo, baseDir: string,
   when defined(macosx):
     result.mountRoot = volumeRoot(baseDir)
     result.expectedVolumeId = expectedVolumeId
+    result.scanWorker = scanWorker
   var offset: int64 = 0
   var roots: HashSet[string]
   for i, fe in info.files:
@@ -750,6 +761,61 @@ proc readPart(sm: StorageManager, piece: int, region: FileRegion, data: pointer,
   finally:
     f.close()
 
+when defined(posix):
+  proc readScanAt(fd: cint, data: pointer, length: int, offset: int64): int =
+    # A seek on an update stream can discard the sequential read-ahead on
+    # every piece. Scans start with fresh handles and flush all promotions.
+    # Keep ordinary block I/O on stdio so it sees buffered download writes.
+    # Return bytes read (including a short EOF) or a negative errno so the
+    # owning thread can report errors after joining all readers.
+    let bytes = cast[ptr UncheckedArray[char]](data)
+    while result < length:
+      let n = pread(fd, addr bytes[result], length - result, Off(offset + result))
+      if n == 0: break
+      if n < 0:
+        let err = osLastError()
+        if err.int == EINTR: continue
+        return -err.int
+      result += n
+
+  proc checkScanRead(n: int) {.inline.} =
+    if n < 0:
+      raise newException(IOError, "Cannot read torrent file: " & osErrorMsg(OSErrorCode(-n)))
+
+when defined(macosx):
+  type ReadAdvice {.importc: "struct radvisory", header: "<fcntl.h>".} = object
+    ra_offset: Off
+    ra_count: cint
+  var ReadAhead {.importc: "F_RDADVISE", header: "<fcntl.h>".}: cint
+
+  proc adviseScan(sm: StorageManager, fd: cint, index: int, offset: int64) =
+    # Hint only on a full pass. Do not fetch skipped checkpoint hits or let
+    # read-ahead run away from a cancelled scan. Unsupported hints are fine.
+    if sm.resume != nil: return
+    let length = sm.info.files[index].length
+    if length < 4 * 1024 * 1024: return
+    let window = 4'i64 * clamp(sm.info.pieceLength, 1 shl 20, 4 shl 20)
+    if sm.scanAheadFile != index + 1:
+      sm.scanAheadFile = index + 1
+      sm.scanAheadEnd = offset
+    if sm.scanAheadEnd >= length or sm.scanAheadEnd - offset > window div 2: return
+    let first = max(offset, sm.scanAheadEnd)
+    let count = min(window, length - first)
+    var advice = ReadAdvice(ra_offset: first.Off, ra_count: count.cint)
+    discard posix.fcntl(fd, ReadAhead, addr advice)
+    sm.scanAheadEnd = first + count
+
+proc readRegion(sm: StorageManager, f: File, region: FileRegion, data: pointer): int =
+  when defined(posix):
+    if sm.scanPosition.load(moRelaxed) > 0:
+      let fd = getFileHandle(f).cint
+      when defined(macosx): sm.adviseScan(fd, region.fileIndex, region.offset)
+      result = readScanAt(fd, data, region.length, region.offset)
+      checkScanRead(result)
+      return
+  f.setFilePos(region.offset)
+  f.readBuffer(data, region.length)
+
 proc readRegions(sm: StorageManager, pieceIdx: int, offset: int,
                  buf: var string, length: int, useParts = true, checking = false,
                  readOnly = false): bool =
@@ -771,8 +837,7 @@ proc readRegions(sm: StorageManager, pieceIdx: int, offset: int,
     var succeeded = false
     defer:
       if slot.transient or not succeeded: discard sm.closeSlot(slot)
-    f.setFilePos(region.offset)
-    let n = f.readBuffer(addr buf[dataOffset], region.length)
+    let n = sm.readRegion(f, region, addr buf[dataOffset])
     if sm.seedSource != sskNone and not readOnly:
       # Full checks validate once per file at the end of the scan instead.
       # A cached stream can still read after its path has been replaced.
@@ -1061,11 +1126,16 @@ proc knownSparseMiss(sm: StorageManager, piece: int, zero: var ZeroSignature): b
 proc beginResumeCheck(sm: StorageManager, info: TorrentInfo, fast: bool,
                       cancelled: proc(): bool {.gcsafe.}, scan: ScanSnapshot = nil): bool =
   if not sm.resume.beginValidation(info, fast, cancelled, scan): return false
+  if sm.resume != nil and not sm.hasStableFileIds() and sm.resume.fallbackReason.len == 0:
+    sm.resume.fallbackReason = "No stable file IDs. Files require verification."
   if sm.resume != nil and sm.resume.fallbackReason.len > 0:
     withSpinLock(sm.statsLock):
       sm.stats.fallbackReason = sm.resume.fallbackReason
     sm.resume = nil
   true
+
+when defined(macosx) and defined(gcAtomicArc):
+  include "./private/scan_batch.nim.inc"
 
 proc scanAttempt(sm: StorageManager, info: TorrentInfo,
                  cancelled: proc(): bool {.gcsafe.}, readOnly, fast: bool,
@@ -1094,6 +1164,7 @@ proc scanAttempt(sm: StorageManager, info: TorrentInfo,
   if numPieces == 0: return
   # The first cancellation check for an ordinary scan precedes metadata I/O.
   sm.scanPosition.store(1, moRelaxed)
+  when defined(macosx): sm.scanAheadFile = 0
   defer:
     sm.scanMissingFile = 0
     sm.scanPosition.store(0, moRelaxed)
@@ -1105,6 +1176,7 @@ proc scanAttempt(sm: StorageManager, info: TorrentInfo,
   # Allocate the reusable hash buffer only on the first miss.
   var buf: string
   var zero: ZeroSignature
+  var batchEnd = 0
   for i in 0 ..< numPieces:
     sm.scanPosition.store(i + 1, moRelaxed)
     if (i > 0 or scan == nil) and cancelled != nil and cancelled(): return @[]
@@ -1115,9 +1187,12 @@ proc scanAttempt(sm: StorageManager, info: TorrentInfo,
       result[i] = cached == Present
     else:
       inc stats.misses
-      if sm.resume == nil or not sm.knownSparseMiss(i, zero):
+      if i >= batchEnd and (sm.resume == nil or not sm.knownSparseMiss(i, zero)):
         sm.diagnoseVolumeLoss:
-          result[i] = sm.verifyPiece(i, sm.selected, buf, readOnly, scan)
+          when defined(macosx) and defined(gcAtomicArc):
+            batchEnd = i + sm.tryScanBatch(i, readOnly, buf, result)
+          if i >= batchEnd:
+            result[i] = sm.verifyPiece(i, sm.selected, buf, readOnly, scan)
       if sm.seedSource != sskNone and not result[i]:
         raise sourceError(sm.baseDir, "piece " & $(i + 1) & " does not match the torrent")
       if sm.resume != nil:

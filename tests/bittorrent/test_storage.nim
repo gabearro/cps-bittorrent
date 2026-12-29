@@ -954,6 +954,142 @@ when defined(macosx):
     saved.acceptVolume(DeviceId(11), "original")
     echo "PASS: missing mounts, unmounted directories and replacement drives stop storage"
 
+proc checkFullScan(dir: string) =
+  const size = 128 * 1024
+  let path = dir / "data"
+  createDir(dir)
+  var bytes = ""
+  var info = TorrentInfo(name: "check", pieceLength: size)
+  for i in 0 .. 7:
+    let data = repeat(char(ord('a') + i), if i == 7: 73 else: size)
+    for b in sha1(data): info.pieces.add(char(b))
+    bytes.add(data)
+  info.files = @[FileEntry(path: "data", length: bytes.len)]
+  info.totalLength = bytes.len
+  writeFile(path, bytes)
+  var outstanding, peak, borrowed: int
+  var available = 2
+  proc permit(acquire: bool): bool {.gcsafe.} =
+    if acquire:
+      if outstanding == available: return false
+      inc outstanding
+      inc borrowed
+      peak = max(peak, outstanding)
+    else:
+      doAssert outstanding > 0
+      dec outstanding
+    true
+  let sm = newStorageManager(info, dir, fileCacheBudget = newFileCacheBudget(0),
+                             scanWorker = permit)
+  let all = @[true, true, true, true, true, true, true, true]
+  doAssert sm.openAndVerify() == all
+  doAssert sm.resumeStats.bytesHashed == bytes.len and outstanding == 0
+  when defined(macosx) and defined(gcAtomicArc):
+    doAssert peak == 2 and borrowed == 4
+  else:
+    doAssert borrowed == 0
+
+  # Same length, same mtime and only the middle hash in the first batch
+  # changed. A clean close must never turn this into a successful full scan.
+  sm.closeWithResume(@[0xff'u8])
+  let originalTime = getLastModificationTime(path)
+  var changed = bytes
+  changed[size + 3] = '!'
+  writeFile(path, changed)
+  setLastModificationTime(path, originalTime)
+  var damaged = all
+  damaged[1] = false
+  doAssert sm.openAndVerify() == damaged
+  doAssert sm.resumeStats.bytesHashed == bytes.len and sm.resumeStats.hits == 0
+  doAssert sm.verifyExistingFiles(info) == damaged
+  doAssert outstanding == 0
+
+  # All borrowed work must have joined before cancellation or a retry.
+  proc cancel(): bool {.gcsafe.} =
+    doAssert outstanding == 0
+    sm.verificationProgress.checked == 1
+  doAssert sm.verifyExistingFiles(info, cancel).len == 0
+  doAssert sm.verificationProgress == (0, 0) and outstanding == 0
+  sm.closeFiles()
+
+  # A short read in a later lane must not discard an earlier whole piece
+  # or authenticate old data still present in the reusable buffer.
+  writeFile(path, bytes[0 ..< 4 * size + 8])
+  let partial = @[true, true, true, true, false, false, false, false]
+  doAssert sm.inspectStoredPieces() == partial
+  doAssert sm.resumeStats.bytesHashed == 4 * size and outstanding == 0
+  available = 1
+  peak = 0
+  doAssert sm.openAndVerify() == partial
+  when defined(macosx) and defined(gcAtomicArc): doAssert peak == 1
+  sm.closeFiles()
+  available = 0
+  writeFile(path, bytes)
+  doAssert sm.openAndVerify() == all and outstanding == 0
+  sm.closeFiles()
+  removeFile(path)
+  available = 2
+  doAssert sm.inspectStoredPieces() == newSeq[bool](8)
+  doAssert not fileExists(path) and outstanding == 0
+
+  # File replacement during verification must retry even when the new
+  # bytes belong to a piece already read by a parallel worker. Keep the
+  # original handle open to exercise the final snapshot comparison.
+  sm.fileCacheBudget = nil
+  writeFile(path, bytes)
+  var replaced = false
+  proc replaceDuringScan(): bool {.gcsafe.} =
+    if not replaced and sm.verificationProgress.checked == 1:
+      replaced = true
+      writeFile(dir / "other", changed)
+      moveFile(dir / "other", path)
+  doAssert sm.openAndVerify(cancelled = replaceDuringScan) == damaged
+  doAssert replaced and outstanding == 0 and sm.resumeStats.bytesHashed == bytes.len
+  sm.closeFiles()
+  if sm.hasStableFileIds():
+    # With a transient handle the very next open must reject a new inode.
+    sm.fileCacheBudget = newFileCacheBudget(0)
+    replaced = false
+    doAssertRaises(StorageError):
+      discard sm.openAndVerify(cancelled = replaceDuringScan)
+    doAssert replaced and outstanding == 0 and sm.verificationProgress == (0, 0)
+    sm.closeFiles()
+
+  # Retain fragments for a skipped file across the shared boundary. Full
+  # pieces later in the second file can still use the available workers.
+  var split = info
+  split.files = @[FileEntry(path: "skip", length: 3 * size + 1),
+                  FileEntry(path: "keep", length: bytes.len - (3 * size + 1))]
+  let mixed = newStorageManager(split, dir / "mixed", scanWorker = permit)
+  let selected = @[false, true]
+  mixed.openFiles(selected = selected)
+  for i in 0 ..< split.pieceCount:
+    mixed.writePiece(i, bytes[i * size ..< i * size + split.pieceSize(i)])
+  mixed.closeFiles()
+  borrowed = 0
+  doAssert mixed.openAndVerify(selected = selected) == all
+  doAssert outstanding == 0 and not fileExists(mixed.baseDir / "skip")
+  when defined(macosx) and defined(gcAtomicArc): doAssert borrowed > 0
+  mixed.closeFiles()
+  doAssert mixed.openAndVerify() == all and outstanding == 0
+  mixed.closeFiles()
+  doAssert readFile(mixed.baseDir / "skip") & readFile(mixed.baseDir / "keep") == bytes
+
+  when defined(macosx):
+    sm.scanWorker = nil
+    sm.volatileFileIds = true
+    sm.resume = startResume(info, dir, dir.parentDir / "cache", "")
+    doAssert sm.resume != nil
+    doAssert sm.beginResumeCheck(info, true, nil)
+    doAssert sm.resume == nil and sm.resumeStats.fallbackReason.len > 0
+  when defined(posix):
+    var scratch: char
+    doAssertRaises(IOError):
+      checkScanRead(readScanAt(-1, addr scratch, 1, 0))
+  echo "PASS: full checks preserve every hash, EOF, cancellation, retry and worker limits"
+
+checkFullScan(testDir / "full-scan")
+
 # Cleanup
 block cleanup:
   removeDir(testDir)

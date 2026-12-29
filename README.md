@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.2.2"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.2.3"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -861,6 +861,14 @@ and timestamps before and after checking the data. A detected change
 causes one fresh scan. If the files keep changing, the check stops with a
 storage error. Filesystems with coarse timestamps can miss in-place edits.
 
+On macOS, exFAT downloads are fully hashed on every reopen, including
+after a clean pause. A scan reads at explicit offsets and asks macOS to
+read ahead. With AtomicARC and a shared disk scheduler, it can borrow
+idle verification slots for up to three adjacent pieces at once, capped
+at 8 MiB per parallel batch. It returns those slots after each batch.
+The usual scan limit still reserves capacity for incoming downloads.
+Only complete pieces that pass all applicable hashes can be shared.
+
 When restoring a skipped file, the client also checks for changes to
 the files and retained fragments used to verify it. If a change is
 detected, the previous selection remains active. Run a full recheck
@@ -899,12 +907,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.2.2` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.2.3` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.2` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.3` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.2.2` produces the prefix `-NC1220-`. The prefix alone cannot distinguish
+`1.2.3` produces the prefix `-NC1230-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
@@ -1130,9 +1138,9 @@ The [CI workflow](.github/workflows/ci.yml) installs the latest stable Nim
 and logs the Nim and Nimble versions. Each memory manager runs four
 parallel groups of offline tests. The worker suite runs in two groups.
 ARC also checks documentation coverage. Separate jobs cover WebTorrent
-on Linux and peer shutdown, handshakes, tracker retries and timer behavior
-on macOS. The Mac job uses the Homebrew bottle when it matches the stable
-channel and falls back to the standard Nim installer.
+on Linux and parallel file verification, peer shutdown, handshakes, tracker
+retries and timer behavior on macOS. The Mac job uses the Homebrew bottle
+when it matches the stable channel and falls back to the standard Nim installer.
 
 CI caches the installed Nimble packages and registry index by OS,
 architecture, tool versions, manifest, lockfile and setup files. Each job
@@ -1227,6 +1235,7 @@ nim c -d:release -o:/tmp/cps-allocations -r benchmarks/piece_allocation.nim
 nim c -d:release -o:/tmp/cps-bitfield -r benchmarks/verified_bitfield.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-cache -r benchmarks/cache_reuse.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-resume -r benchmarks/fast_resume.nim
+nim c --mm:atomicArc -d:release -o:/tmp/cps-verify -r benchmarks/verification_scan.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-storage -r benchmarks/storage_responsiveness.nim
 nim c --mm:atomicArc -d:release -o:/tmp/cps-shared-writes -r benchmarks/shared_writes.nim
 ```
@@ -1244,6 +1253,13 @@ the median time for all four and for the three behind a write spanning
 bytes read back. The resume, storage and shared writes benchmarks accept
 a directory as the last argument to test a specific volume. Each uses a
 fresh temporary directory and removes it when done.
+
+The [verification benchmark](benchmarks/verification_scan.nim) checks
+every byte on opening and again on recheck. It reports elapsed time, CPU
+time, throughput and process peak memory. Pass a parent directory, transfer
+count, verification workers and piece size in KiB. For example,
+`/tmp/cps-verify /Volumes/External 3 4 256` uses three temporary 256 MiB
+files and the same shared scheduler as the client.
 
 ### Progress under load
 

@@ -678,6 +678,36 @@ proc testPeers(dir: string): CpsFuture[bool] {.cps.} =
   restored.closeFixture()
   return true
 
+when defined(testDiskMt) and defined(macosx) and defined(gcAtomicArc):
+  proc testScanWorkers(): CpsFuture[bool] {.cps.} =
+    let r = newDiskResources(verifyWorkers = 4)
+    let permit = r.extraScanWorker()
+    doAssert permit != nil and newDiskResources(verifyWorkers = 2).extraScanWorker() == nil
+    # Simulate the scanner's base grant and two borrowed workers. The last
+    # hash permit must remain available for an incoming download.
+    doAssert r.scans.tryAcquire() and r.hashes.tryAcquire()
+    doAssert permit(true) and permit(true) and not permit(true)
+    doAssert r.hashes.tryAcquire()
+    let scanWaiter = r.scans.acquire()
+    let hashWaiter = r.hashes.acquire()
+    doAssert not scanWaiter.finished and not hashWaiter.finished
+    let ready = waitAll([scanWaiter, hashWaiter])
+    await spawnBlocking(proc() {.gcsafe.} = discard permit(false))
+    await ready
+    scanWaiter.read()
+    hashWaiter.read()
+    # A FIFO handoff must win over the next batch from the same scanner.
+    doAssert not permit(true)
+    r.scans.release()
+    doAssert not permit(true) and r.scans.availablePermits == 1
+    r.hashes.release()
+    r.hashes.release()
+    discard permit(false)
+    r.scans.release()
+    r.hashes.release()
+    doAssert r.diskResourceStats().scanning == 0 and r.diskResourceStats().verifying == 0
+    return true
+
 proc testLifecycle(dir: string, listener: TcpListener): CpsFuture[bool] {.cps.} =
   let r = newDiskResources(verifyWorkers = 2, writeWorkers = 1)
   let config = ClientConfig(downloadDir: dir, sharedDisk: r, peerCacheDir: dir / "Peers",
@@ -714,6 +744,9 @@ try:
   testReadLocality()
   testMultiWindow()
   when defined(testDiskMt):
+    when defined(macosx) and defined(gcAtomicArc):
+      doAssert runCps(withTimeout(testScanWorkers(), 10000))
+      echo "PASS: scan helpers preserve download capacity and yield to queued work"
     doAssert runCps(withTimeout(testConcurrentCache(), 15000))
     echo "PASS: concurrent owner isolation, cache eviction and invalidation on three pool threads"
   testFifo()

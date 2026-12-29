@@ -1,5 +1,5 @@
-## Optional per-session resources. The blocking pool receives immutable
-## inputs only. No pool worker parks waiting for a disk scheduling permit.
+## Optional per-session resources. No pool worker parks waiting for a
+## disk scheduling permit. A full scan can try idle MT permits directly.
 
 type
   ReadWindow = object
@@ -58,6 +58,7 @@ type
     waiters: Table[uint64, PendingTicket]
     nextTicket, firstTicket, lastTicket: uint64
     hashes, writes, scans: AsyncSemaphore
+    scanRuntime: pointer       # Non-owning, only set for shared MT gates.
 
 proc initialLimit(r: DiskResources): int {.inline.} =
   max(r.coldFloor, min(r.stats.cacheLimit, 16 * 1024 * 1024))
@@ -96,6 +97,34 @@ proc newDiskResources*(cacheBytes = 32 * 1024 * 1024, verifyWorkers = 2,
   result.hashes = newAsyncSemaphore(result.stats.verifyLimit)
   result.writes = newAsyncSemaphore(result.stats.writeLimit)
   result.scans = newAsyncSemaphore(result.stats.scanLimit)
+  when defined(macosx) and defined(gcAtomicArc):
+    # Only MT semaphores permit a blocking worker to hand slots back.
+    let rt {.cursor.} = cast[CpsRuntime](currentRuntimePointer())
+    if rt != nil and rt.flavor == rfMultiThread and rt.callbackDispatcher != nil and
+        rt.pinnedCallbackDispatcher != nil and result.stats.scanLimit > 1:
+      result.scanRuntime = currentRuntimePointer()
+
+proc extraScanWorker(r: DiskResources): ScanWorkerPermit =
+  # scanShared owns the first lane. Borrow idle slots only for one short
+  # batch and hand them back to FIFO waiters before the next batch.
+  when defined(macosx) and defined(gcAtomicArc):
+    if r == nil or r.scanRuntime == nil or r.scanRuntime != currentRuntimePointer(): return
+    let scans = r.scans
+    let hashes = r.hashes
+    proc releaseShared(gate: AsyncSemaphore) {.gcsafe.} =
+      # On these MT gates, release() routes shared waiter callbacks back
+      # to their owning executors via the runtime dispatchers above.
+      {.cast(gcsafe).}:
+        gate.release()
+    result = proc(acquire: bool): bool {.gcsafe.} =
+      if not acquire:
+        releaseShared(hashes)
+        releaseShared(scans)
+        return true
+      if not scans.tryAcquire(): return false
+      if hashes.tryAcquire(): return true
+      releaseShared(scans)
+      false
 
 proc diskResourceStats*(resources: DiskResources): DiskResourceStats =
   ## Active counts include slots already handed off to a waiting worker.

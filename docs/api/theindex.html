@@ -2701,8 +2701,10 @@
 <dt><a name="newStorageManager" href="#newStorageManager"><span>newStorageManager:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="storage: proc newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
-                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager" href="cps/bittorrent/storage.html#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget">storage: proc newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
-                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager</a></li>
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil;
+                  scanWorker: ScanWorkerPermit = nil): StorageManager" href="cps/bittorrent/storage.html#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget%2CScanWorkerPermit">storage: proc newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil;
+                  scanWorker: ScanWorkerPermit = nil): StorageManager</a></li>
           </ul></dd>
 <dt><a name="newTorrentClient" href="#newTorrentClient"><span>newTorrentClient:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
@@ -4027,6 +4029,10 @@
 <dt><a name="ScanSnapshot" href="#ScanSnapshot"><span>ScanSnapshot:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"
           data-doc-search-tag="fast_resume: type ScanSnapshot" href="cps/bittorrent/fast_resume.html#ScanSnapshot">fast_resume: type ScanSnapshot</a></li>
+          </ul></dd>
+<dt><a name="ScanWorkerPermit" href="#ScanWorkerPermit"><span>ScanWorkerPermit:</span></a></dt><dd><ul class="simple">
+<li><a class="reference external"
+          data-doc-search-tag="storage: type ScanWorkerPermit" href="cps/bittorrent/storage.html#ScanWorkerPermit">storage: type ScanWorkerPermit</a></li>
           </ul></dd>
 <dt><a name="scrape" href="#scrape"><span>scrape:</span></a></dt><dd><ul class="simple">
 <li><a class="reference external"

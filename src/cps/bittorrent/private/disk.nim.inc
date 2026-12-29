@@ -1,6 +1,7 @@
 ## Private disk queue. Included by client.nim. All scheduling and statistics
 ## live on the torrent executor. Only immutable piece inputs, the stop signal
-## and the exclusively held storage handles cross into the blocking pool.
+## and the exclusively held storage handles cross into the blocking pool,
+## along with nonblocking access to shared MT scan and hash permits.
 
 const
   DefaultDiskQueueBytes = 32 * 1024 * 1024

@@ -4378,7 +4378,8 @@ proc prepareStorage(client: TorrentClient, info: TorrentInfo) =
   let baseDir = client.config.downloadDir / info.name
   let storage = newStorageManager(info, baseDir, client.config.expectedVolumeId,
                                   seedSource = client.config.seedSource,
-                                  fileCacheBudget = client.config.fileCacheBudget)
+                                  fileCacheBudget = client.config.fileCacheBudget,
+                                  scanWorker = client.config.sharedDisk.extraScanWorker())
   client.destination = client.config.sharedDestinations.reserveDestination(baseDir)
   client.storageMgr = storage
 

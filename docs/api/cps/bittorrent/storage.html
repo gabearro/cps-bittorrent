@@ -64,6 +64,7 @@
   bytesSkipped*, bytesHashed*: int64
   checkpointLoaded*, checkpointSaved*: bool
   fallbackReason*: string    ## Filesystem limitation, empty on ordinary cache misses.">ResumeStats</a></li>
+<li><a class="reference" href="#ScanWorkerPermit" title="ScanWorkerPermit = proc (acquire: bool): bool {.closure, gcsafe.}">ScanWorkerPermit</a></li>
 <li><a class="reference" href="#SeedSourceKind" title="SeedSourceKind = enum
   sskNone, sskFile, sskFolder">SeedSourceKind</a></li>
 <li><a class="reference" href="#StorageError" title="StorageError = object of CatchableError">StorageError</a></li>
@@ -108,9 +109,11 @@
 
 </ul>
 <ul class="simple nested-toc-section">newStorageManager
-  <li><a class="reference" href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget" title="newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
-                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager">newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
-                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil): StorageManager</a></li>
+  <li><a class="reference" href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget%2CScanWorkerPermit" title="newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil;
+                  scanWorker: ScanWorkerPermit = nil): StorageManager">newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = &quot;&quot;;
+                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil;
+                  scanWorker: ScanWorkerPermit = nil): StorageManager</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">openAndVerify
@@ -206,6 +209,14 @@
   <dd>
 
     Latest completed disk scan. A miss means no checkpoint state was reused. Absent, truncated or newly sparse ranges may require no payload hash, so bytesHashed can be less than the size of all misses.
+
+  </dd>
+</div>
+<div id="ScanWorkerPermit">
+  <dt><pre><a href="storage.html#ScanWorkerPermit"><span class="Identifier">ScanWorkerPermit</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">acquire</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">closure</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+
+    Optional gate for extra workers during a full macOS AtomicARC scan. The blocking scan thread tries acquire=true without waiting, then calls with false once per successful acquisition after the batch joins.
 
   </dd>
 </div>
@@ -319,14 +330,15 @@
 
 </div>
 <div id="newStorageManager-procs-all">
-  <div id="newStorageManager,TorrentInfo,string,string,FileCacheBudget">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget"><span class="Identifier">newStorageManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">baseDir</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+  <div id="newStorageManager,TorrentInfo,string,string,FileCacheBudget,ScanWorkerPermit">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newStorageManager%2CTorrentInfo%2Cstring%2Cstring%2CFileCacheBudget%2CScanWorkerPermit"><span class="Identifier">newStorageManager</span></a><span class="Other">(</span><span class="Identifier">info</span><span class="Other">:</span> <a href="metainfo.html#TorrentInfo"><span class="Identifier">TorrentInfo</span></a><span class="Other">;</span> <span class="Identifier">baseDir</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
                        <span class="Identifier">expectedVolumeId</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">seedSource</span> <span class="Other">=</span> <span class="Identifier">sskNone</span><span class="Other">;</span>
-                       <span class="Identifier">fileCacheBudget</span><span class="Other">:</span> <a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a> {.
+                       <span class="Identifier">fileCacheBudget</span><span class="Other">:</span> <a href="storage.html#FileCacheBudget"><span class="Identifier">FileCacheBudget</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">;</span>
+                       <span class="Identifier">scanWorker</span><span class="Other">:</span> <a href="storage.html#ScanWorkerPermit"><span class="Identifier">ScanWorkerPermit</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">)</span><span class="Other">:</span> <a href="storage.html#StorageManager"><span class="Identifier">StorageManager</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">StorageError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Create a new storage manager. Supply a previously saved storageVolumeId to require the same drive. For sskFile, baseDir is the original file named by info.name. For sskFolder it is the original directory containing the declared paths. Both modes require every original file, including skipped and empty files. They never repair files, use boundary fragments or save resume records. Reopening or rechecking always hashes the entire source. Keep originals unchanged while seeding. Subsequent reads check file identity, size and timestamps, which may have limited resolution. Choose the actual source, without symlinks at or below its root. Share a fileCacheBudget to limit retained handles across torrents. Without one, only this manager's own cache size applies.
+    Create a new storage manager. Supply a previously saved storageVolumeId to require the same drive. For sskFile, baseDir is the original file named by info.name. For sskFolder it is the original directory containing the declared paths. Both modes require every original file, including skipped and empty files. They never repair files, use boundary fragments or save resume records. Reopening or rechecking always hashes the entire source. Keep originals unchanged while seeding. Subsequent reads check file identity, size and timestamps, which may have limited resolution. Choose the actual source, without symlinks at or below its root. Share a fileCacheBudget to limit retained handles across torrents. Without one, only this manager's own cache size applies. Without a scanWorker gate, disk scans hash one piece at a time.
 
   </dd>
 </div>
