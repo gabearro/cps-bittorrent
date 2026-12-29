@@ -1,25 +1,30 @@
 ## nim c -d:release --threads:on --mm:atomicArc benchmarks/seed_upload.nim
 ## python3 benchmarks/seed_upload.py --bin benchmarks/seed_upload
-## The listener is loopback-only. Generate a temporary 16 MiB torrent with
+## The listener is loopback-only. Generate a temporary torrent (default 16 MiB) with
 ## a unique ID in each block so the receivers can validate every reply.
 proc getLocalIpv6(): string = ""
 include cps/bittorrent/client
 import cps/bittorrent/sha1 as sha1mod
 import std/tempfiles
+import ./transfer_metrics
 
 const
   Local = "127.0.0.1"
   FileName = "seed-wire.bin"
   PieceBytes = 256 * 1024
-  Count = 64
   MiB = 1024 * 1024
+
+doAssert paramCount() in 3 .. 4
+let sizeMiB = if paramCount() == 4: parseInt(paramStr(4)) else: 16
+doAssert sizeMiB in 2 .. 512 and sizeMiB mod 2 == 0
+let count = sizeMiB * MiB div PieceBytes
 
 proc fixture(root: string): TorrentMetainfo =
   createDir(root / FileName)
   let f = open(root / FileName / FileName, fmWrite)
   defer: f.close()
   var hashes = ""
-  for part in 0 ..< Count:
+  for part in 0 ..< count:
     var payload = newStringOfCap(PieceBytes)
     for j in 0 ..< (PieceBytes div BlockSize):
       payload.writeUint32BE(uint32(part * (PieceBytes div BlockSize) + j))
@@ -28,7 +33,7 @@ proc fixture(root: string): TorrentMetainfo =
     for b in sha1mod.sha1(payload): hashes.add(char(b))
     f.write(payload)
   let info = bDict()
-  info["length"] = bInt(int64(PieceBytes * Count))
+  info["length"] = bInt(int64(PieceBytes * count))
   info["piece length"] = bInt(PieceBytes)
   info["pieces"] = bStr(hashes)
   info["name"] = bStr(FileName)
@@ -58,7 +63,7 @@ proc serve(root: string, meta: TorrentMetainfo, peers, slots, capKiB: int): CpsV
   try:
     let ready = await withTimeout(seed.events.recv(), 8000)
     doAssert ready.kind == cekStarted and seed.state == csSeeding
-    doAssert seed.pieceMgr.verifiedCount == Count
+    doAssert seed.pieceMgr.verifiedCount == count
     let started = getMonoTime()
     let cpu = cpuTime()
     echo "READY ", listener.localPort, " ", meta.info.infoHashHex
@@ -111,7 +116,7 @@ proc serve(root: string, meta: TorrentMetainfo, peers, slots, capKiB: int): CpsV
       doAssert everFull or ms < 3500
     doAssert everFull
     echo "DONE cpu_ms=", int((cpuTime() - cpu) * 1000), " peak_grants=", peak,
-      " peak_slots=", peakSlots, " uploaded=", seed.pieceMgr.uploaded
+      " peak_slots=", peakSlots, " uploaded=", seed.pieceMgr.uploaded, transferMetrics()
     stdout.flushFile()
   finally:
     seed.stop()
@@ -121,7 +126,6 @@ proc serve(root: string, meta: TorrentMetainfo, peers, slots, capKiB: int): CpsV
     session.read()
     doAssert resources.diskResourceStats().pendingBytes == 0
 
-doAssert paramCount() == 3
 let n = parseInt(paramStr(1))
 let slots = parseInt(paramStr(2))
 let capKiB = parseInt(paramStr(3))

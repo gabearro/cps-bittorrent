@@ -3,6 +3,7 @@
 include cps/bittorrent/client
 import cps/bittorrent/sha1 as sha1mod
 import std/tempfiles
+import ./transfer_metrics
 
 const
   mib = 1024 * 1024
@@ -83,7 +84,7 @@ proc measure(dir: string, meta: TorrentMetainfo, ports: seq[uint16],
     doAssert client.state == csSeeding and client.pieceMgr.verifiedCount == meta.info.pieceCount
     echo "verified=", meta.info.totalLength, " us=", us, " p90_ms=", at90,
       " cpu_ms=", cpuMs, " middle_us=", at75 - at25,
-      " middle_bytes=", (count75 - count25) * meta.info.pieceLength
+      " middle_bytes=", (count75 - count25) * meta.info.pieceLength, transferMetrics()
   finally:
     client.stop()
     await waitAllOrTimeout([running], 5000)

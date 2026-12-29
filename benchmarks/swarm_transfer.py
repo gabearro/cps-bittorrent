@@ -177,12 +177,13 @@ async def measure(binary, name, size):
     if int(stats["middle_us"]) >= 100_000:
         rate = int(stats["middle_bytes"]) * 1e6 / (MIB * int(stats["middle_us"]))
         middle = f"{rate:.3f}"
+    rss = int(stats.get("peak_rss_bytes", 0))
     print(f"{name} seconds={secs:.3f} MiB/s={size/secs:.3f} "
           f"middle_MiB/s={middle} requests={sum(s.requests for s in seeds)} "
           f"last10_ms={secs*1000-int(stats['p90_ms']):.0f} cpu_ms={stats['cpu_ms']} "
           f"extra_bytes={extra} peak={','.join(str(s.peak) for s in seeds)} "
-          f"blocks={','.join(str(s.sent) for s in seeds)}", flush=True)
-    return secs, extra, int(stats["cpu_ms"])
+          f"blocks={','.join(str(s.sent) for s in seeds)} peak_rss_bytes={rss}", flush=True)
+    return secs, extra, int(stats["cpu_ms"]), rss
 
 
 async def main():
@@ -218,9 +219,10 @@ async def main():
                 samples[name, label].append(await measure(executable, name, sizes[name]))
     if args.baseline or args.repeat > 1:
         for (name, label), rows in samples.items():
-            seconds, extra, cpu = map(statistics.median, zip(*rows))
+            seconds, extra, cpu, rss = map(statistics.median, zip(*rows))
             print(f"median {name} {label} n={len(rows)} seconds={seconds:.3f} "
-                  f"MiB/s={sizes[name]/seconds:.3f} extra_bytes={extra:.0f} cpu_ms={cpu:.0f}")
+                  f"MiB/s={sizes[name]/seconds:.3f} extra_bytes={extra:.0f} cpu_ms={cpu:.0f} "
+                  f"peak_rss_bytes={rss:.0f}")
 
 
 if __name__ == "__main__":

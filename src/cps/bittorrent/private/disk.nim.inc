@@ -13,6 +13,7 @@ const
   DiskReadPressure = 128
   MaxDiskReads = MaxUploadSlots * MaxQueuedUploads
   DiskReadBurst = 4            # Keep short contiguous runs together on a shared drive.
+  MaxReadyReads = 16           # One turn, even for one-byte requests.
   MaxPlaybackReads = 32
   ReadAheadBytes = 128 * 1024
   SharedWindowBytes = 2 * ReadAheadBytes
@@ -429,6 +430,22 @@ proc speculativeBytes(q: DiskQueue, requested = BlockSize, offset = 0): int =
   let limit = if q.resources == nil: ReadAheadBytes
               else: min(q.resources.stats.cacheLimit, SharedWindowBytes - offset mod SharedWindowBytes)
   min(min(q.readAhead, limit), requested * 16)
+
+proc readExtent(q: DiskQueue, request: DiskUpload, credit: int): int =
+  # With retention disabled, combine only adjacent ranges already requested
+  # by this peer. Preserve the normal turn boundary and never read a gap.
+  if q.resources == nil or q.resources.stats.cacheLimit > 0:
+    return q.speculativeBytes(request.length, request.offset)
+  let turn = q.uploads.turns.head
+  let limit = if turn.next == nil: MaxReadyReads else: DiskReadBurst - q.uploads.burst
+  let capacity = min(DiskReadBurst * BlockSize, credit)
+  result = request.length
+  for i in 1 ..< min(limit, turn.value.len):
+    let following = turn.value[i]
+    if following.cancelled or following.index != request.index or
+        following.offset != request.offset + result or
+        result + following.length > capacity: break
+    result += following.length
 
 proc cacheWindow(q: DiskQueue, window: sink ReadWindow, served = BlockSize) =
   if q.resources == nil:

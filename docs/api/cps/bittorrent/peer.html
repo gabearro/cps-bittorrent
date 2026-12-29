@@ -529,8 +529,8 @@
 
 </ul>
 <ul class="simple nested-toc-section">sendPieceBlock
-  <li><a class="reference" href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring%2Cfloat" title="sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
-               requestedAt = 0.0): CpsVoidFuture">sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;
+  <li><a class="reference" href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Csinkstring%2Cfloat" title="sendPieceBlock(peer: PeerConn; index, begin: uint32; data: sink string;
+               requestedAt = 0.0): CpsVoidFuture">sendPieceBlock(peer: PeerConn; index, begin: uint32; data: sink string;
                requestedAt = 0.0): CpsVoidFuture</a></li>
 
 </ul>
@@ -1508,7 +1508,7 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
-    Batch ordinary refills. When a hard request ceiling leaves less than a third of the window spare, refill after an eighth drains. Do not increase the ceiling or counteract disk and rate limits.
+    Batch refills unless the bandwidth-delay product consumes most of the advertised queue. At a hard cap, waiting for a fixed fraction to drain can idle the sender once per round trip.
 
   </dd>
 </div>
@@ -1696,8 +1696,8 @@ Keep the last TCP file reference off the macOS reactor. The ordinary stream clos
 
 </div>
 <div id="sendPieceBlock-procs-all">
-  <div id="sendPieceBlock,PeerConn,uint32,uint32,string,float">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Cstring%2Cfloat"><span class="Identifier">sendPieceBlock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">begin</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+  <div id="sendPieceBlock,PeerConn,uint32,uint32,sinkstring,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#sendPieceBlock%2CPeerConn%2Cuint32%2Cuint32%2Csinkstring%2Cfloat"><span class="Identifier">sendPieceBlock</span></a><span class="Other">(</span><span class="Identifier">peer</span><span class="Other">:</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a><span class="Other">;</span> <span class="Identifier">index</span><span class="Other">,</span> <span class="Identifier">begin</span><span class="Other">:</span> <span class="Identifier">uint32</span><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">;</span>
                     <span class="Identifier">requestedAt</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">CpsVoidFuture</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>

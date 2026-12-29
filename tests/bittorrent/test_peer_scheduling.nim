@@ -274,6 +274,65 @@ block delayedBurst:
   doAssert tc.requestTarget(p) == 32
   echo "PASS: propagation delay does not collapse a fast delivery train"
 
+block measuredStartup:
+  privateAccess(PeerConn)
+  let tc = fixture()
+  proc initial(port, cap: int, step: float, paced = 0, bytes = BlockSize): PeerConn =
+    let p = tc.source(port, cap)
+    p.pacedDepth = paced
+    p.startDeliveryWindow(1000)
+    for i in 0 ..< 16: p.trackRequest(i, 0, 1000, bytes)
+    for i in 0 ..< 16:
+      let at = 1000.12 + i.float * step
+      doAssert p.removeActiveRequest(i, 0, at)
+      p.recordDelivery(at, bytes)
+      if (i + 1) mod 4 == 0:
+        for j in 0 ..< 4: p.trackRequest(16 + i + j, 0, at, bytes)
+    result = p
+  let fast = initial(5201, 512, 0.001)
+  doAssert tc.requestTarget(fast) in 128 .. 192
+  doAssert fast.probeUntil > fast.lastDelivery and fast.probeUntil <= fast.lastDelivery + 1.5
+  doAssert fast.deliveryStats(1).bytesPerSecond == 0  # No fabricated throughput.
+  fast.reduceRequestDepth(64)
+  doAssert fast.probeUntil == 0 and tc.requestTarget(fast) == 32
+  doAssert tc.requestTarget(initial(5202, 20, 0.001)) == 20
+  doAssert initial(5203, 512, 0.0).probeUntil == 0   # A single coalesced read.
+  doAssert initial(5204, 512, 0.001, paced = 16).probeUntil == 0
+  doAssert initial(5205, 512, 0.001, bytes = 1024).probeUntil == 0
+  doAssert initial(5206, 512, 0.006).probeUntil == 0
+  echo "PASS: startup probe uses timed full-block deliveries and honors caps, pacing and backoff"
+
+block refillHeadroom:
+  privateAccess(PeerConn)
+  let tc = fixture()
+  let p = tc.source(5207, 250)
+  p.blocksPerSecond = 2048
+  p.flightDelay = 0.12
+  p.requestDelay = 0.12
+  p.responseDelay = 0.12
+  p.pendingRequests = 249
+  doAssert not p.refillDue(250)
+  p.pendingRequests = 242
+  doAssert p.refillDue(250)
+  p.blocksPerSecond = 128
+  doAssert not p.refillDue(250)
+  p.pendingRequests = 187
+  doAssert p.refillDue(250)
+  doAssert not p.refillDue(0)
+  echo "PASS: tight bandwidth-delay ceilings refill earlier than roomy queues"
+
+block alignedRefills:
+  let tc = fixture()
+  let p = tc.source(5208, 512)
+  for (target, batch) in [(1, 1), (12, 3), (64, 16), (128, 32), (132, 32),
+                          (160, 32), (164, 41), (250, 63), (260, 64), (512, 128)]:
+    p.pendingRequests = target - batch + 1
+    doAssert not p.refillDue(target)
+    dec p.pendingRequests
+    doAssert p.refillDue(target)
+    doAssert batch <= (target + 3) div 4
+  echo "PASS: ordinary refills avoid small trailing control writes without delaying requests"
+
 block idleHelperDelay:
   let tc = fixture()
   let p = tc.source(5052)
@@ -354,6 +413,10 @@ block fifoPipeline:
   doAssert transfer(0.3, 512, step = true).steady >= 3050
   doAssert transfer(0.1, 64).steady >= 3030
   doAssert transfer(0.3, 512, service = 0.25).depth in 4 .. 8
+  let nearby = transfer(0.002, 512, service = 1.0 / 2048)
+  doAssert nearby.steady in 12280 .. 12289 and nearby.depth in 64 .. 160
+  let tight = transfer(0.12, 250, service = 1.0 / 2048)
+  doAssert tight.steady >= 11700 and tight.depth <= 250
   echo "PASS: queued FIFO refills sustain delayed and changing paths within the remote cap"
 
 block timing:
@@ -801,6 +864,27 @@ block endgamePrefix:
   tc.requestBlocks(backup)
   doAssert backup.pendingRequests == 6 and backup.activeRequests[^1] == (0, 17 * BlockSize)
   echo "PASS: earlier blocks with faster owners cannot hide an eligible backup"
+
+block busyBackup:
+  let tc = fixture(1, 32)
+  let first = tc.source(5556, 16)
+  let second = tc.source(5557, 16)
+  let now = epochTime()
+  for i in 0 ..< 32:
+    let owner = if i < 16: first else: second
+    doAssert tc.queueBlock(owner, owner.cachedAddr, 0, i * BlockSize, BlockSize)
+  tc.arrive(first, 0, now + 0.62)
+  tc.arrive(second, 16, now + 0.62)
+  for p in [first, second]:
+    doAssert p.pendingRequests == 15 and p.deliveryEstimate >= SlowQueueSeconds
+    tc.requestBlocks(p)
+  doAssert tc.pieceMgr.raceTracker.extraOwners == 0
+  let helper = tc.source(5558, 16)
+  helper.trace(0.02)
+  tc.requestBlocks(helper)
+  doAssert helper.pendingRequests == MaxEndgameBackups
+  doAssert tc.pieceMgr.raceTracker.extraOwners == helper.pendingRequests
+  echo "PASS: two long busy queues leave backup slots free for a fast helper"
 
 block delayedTail:
   for mode in 0 .. 3:
@@ -1507,9 +1591,7 @@ block staleOffer:
   tc.event(recipient, PeerEvent(kind: pekHave, haveIndex: first.uint32))
   tc.event(second, PeerEvent(kind: pekHave, haveIndex: first.uint32))
   doAssert recipient.superSeedOffer > 0 and recipient.superSeedOffer != first + 1
-  let send = tc.deliverRead(pending, "data")
-  runCps(send)
-  send.read()
+  tc.deliverRead(pending, "data")
   doAssert not recipient.hasPendingUpload
   var rejected = false
   while recipient.commands.len > 0:

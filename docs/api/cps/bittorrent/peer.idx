@@ -1,151 +1,151 @@
 nimTitle	peer	cps/bittorrent/peer.html	module cps/bittorrent/peer		0
 nim	MaxPendingRequests	cps/bittorrent/peer.html#MaxPendingRequests	const MaxPendingRequests		33
-nim	MaxQueuedUploads	cps/bittorrent/peer.html#MaxQueuedUploads	const MaxQueuedUploads		34
-nim	RecentPeerBlockCount	cps/bittorrent/peer.html#RecentPeerBlockCount	const RecentPeerBlockCount		35
-nim	MaxQueuedUploadBytes	cps/bittorrent/peer.html#MaxQueuedUploadBytes	const MaxQueuedUploadBytes		36
-nim	MaxQueuedHashBytes	cps/bittorrent/peer.html#MaxQueuedHashBytes	const MaxQueuedHashBytes		37
-nim	KeepAliveIntervalMs	cps/bittorrent/peer.html#KeepAliveIntervalMs	const KeepAliveIntervalMs		38
-nim	PeerTimeoutMs	cps/bittorrent/peer.html#PeerTimeoutMs	const PeerTimeoutMs		39
-nim	MaxMessageSize	cps/bittorrent/peer.html#MaxMessageSize	const MaxMessageSize		40
-nim	UtpFallbackTimeoutMs	cps/bittorrent/peer.html#UtpFallbackTimeoutMs	const UtpFallbackTimeoutMs		41
-nim	StartupUtpLeadMs	cps/bittorrent/peer.html#StartupUtpLeadMs	const StartupUtpLeadMs		42
-nim	UtpPreferredTimeoutMs	cps/bittorrent/peer.html#UtpPreferredTimeoutMs	const UtpPreferredTimeoutMs		43
-nim	canonicalPeerAddress	cps/bittorrent/peer.html#canonicalPeerAddress,string,uint16	proc canonicalPeerAddress(ip: string; port: uint16): tuple[host, key: string]		46
-nim	formatPeerAddr	cps/bittorrent/peer.html#formatPeerAddr,string,uint16	proc formatPeerAddr(ip: string; port: uint16): string		58
-nim	ptTcp	cps/bittorrent/peer.html#ptTcp	TransportKind.ptTcp		64
-nim	ptUtp	cps/bittorrent/peer.html#ptUtp	TransportKind.ptUtp		64
-nim	ptWebRtc	cps/bittorrent/peer.html#ptWebRtc	TransportKind.ptWebRtc		64
-nim	TransportKind	cps/bittorrent/peer.html#TransportKind	enum TransportKind		64
-nim	srcUnknown	cps/bittorrent/peer.html#srcUnknown	PeerSource.srcUnknown		69
-nim	srcTracker	cps/bittorrent/peer.html#srcTracker	PeerSource.srcTracker		69
-nim	srcDht	cps/bittorrent/peer.html#srcDht	PeerSource.srcDht		69
-nim	srcPex	cps/bittorrent/peer.html#srcPex	PeerSource.srcPex		69
-nim	srcLsd	cps/bittorrent/peer.html#srcLsd	PeerSource.srcLsd		69
-nim	srcIncoming	cps/bittorrent/peer.html#srcIncoming	PeerSource.srcIncoming		69
-nim	srcHolepunch	cps/bittorrent/peer.html#srcHolepunch	PeerSource.srcHolepunch		69
-nim	srcManual	cps/bittorrent/peer.html#srcManual	PeerSource.srcManual		69
-nim	srcMagnet	cps/bittorrent/peer.html#srcMagnet	PeerSource.srcMagnet		69
-nim	PeerSource	cps/bittorrent/peer.html#PeerSource	enum PeerSource		69
-nim	psConnecting	cps/bittorrent/peer.html#psConnecting	PeerState.psConnecting		80
-nim	psHandshaking	cps/bittorrent/peer.html#psHandshaking	PeerState.psHandshaking		80
-nim	psActive	cps/bittorrent/peer.html#psActive	PeerState.psActive		80
-nim	psDisconnected	cps/bittorrent/peer.html#psDisconnected	PeerState.psDisconnected		80
-nim	PeerState	cps/bittorrent/peer.html#PeerState	enum PeerState		80
-nim	stepUnknown	cps/bittorrent/peer.html#stepUnknown	ConnectionStep.stepUnknown		86
-nim	stepTcpConnect	cps/bittorrent/peer.html#stepTcpConnect	ConnectionStep.stepTcpConnect		86
-nim	stepUtpConnect	cps/bittorrent/peer.html#stepUtpConnect	ConnectionStep.stepUtpConnect		86
-nim	stepNegotiation	cps/bittorrent/peer.html#stepNegotiation	ConnectionStep.stepNegotiation		86
-nim	stepHandshake	cps/bittorrent/peer.html#stepHandshake	ConnectionStep.stepHandshake		86
-nim	stepExtensions	cps/bittorrent/peer.html#stepExtensions	ConnectionStep.stepExtensions		86
-nim	stepSession	cps/bittorrent/peer.html#stepSession	ConnectionStep.stepSession		86
-nim	ConnectionStep	cps/bittorrent/peer.html#ConnectionStep	enum ConnectionStep		86
-nim	pekConnected	cps/bittorrent/peer.html#pekConnected	PeerEventKind.pekConnected		91
-nim	pekDisconnected	cps/bittorrent/peer.html#pekDisconnected	PeerEventKind.pekDisconnected		91
-nim	pekHandshake	cps/bittorrent/peer.html#pekHandshake	PeerEventKind.pekHandshake		91
-nim	pekChoke	cps/bittorrent/peer.html#pekChoke	PeerEventKind.pekChoke		91
-nim	pekUnchoke	cps/bittorrent/peer.html#pekUnchoke	PeerEventKind.pekUnchoke		91
-nim	pekInterested	cps/bittorrent/peer.html#pekInterested	PeerEventKind.pekInterested		91
-nim	pekNotInterested	cps/bittorrent/peer.html#pekNotInterested	PeerEventKind.pekNotInterested		91
-nim	pekHave	cps/bittorrent/peer.html#pekHave	PeerEventKind.pekHave		91
-nim	pekBitfield	cps/bittorrent/peer.html#pekBitfield	PeerEventKind.pekBitfield		91
-nim	pekBlock	cps/bittorrent/peer.html#pekBlock	PeerEventKind.pekBlock		91
-nim	pekRequest	cps/bittorrent/peer.html#pekRequest	PeerEventKind.pekRequest		91
-nim	pekCancel	cps/bittorrent/peer.html#pekCancel	PeerEventKind.pekCancel		91
-nim	pekError	cps/bittorrent/peer.html#pekError	PeerEventKind.pekError		91
-nim	pekExtHandshake	cps/bittorrent/peer.html#pekExtHandshake	PeerEventKind.pekExtHandshake		91
-nim	pekExtMessage	cps/bittorrent/peer.html#pekExtMessage	PeerEventKind.pekExtMessage		91
-nim	pekHaveAll	cps/bittorrent/peer.html#pekHaveAll	PeerEventKind.pekHaveAll		91
-nim	pekHaveNone	cps/bittorrent/peer.html#pekHaveNone	PeerEventKind.pekHaveNone		91
-nim	pekSuggestPiece	cps/bittorrent/peer.html#pekSuggestPiece	PeerEventKind.pekSuggestPiece		91
-nim	pekRejectRequest	cps/bittorrent/peer.html#pekRejectRequest	PeerEventKind.pekRejectRequest		91
-nim	pekAllowedFast	cps/bittorrent/peer.html#pekAllowedFast	PeerEventKind.pekAllowedFast		91
-nim	pekHashRequest	cps/bittorrent/peer.html#pekHashRequest	PeerEventKind.pekHashRequest		91
-nim	pekHashes	cps/bittorrent/peer.html#pekHashes	PeerEventKind.pekHashes		91
-nim	pekHashReject	cps/bittorrent/peer.html#pekHashReject	PeerEventKind.pekHashReject		91
-nim	pekPort	cps/bittorrent/peer.html#pekPort	PeerEventKind.pekPort		91
-nim	PeerEventKind	cps/bittorrent/peer.html#PeerEventKind	enum PeerEventKind		91
-nim	PeerEvent	cps/bittorrent/peer.html#PeerEvent	object PeerEvent		117
-nim	UploadBudget	cps/bittorrent/peer.html#UploadBudget	type UploadBudget		160
-nim	UploadHistory	cps/bittorrent/peer.html#UploadHistory	object UploadHistory		166
-nim	PeerUploadBlock	cps/bittorrent/peer.html#PeerUploadBlock	object PeerUploadBlock		183
-nim	PeerUploadSnapshot	cps/bittorrent/peer.html#PeerUploadSnapshot	object PeerUploadSnapshot		188
-nim	ptUploadOpen	cps/bittorrent/peer.html#ptUploadOpen	PeerTransition.ptUploadOpen		204
-nim	ptUploadChoked	cps/bittorrent/peer.html#ptUploadChoked	PeerTransition.ptUploadChoked		204
-nim	ptDownloadOpen	cps/bittorrent/peer.html#ptDownloadOpen	PeerTransition.ptDownloadOpen		204
-nim	ptDownloadChoked	cps/bittorrent/peer.html#ptDownloadChoked	PeerTransition.ptDownloadChoked		204
-nim	ptInterested	cps/bittorrent/peer.html#ptInterested	PeerTransition.ptInterested		204
-nim	ptNotInterested	cps/bittorrent/peer.html#ptNotInterested	PeerTransition.ptNotInterested		204
-nim	PeerTransition	cps/bittorrent/peer.html#PeerTransition	enum PeerTransition		204
-nim	PeerTimeline	cps/bittorrent/peer.html#PeerTimeline	object PeerTimeline		208
-nim	PeerSchedulingStats	cps/bittorrent/peer.html#PeerSchedulingStats	object PeerSchedulingStats		215
-nim	PeerTrackerExchangeStats	cps/bittorrent/peer.html#PeerTrackerExchangeStats	object PeerTrackerExchangeStats		225
-nim	TrackerExchangeTraffic	cps/bittorrent/peer.html#TrackerExchangeTraffic	type TrackerExchangeTraffic		232
-nim	PeerConn	cps/bittorrent/peer.html#PeerConn	type PeerConn		244
-nim	recountPeerPieces	cps/bittorrent/peer.html#recountPeerPieces,PeerConn,int	proc recountPeerPieces(peer: PeerConn; total: int): int		410
-nim	peerPieceCount	cps/bittorrent/peer.html#peerPieceCount,PeerConn,int	proc peerPieceCount(peer: PeerConn; total: int): int		415
-nim	requestClock	cps/bittorrent/peer.html#requestClock,PeerConn,float	proc requestClock(peer: PeerConn; now: float): float		423
-nim	roundTripMs	cps/bittorrent/peer.html#roundTripMs,PeerConn	proc roundTripMs(peer: PeerConn): float		459
-nim	requestAge	cps/bittorrent/peer.html#requestAge,PeerConn,int,float	proc requestAge(peer: PeerConn; index: int; now: float): float		472
-nim	queuedUploadBlocks	cps/bittorrent/peer.html#queuedUploadBlocks,PeerConn	proc queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]		478
-nim	noteTransition	cps/bittorrent/peer.html#noteTransition,PeerConn,PeerTransition	proc noteTransition(peer: PeerConn; state: PeerTransition)		485
-nim	noteReceivedBlock	cps/bittorrent/peer.html#noteReceivedBlock,PeerConn,uint32,uint32,uint32,float	proc noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)		499
-nim	queueDownloadCancel	cps/bittorrent/peer.html#queueDownloadCancel,PeerConn,int,int,int	proc queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool		504
-nim	consumeCancelledDownload	cps/bittorrent/peer.html#consumeCancelledDownload,PeerConn,uint32,uint32,uint32	proc consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool		516
-nim	recentDownload	cps/bittorrent/peer.html#recentDownload,PeerConn,uint32,uint32,uint32	proc recentDownload(peer: PeerConn; piece, offset, length: uint32): bool		524
-nim	firstReceivedAt	cps/bittorrent/peer.html#firstReceivedAt,PeerConn	proc firstReceivedAt(peer: PeerConn): float		531
-nim	recentDownloads	cps/bittorrent/peer.html#recentDownloads,PeerConn	proc recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,\n    receivedAt: float]]		535
-nim	uploadStatus	cps/bittorrent/peer.html#uploadStatus,PeerConn	proc uploadStatus(peer: PeerConn): PeerUploadSnapshot		542
-nim	waitingForReadCapacity	cps/bittorrent/peer.html#waitingForReadCapacity,PeerConn	proc waitingForReadCapacity(peer: PeerConn): bool		575
-nim	localReadPaused	cps/bittorrent/peer.html#localReadPaused,PeerConn	proc localReadPaused(peer: PeerConn): bool		579
-nim	skippedRequest	cps/bittorrent/peer.html#skippedRequest,PeerConn,float,float	proc skippedRequest(peer: PeerConn; now, timeout: float): int		583
-nim	deliveryEstimate	cps/bittorrent/peer.html#deliveryEstimate,PeerConn	proc deliveryEstimate(peer: PeerConn): float		615
-nim	deliveryStats	cps/bittorrent/peer.html#deliveryStats,PeerConn,int	proc deliveryStats(peer: PeerConn; target: int): PeerSchedulingStats		627
-nim	trackRequest	cps/bittorrent/peer.html#trackRequest,PeerConn,int,int,float	proc trackRequest(peer: PeerConn; pi, offset: int; sent: float; length = BlockSize)		646
-nim	dropRequestAt	cps/bittorrent/peer.html#dropRequestAt,PeerConn,int,float	proc dropRequestAt(peer: PeerConn; i: int; received = 0.0)		660
-nim	forgetRequests	cps/bittorrent/peer.html#forgetRequests,PeerConn	proc forgetRequests(peer: PeerConn)		700
-nim	trackStreamProgress	cps/bittorrent/peer.html#trackStreamProgress,PeerConn,bool	proc trackStreamProgress(peer: PeerConn; active: bool)		707
-nim	outstandingBytes	cps/bittorrent/peer.html#outstandingBytes,PeerConn	proc outstandingBytes(peer: PeerConn): int		711
-nim	streamRate	cps/bittorrent/peer.html#streamRate,PeerConn,float	proc streamRate(peer: PeerConn; now: float): float		727
-nim	recordRequestFailure	cps/bittorrent/peer.html#recordRequestFailure,PeerConn,int	proc recordRequestFailure(peer: PeerConn; timeout = false; expired = 0)		734
-nim	startDeliveryWindow	cps/bittorrent/peer.html#startDeliveryWindow,PeerConn,float	proc startDeliveryWindow(peer: PeerConn; now: float)		744
-nim	finishingDepth	cps/bittorrent/peer.html#finishingDepth,PeerConn,int	proc finishingDepth(peer: PeerConn; target: int): int		760
-nim	refillDue	cps/bittorrent/peer.html#refillDue,PeerConn,int	proc refillDue(peer: PeerConn; target: int): bool		769
-nim	recordDownloadWait	cps/bittorrent/peer.html#recordDownloadWait,PeerConn,float	proc recordDownloadWait(peer: PeerConn; seconds: float)		779
-nim	recordDelivery	cps/bittorrent/peer.html#recordDelivery,PeerConn,float	proc recordDelivery(peer: PeerConn; now: float; payloadBytes = BlockSize)		796
-nim	reduceRequestDepth	cps/bittorrent/peer.html#reduceRequestDepth,PeerConn,int	proc reduceRequestDepth(peer: PeerConn; previous: int)		864
-nim	newPeerConn	cps/bittorrent/peer.html#newPeerConn,string,uint16,array[,byte],array[,byte],AsyncChannel[PeerEvent],ExtensionRegistry	proc newPeerConn(ip: string; port: uint16; infoHash: array[20, byte];\n            peerId: array[20, byte]; events: AsyncChannel[PeerEvent];\n            localExtensions: ExtensionRegistry = newExtensionRegistry()): PeerConn		871
-nim	requestedSwarm	cps/bittorrent/peer.html#requestedSwarm,PeerConn	proc requestedSwarm(peer: PeerConn): array[20, byte]		900
-nim	transportStartedAt	cps/bittorrent/peer.html#transportStartedAt,PeerConn	proc transportStartedAt(peer: PeerConn): float		904
-nim	contributedBytes	cps/bittorrent/peer.html#contributedBytes,PeerConn	proc contributedBytes(peer: PeerConn): int64		908
-nim	newUploadBudget	cps/bittorrent/peer.html#newUploadBudget,AsyncEvent	proc newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget		912
-nim	queuedBytes	cps/bittorrent/peer.html#queuedBytes,UploadBudget	proc queuedBytes(budget: UploadBudget): int		916
-nim	canAcceptUploadRequest	cps/bittorrent/peer.html#canAcceptUploadRequest,PeerConn,int	proc canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool		920
-nim	canQueueUpload	cps/bittorrent/peer.html#canQueueUpload,PeerConn,int	proc canQueueUpload(peer: PeerConn; length: int): bool		926
-nim	canReadUpload	cps/bittorrent/peer.html#canReadUpload,UploadBudget,int	proc canReadUpload(budget: UploadBudget; length: int): bool		931
-nim	hasPendingUpload	cps/bittorrent/peer.html#hasPendingUpload,PeerConn	proc hasPendingUpload(peer: PeerConn): bool		949
-nim	uploadDemand	cps/bittorrent/peer.html#uploadDemand,PeerConn	proc uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,\n                                    paced: bool]		956
-nim	canQueueHashes	cps/bittorrent/peer.html#canQueueHashes,PeerConn,int	proc canQueueHashes(peer: PeerConn; length: int): bool		997
-nim	tryQueueHashes	cps/bittorrent/peer.html#tryQueueHashes,PeerConn,HashRequest,sinkstring	proc tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool		1013
-nim	cancelUpload	cps/bittorrent/peer.html#cancelUpload,PeerConn,uint32,uint32,uint32	proc cancelUpload(peer: PeerConn; index, offset, length: uint32): bool		1025
-nim	invalidateUploads	cps/bittorrent/peer.html#invalidateUploads,PeerConn	proc invalidateUploads(peer: PeerConn)		1038
-nim	lastSentBlockAt	cps/bittorrent/peer.html#lastSentBlockAt,PeerConn	proc lastSentBlockAt(peer: PeerConn): float		1091
-nim	closeStream	cps/bittorrent/peer.html#closeStream,PeerConn	proc closeStream(peer: PeerConn)		1149
-nim	dialingUtp	cps/bittorrent/peer.html#dialingUtp,PeerConn	proc dialingUtp(peer: PeerConn): bool		1684
-nim	yieldedToIncoming	cps/bittorrent/peer.html#yieldedToIncoming,PeerConn	proc yieldedToIncoming(peer: PeerConn): bool		1690
-nim	run	cps/bittorrent/peer.html#run,PeerConn	proc run(peer: PeerConn): CpsVoidFuture		1804
-nim	runWebTorrent	cps/bittorrent/peer.html#runWebTorrent,PeerConn,AsyncStream,array[,byte]	proc runWebTorrent(peer: PeerConn; stream: AsyncStream;\n              expectedPeerId: array[20, byte]): CpsVoidFuture		1903
-nim	runIncoming	cps/bittorrent/peer.html#runIncoming,PeerConn,AsyncStream,uint32	proc runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture		1925
-nim	sendChoke	cps/bittorrent/peer.html#sendChoke,PeerConn	proc sendChoke(peer: PeerConn): CpsVoidFuture		2039
-nim	sendUnchoke	cps/bittorrent/peer.html#sendUnchoke,PeerConn	proc sendUnchoke(peer: PeerConn): CpsVoidFuture		2044
-nim	sendInterested	cps/bittorrent/peer.html#sendInterested,PeerConn	proc sendInterested(peer: PeerConn): CpsVoidFuture		2049
-nim	sendNotInterested	cps/bittorrent/peer.html#sendNotInterested,PeerConn	proc sendNotInterested(peer: PeerConn): CpsVoidFuture		2054
-nim	sendHave	cps/bittorrent/peer.html#sendHave,PeerConn,uint32	proc sendHave(peer: PeerConn; index: uint32): CpsVoidFuture		2059
-nim	sendBitfield	cps/bittorrent/peer.html#sendBitfield,PeerConn,seq[byte]	proc sendBitfield(peer: PeerConn; bf: seq[byte]): CpsVoidFuture		2063
-nim	sendRequest	cps/bittorrent/peer.html#sendRequest,PeerConn,uint32,uint32,uint32	proc sendRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2067
-nim	sendCancel	cps/bittorrent/peer.html#sendCancel,PeerConn,uint32,uint32,uint32	proc sendCancel(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2071
-nim	sendPieceBlock	cps/bittorrent/peer.html#sendPieceBlock,PeerConn,uint32,uint32,string,float	proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: string;\n               requestedAt = 0.0): CpsVoidFuture		2075
-nim	sendExtended	cps/bittorrent/peer.html#sendExtended,PeerConn,string,string	proc sendExtended(peer: PeerConn; extName: string; payload: string): CpsVoidFuture		2087
-nim	sendRejectRequest	cps/bittorrent/peer.html#sendRejectRequest,PeerConn,uint32,uint32,uint32	proc sendRejectRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2093
-nim	sendSuggestPiece	cps/bittorrent/peer.html#sendSuggestPiece,PeerConn,uint32	proc sendSuggestPiece(peer: PeerConn; index: uint32): CpsVoidFuture		2097
-nim	sendAllowedFast	cps/bittorrent/peer.html#sendAllowedFast,PeerConn,uint32	proc sendAllowedFast(peer: PeerConn; index: uint32): CpsVoidFuture		2101
-nim	sendPort	cps/bittorrent/peer.html#sendPort,PeerConn,uint16	proc sendPort(peer: PeerConn; port: uint16): CpsVoidFuture		2105
+nim	MaxQueuedUploads	cps/bittorrent/peer.html#MaxQueuedUploads	const MaxQueuedUploads		36
+nim	RecentPeerBlockCount	cps/bittorrent/peer.html#RecentPeerBlockCount	const RecentPeerBlockCount		39
+nim	MaxQueuedUploadBytes	cps/bittorrent/peer.html#MaxQueuedUploadBytes	const MaxQueuedUploadBytes		40
+nim	MaxQueuedHashBytes	cps/bittorrent/peer.html#MaxQueuedHashBytes	const MaxQueuedHashBytes		41
+nim	KeepAliveIntervalMs	cps/bittorrent/peer.html#KeepAliveIntervalMs	const KeepAliveIntervalMs		42
+nim	PeerTimeoutMs	cps/bittorrent/peer.html#PeerTimeoutMs	const PeerTimeoutMs		43
+nim	MaxMessageSize	cps/bittorrent/peer.html#MaxMessageSize	const MaxMessageSize		44
+nim	UtpFallbackTimeoutMs	cps/bittorrent/peer.html#UtpFallbackTimeoutMs	const UtpFallbackTimeoutMs		45
+nim	StartupUtpLeadMs	cps/bittorrent/peer.html#StartupUtpLeadMs	const StartupUtpLeadMs		46
+nim	UtpPreferredTimeoutMs	cps/bittorrent/peer.html#UtpPreferredTimeoutMs	const UtpPreferredTimeoutMs		47
+nim	canonicalPeerAddress	cps/bittorrent/peer.html#canonicalPeerAddress,string,uint16	proc canonicalPeerAddress(ip: string; port: uint16): tuple[host, key: string]		50
+nim	formatPeerAddr	cps/bittorrent/peer.html#formatPeerAddr,string,uint16	proc formatPeerAddr(ip: string; port: uint16): string		62
+nim	ptTcp	cps/bittorrent/peer.html#ptTcp	TransportKind.ptTcp		68
+nim	ptUtp	cps/bittorrent/peer.html#ptUtp	TransportKind.ptUtp		68
+nim	ptWebRtc	cps/bittorrent/peer.html#ptWebRtc	TransportKind.ptWebRtc		68
+nim	TransportKind	cps/bittorrent/peer.html#TransportKind	enum TransportKind		68
+nim	srcUnknown	cps/bittorrent/peer.html#srcUnknown	PeerSource.srcUnknown		73
+nim	srcTracker	cps/bittorrent/peer.html#srcTracker	PeerSource.srcTracker		73
+nim	srcDht	cps/bittorrent/peer.html#srcDht	PeerSource.srcDht		73
+nim	srcPex	cps/bittorrent/peer.html#srcPex	PeerSource.srcPex		73
+nim	srcLsd	cps/bittorrent/peer.html#srcLsd	PeerSource.srcLsd		73
+nim	srcIncoming	cps/bittorrent/peer.html#srcIncoming	PeerSource.srcIncoming		73
+nim	srcHolepunch	cps/bittorrent/peer.html#srcHolepunch	PeerSource.srcHolepunch		73
+nim	srcManual	cps/bittorrent/peer.html#srcManual	PeerSource.srcManual		73
+nim	srcMagnet	cps/bittorrent/peer.html#srcMagnet	PeerSource.srcMagnet		73
+nim	PeerSource	cps/bittorrent/peer.html#PeerSource	enum PeerSource		73
+nim	psConnecting	cps/bittorrent/peer.html#psConnecting	PeerState.psConnecting		84
+nim	psHandshaking	cps/bittorrent/peer.html#psHandshaking	PeerState.psHandshaking		84
+nim	psActive	cps/bittorrent/peer.html#psActive	PeerState.psActive		84
+nim	psDisconnected	cps/bittorrent/peer.html#psDisconnected	PeerState.psDisconnected		84
+nim	PeerState	cps/bittorrent/peer.html#PeerState	enum PeerState		84
+nim	stepUnknown	cps/bittorrent/peer.html#stepUnknown	ConnectionStep.stepUnknown		90
+nim	stepTcpConnect	cps/bittorrent/peer.html#stepTcpConnect	ConnectionStep.stepTcpConnect		90
+nim	stepUtpConnect	cps/bittorrent/peer.html#stepUtpConnect	ConnectionStep.stepUtpConnect		90
+nim	stepNegotiation	cps/bittorrent/peer.html#stepNegotiation	ConnectionStep.stepNegotiation		90
+nim	stepHandshake	cps/bittorrent/peer.html#stepHandshake	ConnectionStep.stepHandshake		90
+nim	stepExtensions	cps/bittorrent/peer.html#stepExtensions	ConnectionStep.stepExtensions		90
+nim	stepSession	cps/bittorrent/peer.html#stepSession	ConnectionStep.stepSession		90
+nim	ConnectionStep	cps/bittorrent/peer.html#ConnectionStep	enum ConnectionStep		90
+nim	pekConnected	cps/bittorrent/peer.html#pekConnected	PeerEventKind.pekConnected		95
+nim	pekDisconnected	cps/bittorrent/peer.html#pekDisconnected	PeerEventKind.pekDisconnected		95
+nim	pekHandshake	cps/bittorrent/peer.html#pekHandshake	PeerEventKind.pekHandshake		95
+nim	pekChoke	cps/bittorrent/peer.html#pekChoke	PeerEventKind.pekChoke		95
+nim	pekUnchoke	cps/bittorrent/peer.html#pekUnchoke	PeerEventKind.pekUnchoke		95
+nim	pekInterested	cps/bittorrent/peer.html#pekInterested	PeerEventKind.pekInterested		95
+nim	pekNotInterested	cps/bittorrent/peer.html#pekNotInterested	PeerEventKind.pekNotInterested		95
+nim	pekHave	cps/bittorrent/peer.html#pekHave	PeerEventKind.pekHave		95
+nim	pekBitfield	cps/bittorrent/peer.html#pekBitfield	PeerEventKind.pekBitfield		95
+nim	pekBlock	cps/bittorrent/peer.html#pekBlock	PeerEventKind.pekBlock		95
+nim	pekRequest	cps/bittorrent/peer.html#pekRequest	PeerEventKind.pekRequest		95
+nim	pekCancel	cps/bittorrent/peer.html#pekCancel	PeerEventKind.pekCancel		95
+nim	pekError	cps/bittorrent/peer.html#pekError	PeerEventKind.pekError		95
+nim	pekExtHandshake	cps/bittorrent/peer.html#pekExtHandshake	PeerEventKind.pekExtHandshake		95
+nim	pekExtMessage	cps/bittorrent/peer.html#pekExtMessage	PeerEventKind.pekExtMessage		95
+nim	pekHaveAll	cps/bittorrent/peer.html#pekHaveAll	PeerEventKind.pekHaveAll		95
+nim	pekHaveNone	cps/bittorrent/peer.html#pekHaveNone	PeerEventKind.pekHaveNone		95
+nim	pekSuggestPiece	cps/bittorrent/peer.html#pekSuggestPiece	PeerEventKind.pekSuggestPiece		95
+nim	pekRejectRequest	cps/bittorrent/peer.html#pekRejectRequest	PeerEventKind.pekRejectRequest		95
+nim	pekAllowedFast	cps/bittorrent/peer.html#pekAllowedFast	PeerEventKind.pekAllowedFast		95
+nim	pekHashRequest	cps/bittorrent/peer.html#pekHashRequest	PeerEventKind.pekHashRequest		95
+nim	pekHashes	cps/bittorrent/peer.html#pekHashes	PeerEventKind.pekHashes		95
+nim	pekHashReject	cps/bittorrent/peer.html#pekHashReject	PeerEventKind.pekHashReject		95
+nim	pekPort	cps/bittorrent/peer.html#pekPort	PeerEventKind.pekPort		95
+nim	PeerEventKind	cps/bittorrent/peer.html#PeerEventKind	enum PeerEventKind		95
+nim	PeerEvent	cps/bittorrent/peer.html#PeerEvent	object PeerEvent		121
+nim	UploadBudget	cps/bittorrent/peer.html#UploadBudget	type UploadBudget		164
+nim	UploadHistory	cps/bittorrent/peer.html#UploadHistory	object UploadHistory		170
+nim	PeerUploadBlock	cps/bittorrent/peer.html#PeerUploadBlock	object PeerUploadBlock		187
+nim	PeerUploadSnapshot	cps/bittorrent/peer.html#PeerUploadSnapshot	object PeerUploadSnapshot		192
+nim	ptUploadOpen	cps/bittorrent/peer.html#ptUploadOpen	PeerTransition.ptUploadOpen		208
+nim	ptUploadChoked	cps/bittorrent/peer.html#ptUploadChoked	PeerTransition.ptUploadChoked		208
+nim	ptDownloadOpen	cps/bittorrent/peer.html#ptDownloadOpen	PeerTransition.ptDownloadOpen		208
+nim	ptDownloadChoked	cps/bittorrent/peer.html#ptDownloadChoked	PeerTransition.ptDownloadChoked		208
+nim	ptInterested	cps/bittorrent/peer.html#ptInterested	PeerTransition.ptInterested		208
+nim	ptNotInterested	cps/bittorrent/peer.html#ptNotInterested	PeerTransition.ptNotInterested		208
+nim	PeerTransition	cps/bittorrent/peer.html#PeerTransition	enum PeerTransition		208
+nim	PeerTimeline	cps/bittorrent/peer.html#PeerTimeline	object PeerTimeline		212
+nim	PeerSchedulingStats	cps/bittorrent/peer.html#PeerSchedulingStats	object PeerSchedulingStats		219
+nim	PeerTrackerExchangeStats	cps/bittorrent/peer.html#PeerTrackerExchangeStats	object PeerTrackerExchangeStats		229
+nim	TrackerExchangeTraffic	cps/bittorrent/peer.html#TrackerExchangeTraffic	type TrackerExchangeTraffic		236
+nim	PeerConn	cps/bittorrent/peer.html#PeerConn	type PeerConn		248
+nim	recountPeerPieces	cps/bittorrent/peer.html#recountPeerPieces,PeerConn,int	proc recountPeerPieces(peer: PeerConn; total: int): int		416
+nim	peerPieceCount	cps/bittorrent/peer.html#peerPieceCount,PeerConn,int	proc peerPieceCount(peer: PeerConn; total: int): int		421
+nim	requestClock	cps/bittorrent/peer.html#requestClock,PeerConn,float	proc requestClock(peer: PeerConn; now: float): float		429
+nim	roundTripMs	cps/bittorrent/peer.html#roundTripMs,PeerConn	proc roundTripMs(peer: PeerConn): float		465
+nim	requestAge	cps/bittorrent/peer.html#requestAge,PeerConn,int,float	proc requestAge(peer: PeerConn; index: int; now: float): float		478
+nim	queuedUploadBlocks	cps/bittorrent/peer.html#queuedUploadBlocks,PeerConn	proc queuedUploadBlocks(peer: PeerConn): seq[tuple[piece, offset, length: int]]		484
+nim	noteTransition	cps/bittorrent/peer.html#noteTransition,PeerConn,PeerTransition	proc noteTransition(peer: PeerConn; state: PeerTransition)		491
+nim	noteReceivedBlock	cps/bittorrent/peer.html#noteReceivedBlock,PeerConn,uint32,uint32,uint32,float	proc noteReceivedBlock(peer: PeerConn; piece, offset, length: uint32; at: float)		505
+nim	queueDownloadCancel	cps/bittorrent/peer.html#queueDownloadCancel,PeerConn,int,int,int	proc queueDownloadCancel(peer: PeerConn; piece, offset, length: int): bool		510
+nim	consumeCancelledDownload	cps/bittorrent/peer.html#consumeCancelledDownload,PeerConn,uint32,uint32,uint32	proc consumeCancelledDownload(peer: PeerConn; piece, offset, length: uint32): bool		522
+nim	recentDownload	cps/bittorrent/peer.html#recentDownload,PeerConn,uint32,uint32,uint32	proc recentDownload(peer: PeerConn; piece, offset, length: uint32): bool		530
+nim	firstReceivedAt	cps/bittorrent/peer.html#firstReceivedAt,PeerConn	proc firstReceivedAt(peer: PeerConn): float		537
+nim	recentDownloads	cps/bittorrent/peer.html#recentDownloads,PeerConn	proc recentDownloads(peer: PeerConn): seq[tuple[piece, offset, length: int,\n    receivedAt: float]]		541
+nim	uploadStatus	cps/bittorrent/peer.html#uploadStatus,PeerConn	proc uploadStatus(peer: PeerConn): PeerUploadSnapshot		548
+nim	waitingForReadCapacity	cps/bittorrent/peer.html#waitingForReadCapacity,PeerConn	proc waitingForReadCapacity(peer: PeerConn): bool		581
+nim	localReadPaused	cps/bittorrent/peer.html#localReadPaused,PeerConn	proc localReadPaused(peer: PeerConn): bool		585
+nim	skippedRequest	cps/bittorrent/peer.html#skippedRequest,PeerConn,float,float	proc skippedRequest(peer: PeerConn; now, timeout: float): int		589
+nim	deliveryEstimate	cps/bittorrent/peer.html#deliveryEstimate,PeerConn	proc deliveryEstimate(peer: PeerConn): float		621
+nim	deliveryStats	cps/bittorrent/peer.html#deliveryStats,PeerConn,int	proc deliveryStats(peer: PeerConn; target: int): PeerSchedulingStats		633
+nim	trackRequest	cps/bittorrent/peer.html#trackRequest,PeerConn,int,int,float	proc trackRequest(peer: PeerConn; pi, offset: int; sent: float; length = BlockSize)		652
+nim	dropRequestAt	cps/bittorrent/peer.html#dropRequestAt,PeerConn,int,float	proc dropRequestAt(peer: PeerConn; i: int; received = 0.0)		666
+nim	forgetRequests	cps/bittorrent/peer.html#forgetRequests,PeerConn	proc forgetRequests(peer: PeerConn)		706
+nim	trackStreamProgress	cps/bittorrent/peer.html#trackStreamProgress,PeerConn,bool	proc trackStreamProgress(peer: PeerConn; active: bool)		713
+nim	outstandingBytes	cps/bittorrent/peer.html#outstandingBytes,PeerConn	proc outstandingBytes(peer: PeerConn): int		717
+nim	streamRate	cps/bittorrent/peer.html#streamRate,PeerConn,float	proc streamRate(peer: PeerConn; now: float): float		733
+nim	recordRequestFailure	cps/bittorrent/peer.html#recordRequestFailure,PeerConn,int	proc recordRequestFailure(peer: PeerConn; timeout = false; expired = 0)		740
+nim	startDeliveryWindow	cps/bittorrent/peer.html#startDeliveryWindow,PeerConn,float	proc startDeliveryWindow(peer: PeerConn; now: float)		750
+nim	finishingDepth	cps/bittorrent/peer.html#finishingDepth,PeerConn,int	proc finishingDepth(peer: PeerConn; target: int): int		775
+nim	refillDue	cps/bittorrent/peer.html#refillDue,PeerConn,int	proc refillDue(peer: PeerConn; target: int): bool		784
+nim	recordDownloadWait	cps/bittorrent/peer.html#recordDownloadWait,PeerConn,float	proc recordDownloadWait(peer: PeerConn; seconds: float)		808
+nim	recordDelivery	cps/bittorrent/peer.html#recordDelivery,PeerConn,float	proc recordDelivery(peer: PeerConn; now: float; payloadBytes = BlockSize)		825
+nim	reduceRequestDepth	cps/bittorrent/peer.html#reduceRequestDepth,PeerConn,int	proc reduceRequestDepth(peer: PeerConn; previous: int)		913
+nim	newPeerConn	cps/bittorrent/peer.html#newPeerConn,string,uint16,array[,byte],array[,byte],AsyncChannel[PeerEvent],ExtensionRegistry	proc newPeerConn(ip: string; port: uint16; infoHash: array[20, byte];\n            peerId: array[20, byte]; events: AsyncChannel[PeerEvent];\n            localExtensions: ExtensionRegistry = newExtensionRegistry()): PeerConn		921
+nim	requestedSwarm	cps/bittorrent/peer.html#requestedSwarm,PeerConn	proc requestedSwarm(peer: PeerConn): array[20, byte]		950
+nim	transportStartedAt	cps/bittorrent/peer.html#transportStartedAt,PeerConn	proc transportStartedAt(peer: PeerConn): float		954
+nim	contributedBytes	cps/bittorrent/peer.html#contributedBytes,PeerConn	proc contributedBytes(peer: PeerConn): int64		958
+nim	newUploadBudget	cps/bittorrent/peer.html#newUploadBudget,AsyncEvent	proc newUploadBudget(diskWake: AsyncEvent = nil): UploadBudget		962
+nim	queuedBytes	cps/bittorrent/peer.html#queuedBytes,UploadBudget	proc queuedBytes(budget: UploadBudget): int		966
+nim	canAcceptUploadRequest	cps/bittorrent/peer.html#canAcceptUploadRequest,PeerConn,int	proc canAcceptUploadRequest(peer: PeerConn; diskReads: int): bool		970
+nim	canQueueUpload	cps/bittorrent/peer.html#canQueueUpload,PeerConn,int	proc canQueueUpload(peer: PeerConn; length: int): bool		976
+nim	canReadUpload	cps/bittorrent/peer.html#canReadUpload,UploadBudget,int	proc canReadUpload(budget: UploadBudget; length: int): bool		981
+nim	hasPendingUpload	cps/bittorrent/peer.html#hasPendingUpload,PeerConn	proc hasPendingUpload(peer: PeerConn): bool		999
+nim	uploadDemand	cps/bittorrent/peer.html#uploadDemand,PeerConn	proc uploadDemand(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,\n                                    paced: bool]		1006
+nim	canQueueHashes	cps/bittorrent/peer.html#canQueueHashes,PeerConn,int	proc canQueueHashes(peer: PeerConn; length: int): bool		1047
+nim	tryQueueHashes	cps/bittorrent/peer.html#tryQueueHashes,PeerConn,HashRequest,sinkstring	proc tryQueueHashes(peer: PeerConn; request: HashRequest; data: sink string): bool		1063
+nim	cancelUpload	cps/bittorrent/peer.html#cancelUpload,PeerConn,uint32,uint32,uint32	proc cancelUpload(peer: PeerConn; index, offset, length: uint32): bool		1075
+nim	invalidateUploads	cps/bittorrent/peer.html#invalidateUploads,PeerConn	proc invalidateUploads(peer: PeerConn)		1088
+nim	lastSentBlockAt	cps/bittorrent/peer.html#lastSentBlockAt,PeerConn	proc lastSentBlockAt(peer: PeerConn): float		1148
+nim	closeStream	cps/bittorrent/peer.html#closeStream,PeerConn	proc closeStream(peer: PeerConn)		1207
+nim	dialingUtp	cps/bittorrent/peer.html#dialingUtp,PeerConn	proc dialingUtp(peer: PeerConn): bool		1798
+nim	yieldedToIncoming	cps/bittorrent/peer.html#yieldedToIncoming,PeerConn	proc yieldedToIncoming(peer: PeerConn): bool		1804
+nim	run	cps/bittorrent/peer.html#run,PeerConn	proc run(peer: PeerConn): CpsVoidFuture		1918
+nim	runWebTorrent	cps/bittorrent/peer.html#runWebTorrent,PeerConn,AsyncStream,array[,byte]	proc runWebTorrent(peer: PeerConn; stream: AsyncStream;\n              expectedPeerId: array[20, byte]): CpsVoidFuture		2017
+nim	runIncoming	cps/bittorrent/peer.html#runIncoming,PeerConn,AsyncStream,uint32	proc runIncoming(peer: PeerConn; stream: AsyncStream; negotiatedCrypto: uint32 = 0): CpsVoidFuture		2039
+nim	sendChoke	cps/bittorrent/peer.html#sendChoke,PeerConn	proc sendChoke(peer: PeerConn): CpsVoidFuture		2153
+nim	sendUnchoke	cps/bittorrent/peer.html#sendUnchoke,PeerConn	proc sendUnchoke(peer: PeerConn): CpsVoidFuture		2158
+nim	sendInterested	cps/bittorrent/peer.html#sendInterested,PeerConn	proc sendInterested(peer: PeerConn): CpsVoidFuture		2163
+nim	sendNotInterested	cps/bittorrent/peer.html#sendNotInterested,PeerConn	proc sendNotInterested(peer: PeerConn): CpsVoidFuture		2168
+nim	sendHave	cps/bittorrent/peer.html#sendHave,PeerConn,uint32	proc sendHave(peer: PeerConn; index: uint32): CpsVoidFuture		2173
+nim	sendBitfield	cps/bittorrent/peer.html#sendBitfield,PeerConn,seq[byte]	proc sendBitfield(peer: PeerConn; bf: seq[byte]): CpsVoidFuture		2177
+nim	sendRequest	cps/bittorrent/peer.html#sendRequest,PeerConn,uint32,uint32,uint32	proc sendRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2181
+nim	sendCancel	cps/bittorrent/peer.html#sendCancel,PeerConn,uint32,uint32,uint32	proc sendCancel(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2185
+nim	sendPieceBlock	cps/bittorrent/peer.html#sendPieceBlock,PeerConn,uint32,uint32,sinkstring,float	proc sendPieceBlock(peer: PeerConn; index, begin: uint32; data: sink string;\n               requestedAt = 0.0): CpsVoidFuture		2189
+nim	sendExtended	cps/bittorrent/peer.html#sendExtended,PeerConn,string,string	proc sendExtended(peer: PeerConn; extName: string; payload: string): CpsVoidFuture		2202
+nim	sendRejectRequest	cps/bittorrent/peer.html#sendRejectRequest,PeerConn,uint32,uint32,uint32	proc sendRejectRequest(peer: PeerConn; index, begin, length: uint32): CpsVoidFuture		2208
+nim	sendSuggestPiece	cps/bittorrent/peer.html#sendSuggestPiece,PeerConn,uint32	proc sendSuggestPiece(peer: PeerConn; index: uint32): CpsVoidFuture		2212
+nim	sendAllowedFast	cps/bittorrent/peer.html#sendAllowedFast,PeerConn,uint32	proc sendAllowedFast(peer: PeerConn; index: uint32): CpsVoidFuture		2216
+nim	sendPort	cps/bittorrent/peer.html#sendPort,PeerConn,uint16	proc sendPort(peer: PeerConn; port: uint16): CpsVoidFuture		2220

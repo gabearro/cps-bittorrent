@@ -31,7 +31,11 @@ import utils
 
 const
   MaxPendingRequests* = 512     ## Max outstanding block requests per peer
+  MaxControlFrames = 32
+  MaxStartupProbe = 192         # Cap the initial delivery train's probe at 3 MiB.
   MaxQueuedUploads* = 64        ## Advertised BEP 10 request queue per peer
+  MaxUploadFrames = 4           # No waiting to coalesce a partially filled burst.
+  MaxUploadPayload = MaxUploadFrames * BlockSize
   RecentPeerBlockCount* = 16      ## Block metadata only, never retain a payload for inspection.
   MaxQueuedUploadBytes* = 8 * 1024 * 1024  ## Payload waiting to write across a torrent
   MaxQueuedHashBytes* = 1024 * 1024  ## BEP 52 replies waiting on one socket
@@ -291,6 +295,7 @@ type
     budgetSeconds: float
     playbackBurst*: int        ## Consecutive playback requests since background service
     deliveryStart, firstDelivery, lastDelivery, responseDelay, blocksPerSecond: float
+    probeUntil: float           # Request clock. At most two flights of startup headroom.
     delivered: int
     deliveredBytes, firstBytes: int
     usefulRate, requestDelay, flightDelay, variation: float
@@ -392,7 +397,8 @@ type
     # Control commands consume no slots and never block the client's mutex.
     uploadLock: SpinLock
     uploads: Deque[UploadSlot]
-    writingBlock: UploadSlot
+    writingBlocks: array[MaxUploadFrames, UploadSlot]
+    writingCount, batchCredit: int
     receipts: BlockReceipts  ## Completed uploads, owned by the writer under uploadLock.
     receivedBlocks: BlockReceipts  ## Matched downloads, owned by the torrent under its lock.
     timeline*: PeerTimeline
@@ -542,18 +548,18 @@ proc recentDownloads*(peer: PeerConn): seq[tuple[piece, offset, length: int, rec
 proc uploadStatus*(peer: PeerConn): PeerUploadSnapshot =
   ## Caller holds the torrent lock. Copy scalars under the writer lock,
   ## then allocate the inspector's sequences after releasing it.
-  var pending: array[MaxQueuedUploads + 1, UploadSlot]
+  var pending: array[MaxQueuedUploads + MaxUploadFrames, UploadSlot]
   var count = 0
-  var writing = false
+  var writing = 0
   var recent: array[RecentPeerBlockCount, BlockReceipt]
   result.requested = peer.timeline.requested
   result.firstRequestAt = peer.timeline.firstRequestAt
   result.cancelled = peer.timeline.cancelled
   result.declined = peer.timeline.declined
   withSpinLock(peer.uploadLock):
-    if peer.writingBlock.length > 0:
-      writing = true
-      pending[count] = peer.writingBlock
+    writing = peer.writingCount
+    for i in 0 ..< writing:
+      pending[count] = peer.writingBlocks[i]
       inc count
     for slot in peer.uploads:
       if not slot.cancelled:
@@ -567,7 +573,7 @@ proc uploadStatus*(peer: PeerConn): PeerUploadSnapshot =
     let slot = pending[i]
     result.pending.add(PeerUploadBlock(piece: slot.index.int, offset: slot.offset.int,
       length: slot.length.int, requestedAt: slot.requestedAt,
-      stage: if writing and i == 0: "Writing" else: "Queued"))
+      stage: if i < writing: "Writing" else: "Queued"))
   for r in latest(recent, result.sent):
     result.recent.add(PeerUploadBlock(piece: r.piece.int, offset: r.offset.int,
       length: r.length.int, requestedAt: r.requestedAt, stage: "Sent", sentAt: r.finishedAt))
@@ -748,6 +754,7 @@ proc startDeliveryWindow*(peer: PeerConn, now: float) =
   if peer.deliveryStart > 0 and peer.lastDelivery > 0 and
      now >= peer.lastDelivery and now - peer.lastDelivery < 0.05: return
   peer.deliveryStart = now
+  peer.probeUntil = 0
   peer.firstDelivery = 0
   peer.lastDelivery = 0
   peer.delivered = 0
@@ -756,6 +763,14 @@ proc startDeliveryWindow*(peer: PeerConn, now: float) =
 
 proc flightHorizon(peer: PeerConn): float {.inline.} =
   clamp(0.18 + 1.6 * peer.flightDelay + 2.0 * peer.variation, 0.24, 2.5)
+
+proc shortPathDepth(peer: PeerConn, rate, target: float): float {.inline.} =
+  # A quarter of a second of buffering can reserve hundreds of blocks on
+  # a nearby peer. Allow two flights plus jitter, with at least 64 slots
+  # and 64 ms of headroom before trimming an otherwise larger target.
+  if target <= 64 or peer.flightDelay <= 0 or peer.trainLatency >= 0.05: return target
+  let horizon = max(0.064, 2 * (max(peer.flightDelay, peer.trainLatency) + peer.variation))
+  min(target, max(64.0, rate * horizon))
 
 proc finishingDepth*(peer: PeerConn, target: int): int {.inline.} =
   ## Trim refill headroom as a busy swarm runs out of unique work.
@@ -767,14 +782,28 @@ proc finishingDepth*(peer: PeerConn, target: int): int {.inline.} =
   min(target, max(4, int(ceil(peer.blocksPerSecond * horizon))))
 
 proc refillDue*(peer: PeerConn, target: int): bool {.inline.} =
-  ## Batch ordinary refills. When a hard request ceiling leaves less
-  ## than a third of the window spare, refill after an eighth drains.
-  ## Do not increase the ceiling or counteract disk and rate limits.
+  ## Batch refills unless the bandwidth-delay product consumes most of
+  ## the advertised queue. At a hard cap, waiting for a fixed fraction
+  ## to drain can idle the sender once per round trip.
   if peer.pendingRequests >= target: return false
-  if target >= 16 and (target == MaxPendingRequests or target == peer.extensions.reqq) and
-      peer.trainLatency * peer.blocksPerSecond >= 0.7 * target.float:
-    return peer.pendingRequests <= target - target div 8
-  peer.pendingRequests <= target * 3 div 4
+  if target >= 16 and (target == MaxPendingRequests or target == peer.extensions.reqq):
+    let flight = peer.trainLatency * peer.blocksPerSecond
+    if flight >= 0.7 * target.float:
+      var batch = target div 8
+      if peer.trainLatency >= 0.02 and flight > 0.8 * target.float:
+        # Leave room for timing variation. Keep at least a short burst
+        # to amortize piece selection and REQUEST framing on fast links.
+        let spare = target - int(ceil(flight * 1.1))
+        batch = clamp(spare div 2, min(8, target div 16), batch)
+      return peer.pendingRequests <= target - batch
+  # Avoid a second write for a short tail such as the 33rd REQUEST.
+  # Refill a little earlier, preserving both the target and the tight
+  # bandwidth-delay rule above.
+  let batch = (target + 3) div 4
+  let tail = batch mod MaxControlFrames
+  if batch > MaxControlFrames and tail <= MaxControlFrames div 4:
+    return peer.pendingRequests <= target - (batch - tail)
+  peer.pendingRequests <= target - batch
 
 proc recordDownloadWait*(peer: PeerConn, seconds: float) {.inline.} =
   ## Bound requests by the bandwidth this peer actually receives under
@@ -810,6 +839,19 @@ proc recordDelivery*(peer: PeerConn, now: float, payloadBytes = BlockSize) =
     peer.firstBytes = payloadBytes
   inc peer.delivered
   peer.deliveredBytes += payloadBytes
+  # A fast, distant sender can drain the entire initial train in a tiny
+  # fraction of one RTT. Its measured throughput still includes the refill
+  # gap. Probe from the actual train once, without boosting its score or
+  # extrapolating a single coalesced read. Local pacing and reqq still win.
+  if peer.delivered == 16 and peer.blocksPerSecond == 0 and
+      peer.pendingRequests > 0 and peer.pacedDepth == 0 and
+      peer.flightDelay > 0 and peer.trainLatency >= 0.05 and
+      peer.deliveredBytes >= 15 * BlockSize and peer.reliability >= 0.9:
+    let train = now - peer.firstDelivery
+    if train >= 0.004 and train < peer.trainLatency * 0.5:
+      let probe = min(MaxStartupProbe, int(ceil(1.25 * peer.trainLatency * 15 / max(train, 0.012))))
+      peer.requestDepth = max(peer.requestDepth, probe)
+      peer.probeUntil = now + min(1.5, 2 * peer.trainLatency)
   # With other requests in flight, one response measures propagation and
   # queueing, not delivery rate. A long first RTT must not collapse a
   # fresh window to four slots before the rest of its burst arrives.
@@ -826,7 +868,11 @@ proc recordDelivery*(peer: PeerConn, now: float, payloadBytes = BlockSize) =
     if peer.blocksPerSecond == 0 and peer.delivered >= 16 and
         peer.delivered <= MaxPendingRequests div 2 and
         (peer.delivered and (peer.delivered - 1)) == 0:
-      peer.requestDepth = max(peer.requestDepth, 2 * peer.delivered)
+      var next = 2 * peer.delivered
+      let train = now - peer.firstDelivery
+      if next > 64 and train >= 0.02:
+        next = int(ceil(peer.shortPathDepth((peer.delivered - 1).float / train, next.float)))
+      peer.requestDepth = max(peer.requestDepth, next)
     return
   # With a burst after initial latency, measure the train itself. Avoid
   # extrapolating the throughput of a single coalesced read.
@@ -854,6 +900,9 @@ proc recordDelivery*(peer: PeerConn, now: float, payloadBytes = BlockSize) =
       peer.reliability >= 0.9:
     let probe = (peer.delivered - 2).float / max(0.05, previous - peer.firstDelivery)
     slots = max(slots, min(2.0 * slots, probe * horizon))
+  slots = peer.shortPathDepth(peer.blocksPerSecond, slots)
+  if now < peer.probeUntil and peer.reliability >= 0.9:
+    slots = max(slots, min(MaxStartupProbe, peer.requestDepth).float)
   peer.requestDepth = clamp(int(slots + 0.5), 4, MaxPendingRequests)
   peer.deliveryStart = now
   peer.firstDelivery = now
@@ -865,6 +914,7 @@ proc reduceRequestDepth*(peer: PeerConn, previous: int) =
   ## Congestion feedback applies once per cooldown. Tiny remote caps still
   ## take precedence over the learned depth on every refill.
   peer.requestDepth = max(1, previous div 2)
+  peer.probeUntil = 0
   peer.blocksPerSecond *= 0.5
   peer.deliveryStart = 0
 
@@ -950,7 +1000,7 @@ proc hasPendingUpload*(peer: PeerConn): bool =
   ## A choked connection can still have outstanding allowed-fast or hash
   ## replies while the writer waits for the transfer's upload budget.
   withSpinLock(peer.uploadLock):
-    result = peer.uploads.len != 0 or peer.queuedHashBytes > 0 or
+    result = peer.uploads.len != 0 or peer.writingCount > 0 or peer.queuedHashBytes > 0 or
       peer.charge[Upload] != nil or peer.writingPayload.load(moRelaxed)
 
 proc uploadDemand*(peer: PeerConn): tuple[queued, delivered: int, sentAt: float, paced: bool] =
@@ -960,8 +1010,8 @@ proc uploadDemand*(peer: PeerConn): tuple[queued, delivered: int, sentAt: float,
   result.queued = -1
   result.delivered = -1
   withSpinLock(peer.uploadLock):
-    if peer.writingBlock.length > 0:
-      result.queued = peer.writingBlock.index.int
+    if peer.writingCount > 0:
+      result.queued = peer.writingBlocks[0].index.int
     else:
       for slot in peer.uploads:
         if not slot.cancelled:
@@ -1074,19 +1124,26 @@ proc takeUpload(peer: PeerConn): bool =
     if slot.cancelled: refund = move(peer.charge[Upload])
     else:
       peer.charge[Upload] = nil
-      peer.writingBlock = slot
+      peer.writingBlocks[0] = slot
+      peer.writingCount = 1
   peer.uploadBudget.releaseBytes(released)
   refund.refund()
 
 proc finishUpload(peer: PeerConn, complete: bool) =
-  # Exactly one writer. A failed or interrupted frame is never a receipt.
+  # A stream write has one completion. Never claim any part of an
+  # interrupted write as a delivered block.
   let now = if complete: epochTime() else: 0.0
+  var credit: int
   withSpinLock(peer.uploadLock):
-    if complete and peer.writingBlock.length > 0:
-      let slot = peer.writingBlock
-      peer.receipts.remember(BlockReceipt(piece: slot.index, offset: slot.offset,
-        length: slot.length, requestedAt: slot.requestedAt, finishedAt: now))
-    peer.writingBlock = default(UploadSlot)
+    if complete:
+      for i in 0 ..< peer.writingCount:
+        let slot = peer.writingBlocks[i]
+        peer.receipts.remember(BlockReceipt(piece: slot.index, offset: slot.offset,
+          length: slot.length, requestedAt: slot.requestedAt, finishedAt: now))
+    peer.writingCount = 0
+    credit = peer.batchCredit
+    peer.batchCredit = 0
+  peer.uploadBudget.releaseBytes(credit)
 
 proc lastSentBlockAt*(peer: PeerConn): float =
   ## A slow receiver can still be draining a large queue without sending
@@ -1106,7 +1163,8 @@ proc stopPeerWork(peer: PeerConn) =
     stop = move(peer.stopHeartbeat)
     charges = move(peer.charge)
     peer.chargingPiece = false
-    bytes += peer.queuedHashBytes
+    bytes += peer.queuedHashBytes + peer.batchCredit
+    peer.batchCredit = 0
     peer.queuedHashBytes = 0
     while peer.uploads.len > 0: bytes += peer.uploads.popFirst().length.int
   for ticket in charges: ticket.refund()
@@ -1208,6 +1266,11 @@ proc checkWritable(peer: PeerConn) {.inline.} =
   if peer.state == psDisconnected or peer.stream == nil or peer.stream.closed:
     raise newException(AsyncIoError, "peer stream closed")
 
+proc accountUpload(peer: PeerConn, bytes: int) {.inline.} =
+  peer.bytesUploaded += bytes
+  if peer.uploadAccount != nil:
+    peer.uploadAccount.uploaded += bytes
+
 proc sendMessage(peer: PeerConn, msg: PeerMessage): CpsVoidFuture {.cps.} =
   var data: string
   var sendingBlock = false
@@ -1243,10 +1306,7 @@ proc sendMessage(peer: PeerConn, msg: PeerMessage): CpsVoidFuture {.cps.} =
   # while queued, so use the local marker instead of consulting the new ID.
   if msg.id == msgExtended and msg.texUrlCount > 0 and peer.texTraffic != nil:
     peer.texTraffic.didSend(peer, msg.texUrlCount.int, epochTime())
-  if sendingBlock:
-    peer.bytesUploaded += msg.blockData.len
-    if peer.uploadAccount != nil:
-      peer.uploadAccount.uploaded += msg.blockData.len
+  if sendingBlock: peer.accountUpload(msg.blockData.len)
 
 proc readFramePrefix(peer: PeerConn): CpsFuture[string] {.inline.} =
   when declared(readExactOrEof): peer.reader.readExactOrEof(4)
@@ -1538,7 +1598,6 @@ proc readLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
       await peer.emitEvent(PeerEvent(kind: pekHashReject, hashRequest: msg.hashRequest))
 
 const
-  MaxControlFrames = 32
   MaxControlFrameBytes = 17
   MaxControlBytes = MaxControlFrames * MaxControlFrameBytes
 
@@ -1582,7 +1641,7 @@ proc collectRequests(peer: PeerConn, uploads: var Deque[PeerMessage],
   # short burst of download requests and cancels pass queued PIECEs. HAVE
   # often precedes a refill. Keep its position relative to those requests.
   # Interest changes, handshakes and other protocol frames stay barriers.
-  if pending.isSome or not peer.bandwidthLimiter.isLimited(Upload): return
+  if pending.isSome: return
   var frames = 0
   while frames < MaxControlFrames and uploads.len < MaxQueuedUploads:
     var next = peer.commands.tryRecv()
@@ -1599,6 +1658,42 @@ proc collectRequests(peer: PeerConn, uploads: var Deque[PeerMessage],
     else:
       pending = move(next)
       break
+
+proc collectUploads(peer: PeerConn, first: PeerMessage, uploads: var Deque[PeerMessage],
+                    pending: var Option[PeerMessage], payload: var int): string =
+  # Only consecutive, already available PIECEs. Never wait for more data
+  # or cross another command, even a keep-alive. A cap change or a CANCEL
+  # during lookahead leaves the original commands in FIFO order.
+  while pending.isNone and uploads.len < MaxUploadFrames - 1:
+    var next = peer.commands.tryRecv()
+    if next.isNone: break
+    if next.unsafeGet.id != msgPiece:
+      pending = move(next)
+      break
+    uploads.addLast(move(next.get))
+  if uploads.len == 0 or peer.bandwidthLimiter.isLimited(Upload): return
+  var frames = 0
+  var size = 0
+  withSpinLock(peer.uploadLock):
+    let limit = min(min(uploads.len + 1, MaxUploadFrames), peer.uploads.len)
+    while frames < limit:
+      let slot = peer.uploads[frames]
+      if slot.cancelled or size + slot.length.int > MaxUploadPayload: break
+      size += slot.length.int
+      inc frames
+    if frames < 2: return
+    for i in 0 ..< frames:
+      peer.writingBlocks[i] = peer.uploads.popFirst()
+    peer.writingCount = frames
+    # Keep the entire batch charged until completion or disconnect.
+    # Slow readers cannot each add a free 64 KiB to the torrent budget.
+    peer.batchCredit = size
+  payload = size
+  result = newStringOfCap(size + 13 * frames)
+  result.appendMessage(first)
+  for i in 1 ..< frames:
+    result.appendMessage(uploads.peekFirst())
+    discard uploads.popFirst()
 
 proc writeLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
   ## One stream writer. Preserve the order of both directions' requests.
@@ -1622,20 +1717,39 @@ proc writeLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
         await cpsYield()
     if peer.state != psActive:
       break
-    let controls: string = if msg.id == msgPiece: peer.collectRequests(uploads, pending)
-                           else: peer.collectControls(msg, pending)
-    if controls.len > 0:
+    var payload = 0
+    let burst: string =
+      if msg.id != msgPiece: peer.collectControls(msg, pending)
+      elif peer.bandwidthLimiter.isLimited(Upload): peer.collectRequests(uploads, pending)
+      # uTP already splits writes into small datagrams. Keep the next
+      # block cancellable while a congested uTP window drains.
+      elif peer.transport == ptUtp: ""
+      else: peer.collectUploads(msg, uploads, pending, payload)
+    if payload > 0:
+      var complete = false
+      peer.writingPayload.store(true, moRelaxed)
+      try:
+        peer.checkWritable()
+        await peer.stream.write(burst)
+        complete = true
+      finally:
+        peer.finishUpload(complete)
+        peer.writingPayload.store(false, moRelaxed)
+      peer.trackWireUpload(burst.len)
+      peer.accountUpload(payload)
+      continue
+    if burst.len > 0:
       # Fixed-size controls need no separate sendMessage coroutine. The
       # user may have enabled a limit while we were collecting frames.
-      let ticket = peer.beginCharge(controls.len, Upload)
+      let ticket = peer.beginCharge(burst.len, Upload)
       if ticket != nil:
         await ticket.waitForBudget()
         peer.finishCharge(Upload)
       peer.checkWritable()
-      await peer.stream.write(controls)
-      peer.trackWireUpload(controls.len)
+      await peer.stream.write(burst)
+      peer.trackWireUpload(burst.len)
     # Never take another burst before servicing the head upload.
-    if controls.len == 0 or (msg.id == msgPiece and peer.state == psActive):
+    if burst.len == 0 or (msg.id == msgPiece and peer.state == psActive):
       await peer.sendMessage(msg)
 
 proc heartbeatSignal(peer: PeerConn): CpsVoidFuture =
@@ -2072,17 +2186,18 @@ proc sendCancel*(peer: PeerConn, index, begin, length: uint32): CpsVoidFuture {.
   ## Send cancel through the active transport.
   await peer.commands.send(cancelMsg(index, begin, length))
 
-proc sendPieceBlock*(peer: PeerConn, index, begin: uint32, data: string,
+proc sendPieceBlock*(peer: PeerConn, index, begin: uint32, data: sink string,
                      requestedAt = 0.0): CpsVoidFuture =
   ## Enqueue a payload without letting a slow peer block the client event loop.
   let length = data.len.uint32
   if data.len > 0 and data.len <= MaxBlockSize and peer.reserveUpload(index, begin, length, requestedAt):
-    if not peer.commands.trySend(pieceMsg(index, begin, data)):
+    if not peer.commands.trySend(PeerMessage(id: msgPiece, blockIndex: index,
+                                           blockBegin: begin, blockData: move(data))):
       # The unbounded command channel can only fail when disconnected.
       peer.stopPeerWork()
   elif peer.peerSupportsFastExt:
     discard peer.commands.trySend(rejectRequestMsg(index, begin, length))
-  completedVoidFuture()
+  cachedCompletedVoidFuture()
 
 proc sendExtended*(peer: PeerConn, extName: string, payload: string): CpsVoidFuture {.cps.} =
   ## Send an extension message using the remote peer's ID for the extension.

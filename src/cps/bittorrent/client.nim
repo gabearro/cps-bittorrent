@@ -129,6 +129,7 @@ const
   MaxOptimisticPieces = 4
   MaxEndgameBackups = 16
   RescueQueueSeconds = 0.35
+  SlowQueueSeconds = 1.0
   MaxOptimisticBytes = 16 * 1024 * 1024
   SampleHintLimit = 8
   SampleSpacing = 32  # At most one extra request per 32 useful requests
@@ -2983,14 +2984,14 @@ proc recentVerifications*(client: TorrentClient, limit: int = 32): seq[PieceVeri
       result.add(q.recent[q.recent.len - i - 1])
 
 proc networkTarget(client: TorrentClient, peer: PeerConn): int {.inline.} =
-  # Feedback reduces the peer's learned depth, independent of temporary
-  # local disk pressure. A cold peer shares a startup budget.
-  # An unmeasured peer may be a slow seed. Hundreds of cold requests can
-  # leave tens of seconds of ordinary work ahead of a seek or a file edit.
-  # Start at most 256 KiB ahead and grow on the first delivery train.
-  let cold = clamp(MaxPendingRequests div max(1, client.connectedPeerCount), 8, 16)
-  let depth = if peer.requestDepth > 0: peer.requestDepth else: cold
-  min(depth, peer.requestLimit)
+  # Pressure is applied separately so it never overwrites a learned depth.
+  if peer.requestDepth > 0: return min(peer.requestDepth, peer.requestLimit)
+  # Leave distinct work for later arrivals on small transfers. Size the
+  # initial budget from a quarter of the remaining selected data, with
+  # room for four normal trials. Each new peer can still try 8–16 blocks.
+  let budget = clamp(client.wantedBytesRemaining div (4 * BlockSize), 64, MaxPendingRequests).int
+  let cold = clamp(budget div max(1, client.connectedPeerCount), 8, 16)
+  min(cold, peer.requestLimit)
 
 proc requestTarget*(client: TorrentClient, peer: PeerConn): int =
   ## Effective request ceiling. Let outstanding requests drain on a decrease.
@@ -3216,9 +3217,16 @@ proc queueEndgame(client: TorrentClient, peer: PeerConn, key: string, limit: int
                  else: standard
     slots = min(slots, budget - pm.raceTracker.extraOwners)
     if slots <= 0: return
+    let stats = peer.deliveryStats(0)
+    # A backup behind a second long FIFO occupies the block's only
+    # fallback slot. Leave it available for a faster source. An idle
+    # peer can always help, even when the entire swarm is slow.
+    if peer.pendingRequests > 0 and stats.completed > 0 and
+        not client.playback.window.active and peer.deliveryEstimate >= SlowQueueSeconds:
+      return
     # Give a less reliable source a trial without entrusting the whole
     # backup budget to it. Stalled requests get separate timed retries.
-    if peer.deliveryStats(0).reliability < 0.7: slots = min(slots, 1)
+    if stats.reliability < 0.7: slots = min(slots, 1)
   else:
     slots = min(slots, unique)
   let now = epochTime()
@@ -3238,7 +3246,7 @@ proc queueEndgame(client: TorrentClient, peer: PeerConn, key: string, limit: int
       # best source can be limited to a single block per round trip while
       # much slower queues hold seconds of work. Recheck as the helper fills.
       if pm.raceTracker.extraOwners >= standard and
-          (lead == nil or lead.deliveryEstimate < max(1.0, peer.deliveryEstimate * 4.0)):
+          (lead == nil or lead.deliveryEstimate < max(SlowQueueSeconds, peer.deliveryEstimate * 4.0)):
         continue
       if lead != nil and (lead.localReadPaused or
           (not client.playbackDue(b.pieceIdx, now) and

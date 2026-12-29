@@ -27,8 +27,8 @@ proc available(client: TorrentClient, request: DiskUpload): bool =
   not request.cancelled and client.state in {csDownloading, csSeeding} and
     peer.uploadOpen and client.peers.getOrDefault(peer.cachedAddr) == peer
 
-proc deliverRead(client: TorrentClient, request: DiskUpload,
-                 data: string): CpsVoidFuture {.cps.} =
+proc deliverRead(client: TorrentClient, request: DiskUpload, data: sink string) =
+  # Move the extracted block into the nonblocking command channel.
   if not client.available(request): return
   let peer = request.peer
   # A pair of HAVE events can move an initial-seed offer while this
@@ -40,37 +40,59 @@ proc deliverRead(client: TorrentClient, request: DiskUpload,
     client.rejectUpload(peer, request.index, request.offset, request.length)
     return
   if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
-  await peer.sendPieceBlock(request.index.uint32, request.offset.uint32, data, request.requestedAt)
+  peer.sendPieceBlock(request.index.uint32, request.offset.uint32, move(data), request.requestedAt).read()
 
-proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
+proc deliverRun(client: TorrentClient, first: DiskUpload, data: string) =
+  # The head owns the physical read. Subsequent requests can be cancelled,
+  # choked or rotated to another peer before completion. Check the live FIFO
+  # again and discard any unconsumed suffix instead of retaining a cache.
+  let q = client.disk
+  var used = 0
+  for i in 0 ..< MaxReadyReads:
+    if q.uploads.len == 0: break
+    let request = q.uploads.peekFirst()
+    if request.peer != first.peer or request.index != first.index or
+        request.offset != first.offset + used or request.length > data.len - used or
+        not client.available(request) or not client.uploadBudget.canReadUpload(request.length):
+      break
+    discard q.uploads.popFirst()
+    client.deliverRead(request, data.substr(used, used + request.length - 1))
+    used += request.length
+    if used == data.len: break
+
+proc retireRead(client: TorrentClient) =
+  # On the hot path diskTurn has already observed completion. Borrow the
+  # result while extracting blocks, copying a window only for retention.
   let q = client.disk
   let pending = q.reading
   let request = q.uploads.peekFirst()
-  var data = ""
-  var failure = ""
-  try:
-    data = await pending
-  except CatchableError as err:
-    failure = err.msg
   q.reading = nil
   if not client.available(request):
     discard q.uploads.popFirst()
     return
-  if failure.len > 0 or data.len < request.length:
+  if pending.hasError or pending.readBorrowed().len < request.length:
+    let failure = if pending.hasError: pending.getError().msg else: "short read"
     discard q.uploads.popFirst()
     if request.peer.peerSupportsFastExt:
       client.rejectUpload(request.peer, request.index, request.offset, request.length)
     client.failStorage("Could not read verified piece " & $request.index & " — " & failure)
     return
-  q.noteRate(read = data.len)
-  let response = data.substr(0, request.length - 1)
-  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: move(data)),
+  q.noteRate(read = pending.readBorrowed().len)
+  if q.resources != nil and q.resources.stats.cacheLimit == 0:
+    client.deliverRun(request, pending.readBorrowed())
+    return
+  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: pending.read()),
                 request.length)
   # A hash reply can have consumed the last credit while the read was on
   # the blocking pool. Keep the request at the head until a writer wakes us.
   if not client.uploadBudget.canReadUpload(request.length): return
   discard q.uploads.popFirst()
-  await client.deliverRead(request, response)
+  client.deliverRead(request, pending.readBorrowed().substr(0, request.length - 1))
+
+proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
+  # Storage fences can arrive while a blocking read is still in flight.
+  if not client.disk.reading.finished: await waitAll([client.disk.reading])
+  client.retireRead()
 
 proc retireDiskPiece(client: TorrentClient, job: DiskPiece,
                      valid: bool, failure: string): CpsVoidFuture {.cps.} =
@@ -236,7 +258,7 @@ proc issueBatch(client: TorrentClient) =
   q.preferRead = true
   q.watchDisk(q.writing, if q.resources == nil: nil else: q.resources.writes)
 
-proc issueReads(client: TorrentClient): CpsVoidFuture {.cps.} =
+proc issueReads(client: TorrentClient) =
   # Alternate playback and upload reads. On an upload cache miss, the
   # outstanding read can populate up to sixteen 16 KiB responses.
   let q = client.disk
@@ -251,38 +273,52 @@ proc issueReads(client: TorrentClient): CpsVoidFuture {.cps.} =
     q.watchDisk(q.playing)
     return
   q.preferUpload = false
-  var count = 0
-  while q.uploads.len > 0 and count < 16:
-    inc count
+  # Find and submit the next miss before waking any socket writer. One
+  # blocking job still owns the file handles, but it can run while the
+  # previous window drains. Staged replies share the existing byte budget.
+  var ready: array[MaxReadyReads, tuple[request: DiskUpload, data: string]]
+  var count, bytes: int
+  var blocked = false
+  for i in 0 ..< MaxReadyReads:
+    if q.uploads.len == 0: break
     let request = q.uploads.peekFirst()
     if not client.available(request):
       discard q.uploads.popFirst()
       continue
+    let credit = MaxQueuedUploadBytes - client.uploadBudget.queuedBytes - bytes
+    if bytes > 0 and credit < request.length:
+      # Publish the staged credits first. Recheck and arm the wake-up with
+      # the real queued byte count on the next turn.
+      break
     if not client.uploadBudget.canReadUpload(request.length):
       # Let writes and playback proceed while uploads wait for their own
       # budget. Only writers freeing space should retry a full uplink.
-      if q.playback.len > 0: q.wake.set()
-      return
-    let hit = q.cached(request)
+      blocked = true
+      break
+    var hit = q.cached(request)
     if hit.len > 0:
       inc q.stats.cacheHits
-      discard q.uploads.popFirst()
-      await client.deliverRead(request, hit)
+      ready[count] = (q.uploads.popFirst(), move(hit))
+      inc count
+      bytes += request.length
     else:
       inc q.stats.cacheMisses
       let span = client.pieceMgr.info.pieceSpanSize(request.index)
       q.reading = submitRead(client.storageMgr, request.index, request.offset,
-                             request.length, span, q.speculativeBytes(request.length, request.offset))
+                             request.length, span, q.readExtent(request, credit))
       q.preferRead = false
       q.watchDisk(q.reading)
-      return
-  if q.uploads.len > 0 or q.playback.len > 0: q.wake.set()
+      break
+  for i in 0 ..< count:
+    client.deliverRead(ready[i].request, move(ready[i].data))
+  if q.reading == nil and (q.playback.len > 0 or (not blocked and q.uploads.len > 0)):
+    q.wake.set()
 
 proc diskTurn(client: TorrentClient): CpsVoidFuture {.cps.} =
   let q = client.disk
   q.wake.clear()
   if q.playing != nil and q.playing.finished: await client.finishPlayback()
-  if q.reading != nil and q.reading.finished: await client.finishRead()
+  if q.reading != nil and q.reading.finished: client.retireRead()
   if q.writing != nil and q.writing.finished: await client.finishBatch()
   await client.collectHashes()
   if client.state in {csStopping, csStopped}:
@@ -296,14 +332,14 @@ proc diskTurn(client: TorrentClient): CpsVoidFuture {.cps.} =
     # Alternate between ready writes and queued reads so neither side
     # starves while seeding during a sustained download.
     if q.writeGrant == nil and q.preferRead and (q.uploads.len > 0 or q.playback.len > 0):
-      await client.issueReads()
+      client.issueReads()
     if q.reading == nil and q.playing == nil:
       client.issueBatch()
       # Once queued for a shared write slot, avoid parking a handed-off
       # permit behind an unrelated, potentially slow read on this drive.
       if q.writing == nil and q.writeGrant == nil and
           (q.uploads.len > 0 or q.playback.len > 0):
-        await client.issueReads()
+        client.issueReads()
 
 proc diskWorker(client: TorrentClient): CpsVoidFuture {.cps.} =
   let q = client.disk

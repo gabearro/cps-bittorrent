@@ -398,6 +398,104 @@ proc testUnsentPayload(): CpsVoidFuture {.cps.} =
   p.closeStream()
   echo "PASS: cancelled or failed writes never produce a completed block receipt"
 
+proc testUploadBurst(size: int, fail, disconnect: bool,
+                     transport = ptTcp): CpsVoidFuture {.cps.} =
+  let p = testPeer(newBandwidthLimiter())
+  p.transport = transport
+  let stream = SlowStream(writeProc: stall)
+  p.stream = stream
+  p.peerSupportsFastExt = true
+  p.torrentWireUploaded = addr stream.uploaded
+  p.uploadBudget = newUploadBudget()
+  let count = if transport == ptUtp: 1 else: min(MaxUploadFrames, MaxUploadPayload div size)
+  var expected = ""
+  for i in 0 ..< count + 2:
+    let data = repeat(char(65 + i), size)
+    await p.sendPieceBlock(i.uint32, 7, data, 100.0 + i.float)
+    if i == count:
+      expected.appendMessage(rejectRequestMsg(i.uint32, 7, size.uint32))
+    else:
+      expected.appendMessage(pieceMsg(i.uint32, 7, data))
+  doAssert p.commands.trySend(keepAliveMsg())
+  expected.add(encodeKeepAlive())
+  await p.sendPieceBlock(99, 0, "tail")
+  expected.appendMessage(pieceMsg(99, 0, "tail"))
+  let writer = p.writeLoop()
+  while stream.parked == nil: await cpsYield()
+  let up = p.uploadStatus()
+  doAssert stream.sizes == @[count * (size + 13)]
+  doAssert up.sent == 0 and up.pending.len == count + 3
+  let credit = if count == 1: 0 else: count * size
+  doAssert p.uploadBudget.queuedBytes == credit + 2 * size + 4
+  for i, b in up.pending:
+    doAssert b.stage == (if i < count: "Writing" else: "Queued")
+    if i < count: doAssert b.piece == i and b.requestedAt == 100.0 + i.float
+  doAssert not p.cancelUpload((count - 1).uint32, 7, size.uint32)
+  doAssert p.cancelUpload(count.uint32, 7, size.uint32)
+  if disconnect:
+    p.closeStream()
+    doAssert p.uploadBudget.queuedBytes == 0
+  if fail:
+    stream.parked.fail(newException(AsyncIoError, "short upload burst"))
+    await waitAll([writer])
+    doAssert writer.hasError and p.uploadStatus().sent == 0
+    doAssert p.bytesUploaded == 0 and stream.uploaded == 0
+    if not disconnect:
+      doAssert p.uploadBudget.queuedBytes == 2 * size + 4
+      p.closeStream()
+  else:
+    stream.wire.add(stream.tail)
+    stream.parked.complete()
+    while stream.uploaded < expected.len: await cpsYield()
+    doAssert not stream.mixed and stream.wire == expected
+    doAssert stream.sizes == @[count * (size + 13), 17, size + 13, 4, 17]
+    doAssert p.bytesUploaded == (count + 1) * size + 4
+    let complete = p.uploadStatus()
+    doAssert complete.sent == count + 2 and complete.pending.len == 0
+    doAssert complete.recent[0].piece == 99 and complete.recent[1].piece == count + 1
+    for i in 0 ..< count:
+      doAssert complete.recent[i + 2].piece == count - 1 - i
+    p.closeStream()
+    await waitAll([writer])
+    doAssert not writer.hasError
+  doAssert p.uploadBudget.queuedBytes == 0 and not p.hasPendingUpload
+  echo "PASS: ", transport, " upload burst size=", size, " failure=", fail, " disconnect=", disconnect
+
+proc testUploadLimitChange(): CpsVoidFuture {.cps.} =
+  let shared = newBandwidthLimiter(percent = 100)
+  let p = testPeer(newTransferLimiter(shared))
+  let stream = SlowStream(writeProc: stall)
+  p.stream = stream
+  p.uploadBudget = newUploadBudget()
+  p.torrentWireUploaded = addr stream.uploaded
+  p.peerSupportsFastExt = false
+  var expected = ""
+  for i in 0 ..< MaxUploadFrames + 4:
+    let data = repeat(char(65 + i), BlockSize)
+    if i != MaxUploadFrames: expected.appendMessage(pieceMsg(i.uint32, 0, data))
+    await p.sendPieceBlock(i.uint32, 0, data)
+  let writer = p.writeLoop()
+  while stream.parked == nil: await cpsYield()
+  shared.updateLimits(uploadBps = 1)
+  await shared.consume(MinBurstBytes, Upload)
+  stream.wire.add(stream.tail)
+  stream.parked.complete()
+  while shared.tokens(Upload) > -BlockSize.float: await cpsYield()
+  # A cap enabled mid-write applies to the very next block. Only one
+  # ticket can be waiting and its block remains cancellable.
+  doAssert stream.sizes == @[MaxUploadFrames * (BlockSize + 13)]
+  doAssert p.uploadBudget.queuedBytes == 4 * BlockSize
+  doAssert p.cancelUpload(MaxUploadFrames, 0, BlockSize)
+  shared.updateLimits(uploadBps = -1)
+  while stream.uploaded < expected.len: await cpsYield()
+  doAssert stream.wire == expected and not stream.mixed
+  doAssert p.uploadStatus().sent == MaxUploadFrames + 3
+  doAssert p.uploadBudget.queuedBytes == 0 and not p.hasPendingUpload
+  p.closeStream()
+  await waitAll([writer])
+  doAssert not writer.hasError
+  echo "PASS: switching limits between upload batches preserves order, credit and cancellation"
+
 proc testKeepAlive(): CpsVoidFuture {.cps.} =
   let p = testPeer(nil)
   let stream = SlowStream(writeProc: stall)
@@ -722,6 +820,13 @@ proc runPacing(): CpsVoidFuture {.cps.} =
   await testPeerEventPressure()
   await testWritingPayload()
   await testUnsentPayload()
+  await testUploadBurst(BlockSize, false, false)
+  await testUploadBurst(BlockSize, false, false, ptUtp)
+  await testUploadBurst(BlockSize, false, false, ptWebRtc)
+  await testUploadBurst(MaxBlockSize, false, false)
+  await testUploadBurst(BlockSize, true, false)
+  await testUploadBurst(BlockSize, true, true)
+  await testUploadLimitChange()
   await testKeepAlive()
   await testIdleDisconnect()
   await testIdleWriter(0)

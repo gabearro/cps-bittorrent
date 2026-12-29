@@ -295,6 +295,26 @@ a larger window. Respect BEP 10 `reqq` even during a probe. Under an upload
 cap, a batch of at most 32 HAVE, REQUEST and CANCEL frames may pass queued
 PIECE messages. Charge all bytes and serve the next upload before repeating.
 
+New peers start with 8 to 16 requests each, subject to the remote limit.
+Scale their starting depth to the remaining selected bytes and connected
+peer count so a small transfer has work left for later arrivals.
+After 16 timed responses, a fast first burst on a distant path can justify
+a temporary probe of up to 192 blocks. A coalesced read alone cannot
+trigger the probe. The delivery score still uses actual responses. Trim
+excess buffering on short paths and refill earlier when a flight nearly
+fills the negotiated window. Ordinary refills advance by up to eight
+requests when this avoids a nearly empty control write after a full
+group of 32. Disk pressure, rejection backoff and local bandwidth limits
+still apply.
+
+On uncapped TCP and WebRTC connections, one ordered write can contain up
+to four consecutive PIECE frames and 64 KiB of payload. The writer takes
+only ready frames and stops at a control message or cancelled request.
+The inspector marks all committed blocks as Writing. Their payload stays
+charged against the shared budget until completion or disconnect. A failed
+write earns no block receipts. Capped connections and uTP keep individual
+payload writes so the next queued block remains cancellable.
+
 For consecutive small control frames the writer combines up to 32 frames
 or 544 bytes. A rate limit reduces the batch to at most 10 ms of the
 tighter global or per-transfer allowance. Below 34 bytes per interval the
@@ -320,6 +340,9 @@ slots to the sources with the earliest estimated delivery. Count duplicate
 owners across the swarm. Above four remaining blocks, the usual budget is
 one extra owner per 16 blocks, rounded up and capped at 16. A reliable
 source can use more of those 16 slots to rescue a much slower queue.
+Avoid putting a duplicate behind a second measured queue with a delivery
+estimate of at least one second. Idle peers and the last four blocks can
+still use immediate backups.
 
 Ordinary refills reuse a bounded per-peer list of equally ranked or rarer
 choices. Revalidate each entry against the live bitfield and request index.
@@ -356,6 +379,13 @@ issues one read at a time, in turns of up to four contiguous requests per
 connection. A cancellation removes its descriptor immediately except when
 that request owns a submitted read. A full 8 MiB payload queue parks upload
 reads until a writer returns space. Playback and writes can continue.
+
+The disk worker submits the next cache miss before publishing up to 16
+staged cache hits to the writers. Only one job owns the file handles.
+With caching disabled, combine at most 64 KiB of adjacent requested
+ranges for the same peer and piece. Stop at a gap, a peer turn or the
+remaining payload budget. Recheck the live requests on completion so
+cancellation and changes in upload permission still take effect.
 
 Shared resources use FIFO permits for hashes and batch writes.
 Scans also take a scan permit so incoming data retains a verification lane
@@ -475,6 +505,8 @@ nim c -d:release --mm:atomicArc --threads:on benchmarks/loopback_transfer.nim
 benchmarks/loopback_transfer --sustained
 benchmarks/loopback_transfer 512 --sustained --rate-mib=0
 benchmarks/loopback_transfer 512 --sustained --rate-mib=0 --cache-mib=0
+benchmarks/loopback_transfer 256 --sustained --duplex --rate-mib=0
+benchmarks/loopback_transfer 64 --sustained --duplex --rate-mib=8
 ```
 
 Use the interior sample intervals to compare steady rates. The first
@@ -482,6 +514,28 @@ interval can include a startup burst and the final one can be partial.
 The 10 ms scheduler timer reports its longest gap. Request samples of
 `-1` mean the meter skipped a busy mutex. Cache occupancy covers retained
 payload bytes. Use the process's peak RSS to measure total memory.
+
+With `--duplex`, one client starts with even-numbered pieces and the other
+with odd-numbered pieces. They exchange the missing halves on one TCP
+connection and verify both completed files. Rates combine both directions.
+The cap applies to each direction separately. `both_advanced_ticks` counts
+intervals with new payload at both ends. During those intervals the meter
+counts distinct pieces with outstanding requests on each side.
+`simultaneous_pieces_each_way` is the highest observed minimum of those
+two counts. Busy locks and work completed between ticks can hide a peak.
+
+To isolate the writer, send a window of 64 ordered blocks through real
+loopback streams. The optional last argument pauses the receiving side
+for that many milliseconds. CPU time covers both ends and validation.
+On macOS and Linux, `peak_rss_bytes` includes process setup. On macOS,
+`socket_sends` counts all messages sent by the process.
+
+```sh
+nim c -d:release -d:cpsWebTorrent --threads:on --mm:atomicArc -o:/tmp/cps-writer benchmarks/peer_upload.nim
+/tmp/cps-writer tcp 64
+/tmp/cps-writer utp 64 100
+/tmp/cps-writer web 64
+```
 
 ### Measuring seed utilization
 
@@ -535,6 +589,16 @@ counter. Short capped runs can include the token bucket's initial burst.
 For long simulated runs, `benchmarks/unchoke.nim` measures utilization
 against the smaller of receiver demand and link capacity.
 
+Use saturated receivers to measure the cost of seeding separately from
+the downloader. Each receiver requests the whole fixture once. Give each
+one a slot and leave the upload cap off. The seed reports its own CPU
+time and peak RSS. The Python process checks each block and measures
+the elapsed time to receive all copies.
+
+```sh
+python3 benchmarks/seed_upload.py --bin /tmp/cps-seed --saturate --peers 4 --slots 4 --depth 64 --size-mib 128 --repeat 5
+```
+
 ### Measuring download scheduling
 
 The controlled swarm driver runs the engine over loopback TCP with
@@ -559,8 +623,9 @@ can finish within that window.
 Compare verified MiB/s over the whole transfer, time to finish, CPU time
 and extra payload bytes. The middle rate uses the 25% and 75% verification
 events and can reflect batch commits. The driver omits that estimate for
-windows under 100 ms. The `blocked` case assigns the entire file before a
-faster seed unchokes. The `steady` case tests 30 equally rated sources.
+windows under 100 ms. The `blocked` case starts with 32 slow peers that
+could claim the whole file before a faster seed unchokes. The `steady`
+case tests 30 equally rated sources.
 The `hundred` case admits 100 peers in waves under the handshake limit.
 Loopback cannot establish internet throughput, congestion or packet loss.
 

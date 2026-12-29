@@ -28,6 +28,24 @@ proc source(tc: TorrentClient, port, cap: int): PeerConn =
 
 discard getEventLoop()
 
+block coldBudget:
+  let tc = clientFixture(512) # 8 MiB
+  let p = tc.source(5000, 64)
+  tc.connectedPeerCount = 4
+  doAssert tc.requestTarget(p) == 16
+  tc.connectedPeerCount = 16
+  doAssert tc.requestTarget(p) == 8
+  tc.requestBlocks(p)
+  doAssert p.pendingRequests == 8
+  p.requestDepth = 48
+  doAssert tc.requestTarget(p) == 48
+  p.extensions.reqq = 3
+  doAssert tc.requestTarget(p) == 3
+  let large = clientFixture(4096)
+  large.connectedPeerCount = 16
+  doAssert large.requestTarget(large.source(5001, 64)) == 16
+  echo "PASS: small swarms reserve work for later sources without clipping a measured depth"
+
 block target:
   let tc = clientFixture(1024)
   let p = tc.source(5001, 2000)

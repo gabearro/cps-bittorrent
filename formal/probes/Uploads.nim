@@ -93,6 +93,14 @@ proc grants(crew: seq[PeerConn]): string =
 proc ordinaryIndex(p: PeerConn): uint32 =
   while result in p.outboundAllowedFast: inc result
 
+proc submitReads(tc: TorrentClient): CpsVoidFuture =
+  # Keep --against usable with engines that submitted reads asynchronously.
+  when typeof(tc.issueReads()) is CpsVoidFuture:
+    tc.issueReads()
+  else:
+    tc.issueReads()
+    completedVoidFuture()
+
 proc exercise(tc: TorrentClient, crew: seq[PeerConn], words: seq[string]): CpsFuture[string] {.cps.} =
   let a = crew[0]
   # Name the requested pieces relative to the real advertised Allowed Fast set.
@@ -111,7 +119,7 @@ proc exercise(tc: TorrentClient, crew: seq[PeerConn], words: seq[string]): CpsFu
       else: await tc.interest(p, w[1] == '+')
       observations.add(grants(crew))
     elif w == "submit":
-      await tc.issueReads()
+      await tc.submitReads()
     elif w.startsWith("fill"):
       for j in 0 ..< parseInt(w[4..^1]):
         await tc.request(a, ordinary, j.uint32, false)
