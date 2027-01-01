@@ -73,6 +73,7 @@ export peer_filter
 import peer_cache
 import ratelimit
 import network_route
+import private/datagram_bind
 export network_route
 
 const MaxUploadSlots* = 64  ## Per-torrent bound, independent of download requests
@@ -7927,7 +7928,7 @@ proc setupDhtSocket(client: DhtService): bool =
       if client.bindAddress.len == 0:
         client.dhtSock.fd.setSockOptInt(toInt(IPPROTO_IPV6), IPV6_V6ONLY, 0)
       if client.route.isBound: client.route.bindDatagram(client.dhtSock, AF_INET6)
-      else: client.dhtSock.bindAddr(if client.bindAddress.len > 0: client.bindAddress else: "::", 0)
+      else: client.dhtSock.bindLocalDatagram(if client.bindAddress.len > 0: client.bindAddress else: "::")
       sockReady = true
     except CatchableError:
       if client.dhtSock != nil: client.dhtSock.close()
@@ -7937,7 +7938,7 @@ proc setupDhtSocket(client: DhtService): bool =
     try:
       client.dhtSock = newUdpSocket()
       if client.route.isBound: client.route.bindDatagram(client.dhtSock, AF_INET)
-      else: client.dhtSock.bindAddr(if client.bindAddress.len > 0: client.bindAddress else: "0.0.0.0", 0)
+      else: client.dhtSock.bindLocalDatagram(if client.bindAddress.len > 0: client.bindAddress else: "0.0.0.0")
       sockReady = true
     except CatchableError:
       if client.dhtSock != nil: client.dhtSock.close()

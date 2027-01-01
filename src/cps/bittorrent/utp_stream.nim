@@ -866,13 +866,9 @@ proc newUtpManager*(listenPort: int = 0, domain: Domain = AF_INET,
   # the unbound socket on any setup failure, including a busy listen port.
   try:
     result.udpSock.prepareReceiveQueue()
-    if selected.isBound:
-      selected.bindDatagram(result.udpSock, family, listenPort)
-    elif domain == AF_INET6:
+    if not selected.isBound and family == AF_INET6:
       result.udpSock.fd.setSockOptInt(toInt(IPPROTO_IPV6), IPV6_V6ONLY, 0)
-      result.udpSock.bindAddr("::", listenPort)
-    else:
-      result.udpSock.bindAddr("0.0.0.0", listenPort)
+    selected.bindDatagram(result.udpSock, family, listenPort)
     result.port = result.udpSock.localPort()
   except CatchableError:
     result.udpSock.close()

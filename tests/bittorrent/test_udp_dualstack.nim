@@ -5,6 +5,8 @@ include cps/bittorrent/client
 proc checkDualStack(sock: UdpSocket) =
   doAssert sock.domain == AF_INET6
   doAssert sock.fd.getSockOptInt(toInt(IPPROTO_IPV6), IPV6_V6ONLY) == 0
+  # An ephemeral DHT or uTP port must remain reserved for its owner.
+  doAssert sock.fd.getSockOptInt(SOL_SOCKET, SO_REUSEADDR) == 0
 
 proc ping(tc: TorrentClient, family: Domain, host: string): CpsVoidFuture {.cps.} =
   let sender = newUdpSocket(family)

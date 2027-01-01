@@ -10,7 +10,7 @@ when defined(macosx):
   let queuedDatagrams {.importc: "SO_NUMRCVPKT", header: "<sys/socket.h>".}: cint
 from std/importutils import privateAccess
 from std/atomics import store, moRelaxed
-from std/nativesockets import Sockaddr_storage, SockLen
+from std/nativesockets import Sockaddr_storage, SockLen, AF_INET
 import cps/runtime
 import cps/transform
 import cps/eventloop
@@ -24,7 +24,7 @@ when defined(testUtpCancellationMt):
   import cps/mt/mtruntime
 import cps/bittorrent/utp
 import cps/bittorrent/utp_stream
-from cps/bittorrent/network_route import NetworkRoute
+from cps/bittorrent/network_route import NetworkRoute, bindDatagram
 import cps/bittorrent/peer
 from cps/bittorrent/peer_protocol import encodeHandshake, HandshakeLength
 when compileOption("threads"):
@@ -57,6 +57,23 @@ block test_manager_creation:
   mgr.close()
   assert mgr.closed
   echo "PASS: manager creation and close"
+
+block test_ephemeral_ownership:
+  # Deliberately try to take over an active port. Random ephemeral binds
+  # rarely collide on a large port range, even with many concurrent peers.
+  for route in [NetworkRoute(), NetworkRoute(bindAddress: "127.0.0.1")]:
+    let mgr = newUtpManager(route = route)
+    try:
+      var busy = false
+      try:
+        let duplicate = newUtpManager(mgr.port, route = route)
+        duplicate.close()
+      except AsyncIoError as err:
+        busy = "bind" in err.msg
+      doAssert busy
+    finally:
+      mgr.close()
+  echo "PASS: an ephemeral uTP endpoint cannot be taken over by another manager"
 
 block test_stream_vtable:
   ## UtpStream has all vtable procs set.
@@ -995,7 +1012,7 @@ proc closeCase(mode: CloseCase): CpsFuture[bool] {.cps.} =
   let mgr = newUtpManager(route = NetworkRoute(bindAddress: "127.0.0.1"))
   mgr.start()
   let remote = newUdpSocket()
-  remote.bindAddr("127.0.0.1", 0)
+  NetworkRoute(bindAddress: "127.0.0.1").bindDatagram(remote, AF_INET)
   let rx = newUtpSocket(90)
   let accepted = mgr.utpAccept()
   let syn = rx.makeSynPacket()

@@ -14,8 +14,8 @@ nim	utpConnKey	cps/bittorrent/utp_stream.html#utpConnKey,uint16,string,int	proc 
 nim	setIncomingPeersEnabled	cps/bittorrent/utp_stream.html#setIncomingPeersEnabled,UtpManager,bool	proc setIncomingPeersEnabled(mgr: UtpManager; enabled: bool)		267
 nim	allowIntroducedPeer	cps/bittorrent/utp_stream.html#allowIntroducedPeer,UtpManager,string,uint16,array[,byte],float,float	proc allowIntroducedPeer(mgr: UtpManager; ip: string; port: uint16;\n                    swarm: array[20, byte]; since, until: float)		798
 nim	newUtpManager	cps/bittorrent/utp_stream.html#newUtpManager,int,Domain	proc newUtpManager(listenPort: int = 0; domain: Domain = AF_INET;\n              receiveLimit = DefaultWindowSize; route = NetworkRoute()): UtpManager		844
-nim	start	cps/bittorrent/utp_stream.html#start,UtpManager,Positive	proc start(mgr: UtpManager; receiveBudgetUs: Positive = MaxBurstUs)		881
-nim	close	cps/bittorrent/utp_stream.html#close,UtpManager	proc close(mgr: UtpManager)		987
-nim	connectionCount	cps/bittorrent/utp_stream.html#connectionCount,UtpManager	proc connectionCount(mgr: UtpManager): int		1017
-nim	utpConnect	cps/bittorrent/utp_stream.html#utpConnect,UtpManager,string,int,int	proc utpConnect(mgr: UtpManager; ip: string; port: int;\n           timeoutMs: int = UtpConnectTimeoutMs; preferIncoming = false): CpsFuture[\n    UtpStream]		1089
-nim	utpAccept	cps/bittorrent/utp_stream.html#utpAccept,UtpManager	proc utpAccept(mgr: UtpManager): CpsFuture[UtpStream]		1109
+nim	start	cps/bittorrent/utp_stream.html#start,UtpManager,Positive	proc start(mgr: UtpManager; receiveBudgetUs: Positive = MaxBurstUs)		877
+nim	close	cps/bittorrent/utp_stream.html#close,UtpManager	proc close(mgr: UtpManager)		983
+nim	connectionCount	cps/bittorrent/utp_stream.html#connectionCount,UtpManager	proc connectionCount(mgr: UtpManager): int		1013
+nim	utpConnect	cps/bittorrent/utp_stream.html#utpConnect,UtpManager,string,int,int	proc utpConnect(mgr: UtpManager; ip: string; port: int;\n           timeoutMs: int = UtpConnectTimeoutMs; preferIncoming = false): CpsFuture[\n    UtpStream]		1085
+nim	utpAccept	cps/bittorrent/utp_stream.html#utpAccept,UtpManager	proc utpAccept(mgr: UtpManager): CpsFuture[UtpStream]		1105

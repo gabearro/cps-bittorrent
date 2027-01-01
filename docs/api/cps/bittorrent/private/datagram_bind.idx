@@ -1,0 +1,2 @@
+nimTitle	datagram_bind	cps/bittorrent/private/datagram_bind.html	module cps/bittorrent/private/datagram_bind		0
+nim	bindLocalDatagram	cps/bittorrent/private/datagram_bind.html#bindLocalDatagram,UdpSocket,string,int	proc bindLocalDatagram(sock: UdpSocket; host: string; port = 0)		5

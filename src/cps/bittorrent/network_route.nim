@@ -5,6 +5,7 @@ import std/net except TimeoutError
 from std/posix import getnameinfo, NI_NUMERICHOST, setsockopt, getsockname
 import cps/[runtime, transform, eventloop]
 import cps/io/[tcp, udp, streams, dns, timeouts]
+import private/datagram_bind
 
 type
   ProxyKind* = enum pkDirect, pkHttpConnect, pkSocks5
@@ -191,17 +192,18 @@ proc openRouteListener*(route: NetworkRoute, port: int): TcpListener =
 proc bindSelected(selected: NetworkBinding, sock: UdpSocket, family: Domain, port: int) =
   if selected.family != family: raise newException(RouteError, "Unbound address family")
   sock.fd.pin(selected)
-  sock.bindAddr(selected.address, port)
+  sock.bindLocalDatagram(selected.address, port)
 
 proc bindDatagram*(route: NetworkRoute, sock: UdpSocket, family: Domain, port = 0) =
   ## Bind the caller's UDP socket to the selected source or a wildcard.
+  ## Port zero reserves an exclusive ephemeral endpoint on a fresh socket.
   ## Reject proxy routes and incompatible bound address families.
   if route.isProxied:
     raise newException(RouteError, "UDP is disabled by the proxy")
   if route.isBound:
     route.selectedBinding().bindSelected(sock, family, port)
   else:
-    sock.bindAddr(if family == AF_INET6: "::" else: "0.0.0.0", port)
+    sock.bindLocalDatagram(if family == AF_INET6: "::" else: "0.0.0.0", port)
 
 proc resolveRouted*(route: NetworkRoute, host: string, family: Domain): CpsFuture[seq[string]] =
   ## Resolve through the selected source. Proxy routes permit local DNS

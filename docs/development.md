@@ -182,6 +182,13 @@ against the introduction and verify the wire swarm again before replying
 to the BitTorrent handshake. Never grant access based on a PEX hint or
 an unanswered RENDEZVOUS.
 
+Let the kernel reserve an exclusive UDP endpoint for a uTP manager, DHT
+service or UDP tracker that requests port zero. Two sockets that both
+enable address reuse can receive the same ephemeral port on Linux. A
+reset delivered to the wrong manager then leaves the original stream
+retransmitting. Keep explicit listener ports and multicast discovery on
+their configured reuse policy.
+
 Send a single opening uTP SYN and let the retransmission timer handle loss.
 Start each listener at a random nonzero connection ID pair. Never accept
 a STATE or RESET for a pending dial unless its ID and acknowledgment match the
