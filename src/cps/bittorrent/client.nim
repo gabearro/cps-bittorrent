@@ -1864,6 +1864,13 @@ proc redundantBusyPort(client: TorrentClient, ip: string, swarm: SwarmRoute): in
         (result < 0 or client.pendingPeers[result] < client.pendingPeers[discardablePort]):
       result = discardablePort
 
+proc replaceableSeedProbe(client: TorrentClient, p: PendingPeer): bool =
+  if not p.speculative or p.key in client.otherPeerRoutes or (p.ip, p.port) in client.peerHints:
+    return false
+  for slot in client.rendezvousSlots:
+    if slot.key == p.key: return false
+  true
+
 proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
                        source: PeerSource, pexFlags: uint8 = 0'u8,
                        swarm = srPrimary, tcpOnly = false, flagsPresent = false,
@@ -1955,25 +1962,37 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
         (pKey notin client.otherPeerRoutes or source == srcTracker):
       client.otherPeerRoutes[pKey] = PeerRoute(swarm: swarm, source: source, flags: pexFlags)
     return false
+  let recentReferral = smallUpdate and (not hasReport or downloaderHint)
   if client.pendingPeers.len >= MaxPendingPeers:
     # A single tracker reply can fill the entire heap. Keep one place for
     # the first endpoint in the other swarm without increasing the bound.
     let favorReferral = client.state == csSeeding and downloaderHint and not client.isPrivate
+    let liveDelta = client.state == csSeeding and source == srcPex and recentReferral and
+      client.config.enablePex and client.metadataWindow == nil and client.layerExchange == nil
     var worst = -1
-    if client.hasAlternate or favorReferral:
+    var blind = -1
+    var recent = 0
+    if client.hasAlternate or favorReferral or liveDelta:
       var sameRoute = false
       var fallback = -1
       for i in 0 ..< client.pendingPeers.len:
         let candidate {.cursor.} = client.pendingPeers[i]
         if candidate.swarm == swarm:
           sameRoute = true
-          if not favorReferral: break
-          if candidate.seedOnlyHint and candidate.source != srcManual and not candidate.tcpOnly and
-              (worst < 0 or client.pendingPeers[worst] < candidate): worst = i
+          if not favorReferral and not liveDelta: break
+          if favorReferral and candidate.seedOnlyHint and candidate.source != srcManual and
+              not candidate.tcpOnly and (worst < 0 or client.pendingPeers[worst] < candidate): worst = i
+          # Let at most one burst of small PEX updates displace blind probes
+          # in this swarm. Keep explicit hints and introductions intact.
+          if liveDelta:
+            if candidate.recentReferral: inc recent
+            elif (blind < 0 or client.pendingPeers[blind] < candidate) and
+                client.replaceableSeedProbe(candidate): blind = i
         elif candidate.source != srcManual and
             (fallback < 0 or client.pendingPeers[fallback] < candidate): fallback = i
       if not sameRoute and client.hasAlternate: worst = fallback
     if worst < 0: worst = client.redundantBusyPort(endpoint.host, swarm)
+    if worst < 0 and recent < SeedBurst[sdkReferral]: worst = blind
     if worst < 0: return false
     let replaced = client.pendingPeers[worst].key
     client.removePendingPeer(replaced)
@@ -1982,8 +2001,7 @@ proc queuePeerIfNeeded(client: TorrentClient, address: string, port: uint16,
   inc client.nextPendingOrder
   client.pendingPeers.push(PendingPeer(ip: endpoint.host, port: port, source: source,
     pexFlags: pexFlags, swarm: swarm, tcpOnly: tcpOnly, key: pKey,
-    downloaderHint: downloaderHint, recentReferral: smallUpdate and (not hasReport or downloaderHint),
-    roster: roster,
+    downloaderHint: downloaderHint, recentReferral: recentReferral, roster: roster,
     priority: priority, order: client.nextPendingOrder))
   client.pendingPeerKeys[pKey] = swarm
   client.wakeDials()

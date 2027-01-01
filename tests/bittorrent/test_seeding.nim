@@ -406,8 +406,12 @@ block scarceHints:
   let msg = fast.pop()
   doAssert msg.id == msgSuggestPiece and msg.fastPieceIndex == 2
   doAssert ordinary.commands.len == 0 and fast.commands.len == 0
-  let first = fast.uploadHistory.suggestedAt
-  tc.suggestScarcePiece(fast, first + 29)
+  doAssert fast.uploadHistory.suggestedAt > 0
+  # 32.05 - 2.05 rounds just below 30. Use a fixed monotonic clock so
+  # this catches boundary errors independent of the test host's uptime.
+  let first = 2.05
+  fast.uploadHistory.suggestedAt = first
+  tc.suggestScarcePiece(fast, first + 29.999999)
   doAssert fast.commands.len == 0
   tc.suggestScarcePiece(fast, first + 30)
   doAssert fast.pop.fastPieceIndex == 3
@@ -444,6 +448,12 @@ block suggestionCoverage:
   tc.suggestionWindow = 160
   for p in peers: tc.suggestScarcePiece(p, 160)
   doAssert tc.suggestionBudget == 0 and peers[1].uploadHistory.suggestedAt == 130
+  tc.suggestionWindow = 6.01
+  peers[1].uploadHistory.suggestedAt = 0
+  tc.suggestScarcePiece(peers[1], tc.suggestionWindow + 9.999999)
+  doAssert tc.suggestionBudget == 0 and peers[1].uploadHistory.suggestedAt == 0
+  tc.suggestScarcePiece(peers[1], tc.suggestionWindow + 10)
+  doAssert tc.suggestionBudget == MaxUploadSlots - 1
   echo "PASS: bounded Fast searches rotate independently and stay within the shared scan budget"
 
 block scarceRanks:

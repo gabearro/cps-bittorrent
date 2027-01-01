@@ -66,14 +66,16 @@ proc suggestScarcePiece(client: TorrentClient, peer: PeerConn, now: float) =
       not peer.availabilityKnown or peer.peerUploadOnly or peer.superSeedHidden or
       peer.slotDraining or not peer.uploadOpen: return
   let history = addr peer.uploadHistory
+  # Compare clock deadlines directly. Subtracting fractional timestamps
+  # can make a suggestion due now look just short of its cooldown.
   if history.suggestedAt > 0 and now >= history.suggestedAt and
-      now - history.suggestedAt < SuggestionInterval: return
+      now < history.suggestedAt + SuggestionInterval: return
   let count = min(client.availability.len, client.pieceMgr.totalPieces)
   if count <= 0 or (peer.pieceInventory.total == count and peer.pieceInventory.have == count): return
   # Limit work even if peers repeatedly toggle INTERESTED, including scans
   # that found no candidate. Continue at the next range on large torrents.
   if client.suggestionWindow <= 0 or now < client.suggestionWindow or
-      now - client.suggestionWindow >= UnchokeIntervalMs.float / 1000:
+      now >= client.suggestionWindow + UnchokeIntervalMs.float / 1000:
     client.suggestionWindow = now
     client.suggestionBudget = MaxUploadSlots
   if client.suggestionBudget <= 0: return

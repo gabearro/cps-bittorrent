@@ -384,6 +384,59 @@ block seedCredit:
   tc.closeWorker(worker)
   echo "PASS: a deferred seeding referral spends no credit and exploration still waits"
 
+block liveSeedReferral:
+  let tc = transfer(true, 4)
+  tc.config.enablePex = true
+  for i in 1 .. MaxPendingPeers:
+    doAssert tc.queuePeerIfNeeded("203.0.113." & $i, 7000, srcTracker)
+  tc.nextSeedDial[sdkExplore] = dialTime + initDuration(seconds = 60)
+  let worker = tc.connectLoop()
+  doAssert tc.halfOpenCount == 0 and tc.dialWake != nil
+  # Keep the wakeup behind the client lock, as in the wire event handler.
+  # The same notification can arrive in both address families. Count it once.
+  runCps(lock(tc.mtx))
+  tc.processPexPeers(@[(free, 7001'u16)], @[], "")
+  tc.processPexPeers(@[("::ffff:" & free, 7001'u16)], @[0'u8], "")
+  doAssert tc.pexPeersReceived == 1 and tc.pendingPeers.len == MaxPendingPeers
+  doAssert tc.pendingPeerKeys.len == MaxPendingPeers and tc.isPeerQueued(free, 7001)
+  doAssert not tc.isPeerQueued("203.0.113." & $MaxPendingPeers, 7000)
+  unlock(tc.mtx)
+  while getEventLoop().poll(): discard
+  doAssert peerKey(free, 7001) in tc.peers and tc.halfOpenCount == 1
+  doAssert tc.pendingPeers.len == MaxPendingPeers - 1
+  doAssert tc.nextSeedDial[sdkExplore] == dialTime + initDuration(seconds = 60)
+  tc.closeWorker(worker)
+  echo "PASS: a new PEX contact can dial through a full speculative queue"
+
+block boundedSeedReferrals:
+  let tc = transfer(true, 4)
+  tc.config.enablePex = true
+  tc.metainfo.info.infoHashV2[0] = 2
+  for i in 1 .. MaxPendingPeers - 5:
+    doAssert tc.queuePeerIfNeeded("203.0.113." & $i, 7000, srcDht)
+  doAssert tc.queuePeerIfNeeded(busy, 7001, srcTracker, swarm = srAlternate)
+  doAssert tc.queuePeerIfNeeded(busy, 7002, srcTracker, tcpOnly = true)
+  doAssert tc.queuePeerIfNeeded(busy, 7003, srcTracker)
+  doAssert not tc.queuePeerIfNeeded(busy, 7003, srcDht, swarm = srAlternate)
+  doAssert tc.queuePeerIfNeeded(busy, 7004, srcDht)
+  tc.rendezvousSlots.add((peerKey(busy, 7004), busy, default(RelayRef), epochTime(), false))
+  doAssert tc.queuePeerIfNeeded(busy, 7005, srcManual)
+  doAssert tc.pendingPeers.len == MaxPendingPeers
+  tc.processPexPeers(@[(free, 7000'u16)], @[uint8(pexSeedOnly)], "")
+  var roster: seq[CompactPeer]
+  for port in 7100'u16 .. 7105'u16: roster.add((free, port))
+  tc.processPexPeers(roster, newSeq[uint8](roster.len), "")
+  doAssert tc.pexPeersReceived == 0
+  for i in 1 .. SeedBurst[sdkReferral] + 1:
+    tc.processPexPeers(@[("198.51.100." & $i, 7001'u16)], @[0'u8], "")
+    doAssert tc.isPeerQueued("198.51.100." & $i, 7001) == (i <= SeedBurst[sdkReferral])
+  doAssert tc.pendingPeers.len == MaxPendingPeers and tc.pendingPeerKeys.len == MaxPendingPeers
+  doAssert tc.pexPeersReceived == SeedBurst[sdkReferral] and not tc.isPeerQueued(free, 7000)
+  for port in 7001'u16 .. 7005'u16: doAssert tc.isPeerQueued(busy, port)
+  doAssert tc.otherPeerRoutes[peerKey(busy, 7003)].swarm == srAlternate
+  tc.releaseTransfers()
+  echo "PASS: a single referral burst preserves other routes, retries, introductions and manual peers"
+
 block alternateFallback:
   let tc = transfer(false)
   tc.metainfo.info.infoHashV2[0] = 2
