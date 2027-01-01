@@ -393,6 +393,9 @@ type
     optimisticMinAgreeBlocks*: int       ## Min absolute number of agreed blocks needed (default 3)
 
   SeedDialKind = enum sdkExplore, sdkReferral, sdkSeed
+  SeedExploration = object
+    probes: int  ## Unclassified dials since the last new interested peer.
+    last: MonoTime
   PexProbe = enum prNone, prBacklog, prSample
 
   PendingPeer = object
@@ -646,6 +649,7 @@ type
     dialWake: CpsVoidFuture     # Arm after draining a slice under mtx. Coalesce arrivals.
     startupRaces: int
     nextSeedDial: array[SeedDialKind, MonoTime]
+    seedExploration: array[SwarmRoute, SeedExploration]
     seedExploredThrough: uint64
     lastExploredFresh: bool
     lastSeedRotation: float
@@ -5737,7 +5741,10 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
   of pekInterested:
     let peer = client.peers[key]
     if peer.peerInterested and client.adaptiveSeed: return
-    if not peer.peerInterested: peer.noteTransition(ptInterested)
+    if not peer.peerInterested:
+      peer.noteTransition(ptInterested)
+      if client.state == csSeeding:
+        client.newSeedDemand(client.swarmFor(peer.infoHash))
     peer.peerInterested = true
     if peer.amChoking:
       client.refillUploads()
@@ -6826,7 +6833,9 @@ proc connectLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
           swarm = pp.swarm, tcpOnly = pp.tcpOnly,
           deferred = (if client.metadataWindow == nil and client.layerExchange == nil: deferred else: nil))
         if started and client.state == csSeeding:
-          client.recordSeedDial(pp, getMonoTime(), plan.budget)
+          # A reservation may be consumed by addPeer. Only count probes
+          # identified before it ran, and only if a dial actually started.
+          client.recordSeedDial(pp, getMonoTime(), plan.budget, plan.probe)
         if not started and pp.key notin client.peers:
           if pp.ip in deferred[]:
             # We still hold mtx. Restore the same rank and route evidence.

@@ -565,6 +565,16 @@ seed-only once trackerless discovery has enough contacts. Keep those
 referrals available if other candidates run out. Preserve manual dials,
 reserved introductions and metadata scheduling.
 
+Use `nim c -r --mm:atomicArc benchmarks/seed_discovery.nim` to replay
+ten minutes of DHT and PEX discovery without a network. Compare the
+counts of ordinary connection attempts and immediately admitted live
+referrals. With two usable PEX contacts on the same public swarm, each
+16, 32 and 64 unclassified attempts without new interest increase the
+minimum interval to 1.25, 2.5 and 5 seconds respectively. The ordinary
+token buckets continue to apply. An interested peer resets exploration
+for that swarm. A manual dial, introduction or recent downloader hint
+never waits for the exploration timer.
+
 Run the same loopback driver and compiler flags on both revisions. The
 first case puts silent peers first. The second isolates disk queue
 admission with eight fixed grants. The third fills the writer queue on a

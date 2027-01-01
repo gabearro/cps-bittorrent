@@ -35,17 +35,19 @@ proc usefulPex(peer: PeerConn, now: float): bool {.inline.} =
   peer.lastUsefulPexAt > 0 and now >= peer.lastUsefulPexAt and
     now - peer.lastUsefulPexAt < UsefulPexGraceSec and peer.usablePex
 
-proc wantsSeedContacts(client: TorrentClient, swarm: SwarmRoute): bool =
-  if client.state != csSeeding or client.config.maxPeers <= 0 or not client.trackerlessPex: return false
-  # Even a one-slot client may ask for seeds when completely isolated.
-  # The slot can subsequently rotate to a downloader.
-  var missing = min(SeedPexTarget, max(1, client.config.maxPeers - 1))
+proc hasSeedContacts(client: TorrentClient, swarm: SwarmRoute, target: int): bool =
+  var missing = target
   for key in client.peerKeysCached:
     let peer = client.peers.getOrDefault(key)
     if peer.usablePex and client.swarmFor(peer.infoHash) == swarm:
       dec missing
-      if missing == 0: return false
-  true
+      if missing == 0: return true
+
+proc wantsSeedContacts(client: TorrentClient, swarm: SwarmRoute): bool =
+  if client.state != csSeeding or client.config.maxPeers <= 0 or not client.trackerlessPex: return false
+  # Even a one-slot client may ask for seeds when completely isolated.
+  # The slot can subsequently rotate to a downloader.
+  not client.hasSeedContacts(swarm, min(SeedPexTarget, max(1, client.config.maxPeers - 1)))
 
 proc seedOnlyHint(candidate: PendingPeer): bool {.inline.} =
   # Only trust the flag on this referral. Historical endpoint flags may
@@ -56,6 +58,29 @@ proc dialKind(p: PendingPeer): SeedDialKind {.inline.} =
   if p.seedOnlyHint: sdkSeed
   elif p.downloaderHint or p.recentReferral or p.roster == prSample: sdkReferral
   else: sdkExplore
+
+proc speculative(p: PendingPeer): bool {.inline.} =
+  not p.tcpOnly and p.source in {srcTracker, srcDht, srcPex} and p.dialKind == sdkExplore
+
+proc newSeedDemand(client: TorrentClient, swarm: SwarmRoute) =
+  # A single new interested peer is enough to resume ordinary exploration.
+  # Never refund token-bucket credit or let a repeated INTERESTED mint it.
+  let delayed = client.seedExploration[swarm].probes >= SeedBurst[sdkExplore]
+  reset(client.seedExploration[swarm])
+  if delayed and client.pendingPeers.len > 0: client.wakeDials()
+
+proc explorationWait(client: TorrentClient, swarm: SwarmRoute, now: MonoTime): int =
+  # Large, mostly completed swarms can keep every seed dialing and falling
+  # back to TCP indefinitely. Back off only blind probes while two actual
+  # PEX contacts can refer new downloaders. Keep sampling even at the cap.
+  let search = client.seedExploration[swarm]
+  if search.probes < SeedBurst[sdkExplore] or client.connectedPeerCount < SeedPexTarget or
+      not client.config.enablePex or client.isPrivate or now < search.last: return 0
+  let factor = if search.probes >= 4 * SeedBurst[sdkExplore]: 4
+               elif search.probes >= 2 * SeedBurst[sdkExplore]: 2
+               else: 1
+  let left = factor * SeedSpacingMs[sdkExplore] - (now - search.last).inMilliseconds.int
+  if left > 0 and client.hasSeedContacts(swarm, SeedPexTarget): return left
 
 proc seedBudgetWait(client: TorrentClient, kind: SeedDialKind, now: MonoTime,
                     reserve = 0): int =
@@ -87,6 +112,10 @@ proc preferredSeedDial(client: TorrentClient, now = getMonoTime(),
       (first.seedOnlyHint and client.wantsSeedContacts(first.swarm))): return 0
   let boostedDelay = min(waits[sdkReferral], waits[sdkExplore])
   let rosterDelay = min(waits[sdkExplore], client.spareReferralWait(now))
+  # Never scan the live contacts once per candidate. Account for the wait
+  # in ranking too, so another route or a live referral can go first.
+  var quiet: array[SwarmRoute, int]
+  for swarm in SwarmRoute: quiet[swarm] = client.explorationWait(swarm, now)
   # Sample a new batch before spending the rest of the exploration
   # budget on an old tracker roster. Never skip the head twice in a row.
   let exploreNew = not client.lastExploredFresh and client.seedExploredThrough > 0 and
@@ -111,7 +140,9 @@ proc preferredSeedDial(client: TorrentClient, now = getMonoTime(),
       if not client.fitsRendezvous(candidate.key, candidate.ip, candidate.tcpOnly): continue
       for slot in client.rendezvousSlots:
         if slot.key == candidate.key: return i
-    let score = rank(candidate)
+    var score = rank(candidate)
+    if quiet[candidate.swarm] > 0 and candidate.speculative:
+      score[0] = max(score[0], quiet[candidate.swarm])
     if result < 0 or score < best:
       best = score
       result = i
@@ -124,7 +155,7 @@ proc preferredSeedDial(client: TorrentClient, now = getMonoTime(),
     if better: result = i
 
 proc seedDialPlan(client: TorrentClient, candidate: PendingPeer,
-                  now: MonoTime): tuple[budget: SeedDialKind, waitMs: int] =
+                  now: MonoTime): tuple[budget: SeedDialKind, waitMs: int, probe: bool] =
   # Bootstrap promptly. Once established, keep learning new endpoints even
   # when speculative SYNs and failed handshakes need to slow down. Manual
   # peers, reserved introductions and a working route's retry take priority.
@@ -139,16 +170,25 @@ proc seedDialPlan(client: TorrentClient, candidate: PendingPeer,
   if result.waitMs > 0 and (candidate.recentReferral or candidate.roster == prSample):
     let ordinaryDelay = client.seedBudgetWait(sdkExplore, now)
     if ordinaryDelay < result.waitMs:
-      result = (sdkExplore, ordinaryDelay)
+      result = (sdkExplore, ordinaryDelay, false)
   elif result.waitMs > 0 and candidate.roster == prBacklog:
     let spare = client.spareReferralWait(now)
-    if spare < result.waitMs: result = (sdkReferral, spare)
+    if spare < result.waitMs: result = (sdkReferral, spare, false)
+  result.probe = candidate.speculative and client.config.enablePex and not client.isPrivate
+  if result.probe:
+    result.waitMs = max(result.waitMs, client.explorationWait(candidate.swarm, now))
 
 proc recordSeedDial(client: TorrentClient, candidate: PendingPeer, now: MonoTime,
-                    kind = candidate.dialKind) =
+                    kind = candidate.dialKind, probe = candidate.speculative) =
   if candidate.source == srcManual or candidate.tcpOnly: return
   client.nextSeedDial[kind] = max(now, client.nextSeedDial[kind]) +
     initDuration(milliseconds = SeedSpacingMs[kind])
+  if probe and client.state == csSeeding and client.config.enablePex and not client.isPrivate:
+    let search = addr client.seedExploration[candidate.swarm]
+    if now < search.last or (now - search.last).inSeconds >= int64(SeedRetryDelaySec):
+      search.probes = 0
+    search.probes = min(search.probes + 1, 4 * SeedBurst[sdkExplore])
+    search.last = now
   if kind == sdkExplore:
     client.lastExploredFresh = candidate.order > client.seedExploredThrough
     client.seedExploredThrough = client.nextPendingOrder

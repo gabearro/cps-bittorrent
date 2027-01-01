@@ -616,6 +616,70 @@ block seedBudget:
   doAssert tc.seedDialDelay(ordinary, now) == 0
   echo "PASS: slow speculative seed dials separately from referrals, manual peers and downloads"
 
+block quietSeedExploration:
+  let tc = fixture(ClientConfig(enablePex: true, maxPeers: 20))
+  tc.seed()
+  let probe = PendingPeer(source: srcDht, swarm: srPrimary)
+  let contact = tc.connect(6161)
+  let other = tc.connect(6162)
+  for p in [contact, other]:
+    p.extensions.decodeExtHandshake(encodeExtHandshake(tc.localExtensions))
+  doAssert tc.hasSeedContacts(srPrimary, SeedPexTarget)
+  var now = getMonoTime()
+  for i in 0 ..< 4 * SeedBurst[sdkExplore]:
+    let wait = tc.seedDialDelay(probe, now)
+    if i < SeedBurst[sdkExplore]: doAssert wait == 0
+    elif i < 2 * SeedBurst[sdkExplore]: doAssert wait == 1250
+    else: doAssert wait == 2500
+    now = now + initDuration(milliseconds = wait)
+    doAssert tc.seedDialDelay(probe, now) == 0
+    tc.recordSeedDial(probe, now)
+  doAssert tc.seedDialDelay(probe, now) == 5000
+  doAssert tc.seedDialDelay(probe, now + initDuration(milliseconds = 4999)) == 1
+  doAssert tc.seedDialDelay(probe, now + initDuration(seconds = 5)) == 0
+  doAssert tc.seedDialDelay(PendingPeer(source: srcPex, roster: prBacklog), now) == 5000
+  var reserved = probe
+  reserved.key = "203.0.113.12:6881"
+  tc.rendezvousSlots.add((reserved.key, "203.0.113.12", default(RelayRef), epochTime(), false))
+  let plan = tc.seedDialPlan(reserved, now)
+  doAssert plan.waitMs == 0 and not plan.probe
+  tc.releaseRendezvous(reserved.key)
+  doAssert tc.seedDialPlan(reserved, now).probe
+  # Neither a fresh referral nor an independent route waits behind blind dials.
+  for p in [PendingPeer(source: srcPex, recentReferral: true),
+            PendingPeer(source: srcPex, downloaderHint: true),
+            PendingPeer(source: srcPex, roster: prSample),
+            PendingPeer(source: srcDht, swarm: srAlternate),
+            PendingPeer(source: srcManual), PendingPeer(source: srcLsd),
+            PendingPeer(source: srcDht, tcpOnly: true), PendingPeer(source: srcMagnet)]:
+    doAssert tc.seedDialDelay(p, now) == 0
+  doAssert tc.queuePeerIfNeeded("203.0.113.1", 6881, srcTracker)
+  doAssert tc.queuePeerIfNeeded("203.0.113.2", 6881, srcPex, flagsPresent = true)
+  doAssert tc.nextPeer(tc.preferredSeedDial(now)).downloaderHint
+  other.slotDraining = true
+  doAssert tc.seedDialDelay(probe, now) == 0
+  other.slotDraining = false
+  tc.state = csDownloading
+  doAssert tc.seedDialDelay(probe, now) == 0
+  tc.state = csSeeding
+  let credits = tc.nextSeedDial
+  let wake = newCpsVoidFuture()
+  tc.dialWake = wake
+  tc.deliver(contact, PeerEvent(kind: pekInterested))
+  doAssert wake.finished and tc.seedDialDelay(probe, now) == 0 and tc.nextSeedDial == credits
+  tc.recordSeedDial(probe, now)
+  tc.deliver(contact, PeerEvent(kind: pekInterested))
+  doAssert tc.seedExploration[srPrimary].probes == 1
+  tc.recordSeedDial(probe, now + initDuration(minutes = 1))
+  doAssert tc.seedExploration[srPrimary].probes == 1
+  for isolated in [fixture(ClientConfig(enablePex: true), private = true),
+                   fixture(ClientConfig(enablePex: false))]:
+    isolated.seed()
+    doAssert not isolated.seedDialPlan(probe, now).probe
+    isolated.recordSeedDial(probe, now)
+    doAssert isolated.seedExploration[srPrimary].probes == 0
+  echo "PASS: quiet seeds pace only blind probes while healthy PEX and live referrals keep discovery open"
+
 block renewedReferral:
   let tc = fixture(ClientConfig(enablePex: true, maxPeers: 8))
   tc.seed()

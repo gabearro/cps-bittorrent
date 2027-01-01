@@ -44,7 +44,7 @@ On macOS the linker looks in `/opt/homebrew/opt/openssl@3/lib`. On Linux
 install the OpenSSL development package. When embedding the engine in
 another project, use the same OpenSSL 3 defines and linker settings as
 [config.nims](config.nims). For a versioned dependency, use
-`requires "https://github.com/gabearro/cps-bittorrent == 1.2.3"`.
+`requires "https://github.com/gabearro/cps-bittorrent == 1.2.4"`.
 
 The checkout enables threads and deep copies in [nim.cfg](nim.cfg).
 For a consuming project that can form cycles, use ORC.
@@ -381,6 +381,13 @@ the rest as capacity becomes available. It remembers recently disconnected
 seeds to avoid repeating the same handshakes. Under a full connection
 budget it rotates at most one idle seed per 30 seconds, protecting active
 uploads, introductions and useful PEX contacts.
+
+On a public swarm with at least two connected PEX contacts, a seed
+gradually spaces out connection attempts to unclassified peers when
+they bring no new interest. It keeps looking and returns to normal
+pacing when a peer becomes interested or the swarm loses coverage.
+Direct requests, fresh referrals and downloads retain their usual
+connection budgets.
 
 When a seed has spare capacity but few interested peers, DHT lookups
 run more often. Repeated lookups can reuse a recent successful publication
@@ -907,12 +914,12 @@ optional external-volume sizing and reopen checks in `test_storage`.
 
 ## Client identification
 
-The engine identifies itself as `NimCPS/1.2.3` in the BEP 10 handshake and
+The engine identifies itself as `NimCPS/1.2.4` in the BEP 10 handshake and
 the HTTP and WebSocket tracker User-Agent. An embedding application can
-set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.3` at build time. The
+set `-d:cpsBtProduct=Swell -d:cpsBtVersion=1.2.10` at build time. The
 version is three decimal components, each encoded in one base-36 digit
 in the shared `NC` peer ID. The last 12 bytes are random. For example,
-`1.2.3` produces the prefix `-NC1230-`. The prefix alone cannot distinguish
+`1.2.4` produces the prefix `-NC1240-`. The prefix alone cannot distinguish
 Swell from another application using the library.
 
 ## WebTorrent
