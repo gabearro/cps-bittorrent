@@ -154,6 +154,17 @@ proc routingChecks() =
   for contact in shortlist:
     if isIpv6(contact.ip): found6 = true
   doAssert found6
+  # Consume mixed-family prefixes, then take the remaining contacts outright.
+  let lookup = DhtLookup()
+  for n in 1..5:
+    let ip = if n == 5: "2001:db8::5" else: "192.0.2." & $n
+    lookup.candidates.add(DhtNode(id: knownId(n), ip: ip, port: 6881))
+  let first = lookup.nextCandidates(knownId(0), 2)
+  let rest = lookup.nextCandidates(knownId(0), 3)
+  doAssert lookup.candidates.len == 0 and lookup.nextCandidates(knownId(0)).len == 0
+  doAssert first.len == 2 and first[0].ip == "192.0.2.1" and first[1].ip == "2001:db8::5"
+  doAssert rest.len == 3
+  for i, node in rest: doAssert node.ip == "192.0.2." & $(i + 2)
   let query = decodeDhtMessage(encodeFindNodeQuery("a", own, own))
   let legacy = decode(service.queryReply(query, "192.0.2.1", 6881))["r"]
   doAssert "nodes" in legacy and "nodes6" notin legacy

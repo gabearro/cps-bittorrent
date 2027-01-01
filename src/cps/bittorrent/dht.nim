@@ -429,10 +429,13 @@ proc selectClosest(rt: RoutingTable, target: NodeId, count: int,
                    now = 0.0): seq[DhtNode] =
   ## O(n·K) instead of O(n log n) full sort — K is typically 8.
   if count <= 0: return
-  result = newSeqOfCap[DhtNode](count)
-  var resultDists = newSeqOfCap[NodeId](count)
-  for bucket in rt.buckets:
-    for node in bucket.nodes:
+  # Keep indices while ranking. Only the final selections need owned
+  # copies of the address strings once the routing table lock is released.
+  type Candidate = tuple[distance: NodeId, bucket, node: int]
+  var ranked = newSeqOfCap[Candidate](min(count, rt.buckets.len * K))
+  for b in 0 ..< rt.buckets.len:
+    for i in 0 ..< rt.buckets[b].nodes.len:
+      let node {.cursor.} = rt.buckets[b].nodes[i]
       when forReply:
         # BEP 5 requires a prior response. A subsequent query from the
         # same endpoint can renew that evidence for another 15 minutes.
@@ -442,22 +445,16 @@ proc selectClosest(rt: RoutingTable, target: NodeId, count: int,
             now - max(node.lastSeen, node.lastQueried) >= BucketRefreshInterval.float:
           continue
       let dist = xorDistance(node.id, target)
-      if result.len < count:
-        # Insert maintaining sorted order (small K, so linear insert is fine)
-        var pos = result.len
-        while pos > 0 and dist < resultDists[pos - 1]:
-          dec pos
-        result.insert(node, pos)
-        resultDists.insert(dist, pos)
-      elif dist < resultDists[^1]:
-        # Replace the farthest node
-        var pos = result.len - 1
-        while pos > 0 and dist < resultDists[pos - 1]:
-          dec pos
-        result.insert(node, pos)
-        resultDists.insert(dist, pos)
-        result.setLen(count)
-        resultDists.setLen(count)
+      if ranked.len == count:
+        if not (dist < ranked[^1].distance): continue
+        ranked.setLen(count - 1)
+      var pos = ranked.len
+      while pos > 0 and dist < ranked[pos - 1].distance:
+        dec pos
+      ranked.insert((dist, b, i), pos)
+  result = newSeqOfCap[DhtNode](ranked.len)
+  for candidate in ranked:
+    result.add(rt.buckets[candidate.bucket].nodes[candidate.node])
 
 proc findClosest*(rt: RoutingTable, target: NodeId, count: int = K): seq[DhtNode] =
   ## Nearest local lookup candidates, including routes that need confirmation.
@@ -772,6 +769,13 @@ proc encodeSampleResponse*(transId: string, ownId: NodeId, sample: DhtSamples,
 
 # Message parser
 
+proc appendDecoded[T](dest: var seq[T], decoded: sink seq[T]) =
+  # Adopt the first batch outright. Later batches transfer each owned IP.
+  if dest.len == 0:
+    dest = move(decoded)
+  else:
+    for item in decoded.mitems: dest.add(move(item))
+
 proc decodeDhtMessage*(data: string): DhtMessage =
   ## Decode a KRPC message from bencoded data.
   let root = decode(data)
@@ -839,17 +843,22 @@ proc decodeDhtMessage*(data: string): DhtMessage =
       let bfsd = rNode.optStr("BFsd")
       if bfpe.len == 256 and bfsd.len == 256:
         result.filters = DhtFilters(peers: bfpe, seeds: bfsd)
-      if "samples" in rNode and rNode["samples"].kind == bkStr and
+      let sampleNode = rNode.getOrDefault("samples")
+      if sampleNode != nil and sampleNode.kind == bkStr and
           "interval" in rNode and rNode["interval"].kind == bkInt and
           "num" in rNode and rNode["num"].kind == bkInt:
-        let packed = rNode["samples"].strVal
+        let packed {.cursor.} = sampleNode.strVal
         let interval = rNode["interval"].intVal
         let total = rNode["num"].intVal
-        if packed.len mod 20 == 0 and packed.len <= DhtPacketLimit and
-            interval in 0..DhtMaxSampleInterval and total >= packed.len div 20 and total <= high(int):
-          result.samples = DhtSamples(supported: true, interval: interval.int, total: total.int)
-          for offset in countup(0, packed.len - 1, 20):
-            result.samples.hashes.add(strToNodeId(packed[offset ..< offset + 20]))
+        let count = packed.len div NodeIdLen
+        if packed.len mod NodeIdLen == 0 and packed.len <= DhtPacketLimit and
+            interval in 0..DhtMaxSampleInterval and total >= count and total <= high(int):
+          result.samples = DhtSamples(supported: true, interval: interval.int, total: total.int,
+                                      hashes: newSeq[NodeId](count))
+          if count > 0:
+            # Each wire entry is exactly one fixed-size byte array.
+            static: doAssert sizeof(NodeId) == NodeIdLen
+            copyMem(addr result.samples.hashes[0], unsafeAddr packed[0], packed.len)
       let idNode = rNode.getOrDefault("id")
       if idNode != nil and idNode.kind == bkStr and idNode.strVal.len == NodeIdLen:
         result.responderId = strToNodeId(idNode.strVal)
@@ -859,7 +868,7 @@ proc decodeDhtMessage*(data: string): DhtMessage =
       # BEP 32: IPv6 compact nodes
       let nodes6Node = rNode.getOrDefault("nodes6")
       if nodes6Node != nil and nodes6Node.kind == bkStr:
-        result.nodes.add(decodeCompactNodes6(nodes6Node.strVal))
+        result.nodes.appendDecoded(decodeCompactNodes6(nodes6Node.strVal))
       let valuesNode = rNode.getOrDefault("values")
       if valuesNode != nil and valuesNode.kind == bkList:
         # BEP 32: each list element is one compact endpoint. A longer
@@ -869,23 +878,17 @@ proc decodeDhtMessage*(data: string): DhtMessage =
           if v.kind == bkStr:
             if v.strVal.len == 18:
               # 18 bytes: single IPv6 compact peer (16 IP + 2 port)
-              let peers6 = decodeCompactPeers6(v.strVal)
-              for p in peers6:
-                result.values.add((p.ip, p.port))
+              result.values.appendDecoded(decodeCompactPeers6(v.strVal))
             elif v.strVal.len == 6:
               # 6 bytes: single IPv4 compact peer (4 IP + 2 port)
-              let peers = decodeCompactPeers(v.strVal)
-              for p in peers:
-                result.values.add(p)
+              result.values.appendDecoded(decodeCompactPeers(v.strVal))
       # Nonstandard values6 compatibility: the separate key explicitly
       # identifies IPv6, so each list element may pack multiple peers.
       let values6Node = rNode.getOrDefault("values6")
       if values6Node != nil and values6Node.kind == bkList:
         for v in values6Node.listVal:
           if v.kind == bkStr:
-            let peers6 = decodeCompactPeers6(v.strVal)
-            for p in peers6:
-              result.values.add((p.ip, p.port))
+            result.values.appendDecoded(decodeCompactPeers6(v.strVal))
       let tokenNode = rNode.getOrDefault("token")
       if tokenNode != nil and tokenNode.kind == bkStr:
         result.respToken = tokenNode.strVal
@@ -966,17 +969,16 @@ proc expirePeers*(store: var DhtPeerStore, ttlSec: float) =
   let cutoff = epochTime() - ttlSec
   var emptyHashes: seq[NodeId]
   for hash, peers in store.peers.mpairs:
-    # Filter-rebuild: O(n) instead of O(n²) from repeated delete
-    var kept = newSeqOfCap[typeof(peers[0])](peers.len)
-    for p in peers:
-      if p.addedAt >= cutoff:
-        kept.add(p)
+    # Preserve announce order and reuse the endpoint buffers on maintenance.
+    var kept = 0
+    for i in 0 ..< peers.len:
+      if peers[i].addedAt >= cutoff:
+        if i != kept: peers[kept] = move(peers[i])
+        inc kept
       else:
-        store.seeds.excl((hash, p.ip))
-    if kept.len == 0:
-      emptyHashes.add(hash)
-    else:
-      peers = kept
+        store.seeds.excl((hash, peers[i].ip))
+    if kept == 0: emptyHashes.add(hash)
+    else: peers.setLen(kept)
   for h in emptyHashes:
     store.peers.del(h)
 
@@ -1026,7 +1028,10 @@ proc sampleInfohashes*(store: DhtPeerStore, now = epochTime()): DhtSamples =
   ## Draw an unbiased, bounded sample of live peer-store keys on demand.
   ## No cached subset is used, so interval is zero.
   result.supported = true
-  for target, peers in store.peers:
+  # Read-only borrow. mpairs yields each endpoint list by reference, whereas
+  # ordinary pairs copies every stored address even if the first one is live.
+  var entries {.cursor.} = store.peers
+  for target, peers in entries.mpairs:
     var live = false
     for peer in peers:
       if now - peer.addedAt < DhtPeerTtl:

@@ -694,6 +694,7 @@ proc getNeededBlocks*(pm: PieceManager, pieceIdx: int, maxBlocks: int = 5): seq[
   if piece.state notin {psPartial, psEmpty} or piece.emptyBlocks == 0:
     return @[]
 
+  result = newSeqOfCap[tuple[offset, length: int]](min(maxBlocks, piece.emptyBlocks.int))
   for blk in piece[].blockEntries:
     if blk.state == bsEmpty:
       result.add((blk.offset, blk.length))
@@ -940,12 +941,15 @@ proc selectForRequests*(pm: PieceManager, peerBitfield: seq[byte],
 
   # Partials outrank all empty pieces. A single partial often supplies
   # the entire refill. Never use cached ranks for changing byte counts.
+  var lone = -1
   if pm.buffered > 0:
+    var count = 0
     var best = -1
     var rank: tuple[received, scarcity: int]
     var ties = 0
     for i in indexedPieces(pm.partial, peerBitfield, true):
       if not hasPiece(pm.requestable, i): continue
+      inc count
       let candidate = (pm.pieces[i].receivedBytes,
                        if i < availability.len: -availability[i] else: 0)
       if best < 0 or rank < candidate:
@@ -957,21 +961,31 @@ proc selectForRequests*(pm: PieceManager, peerBitfield: seq[byte],
         if btRand(ties) == 0: best = i
     if best >= 0:
       if pm.pieces[best].unrequestedBlockCount >= slots: return @[best]
-      return pm.selectPieces(peerBitfield, availability, slots)
+      if count > 1:
+        return pm.selectPieces(peerBitfield, availability, slots)
+      # Only empty pieces compete for the rest of this refill.
+      lone = best
 
   # While the revision is stable, any empty piece outside this prefix
   # ranks no higher than its surviving members. Keeping the tie order
   # also finishes a reservation across short refills, before the first
   # reply has made it a partial. This helps even on small torrents.
+  var prefix = 32
   if cache.revision == pm.candidateRevision:
     var needed = slots
+    if lone >= 0:
+      result.add(lone)
+      needed -= pm.pieces[lone].unrequestedBlockCount
     for i in cache.indices:
-      if hasPiece(pm.requestable, i) and hasPiece(peerBitfield, i):
+      if i != lone and hasPiece(pm.requestable, i) and hasPiece(peerBitfield, i):
         result.add(i)
         needed -= pm.pieces[i].unrequestedBlockCount
         if needed <= 0: return
     result.setLen(0)
-  cache.indices = pm.selectPieces(peerBitfield, availability, max(32, slots))
+    # Grow only after consuming a stable prefix. Churn and new peers
+    # keep the smaller cold scan. A large refill can still exceed 128.
+    prefix = clamp(2 * cache.indices.len, 32, 128)
+  cache.indices = pm.selectPieces(peerBitfield, availability, max(prefix, slots))
   cache.revision = pm.candidateRevision
   var remaining = slots
   for i in cache.indices:

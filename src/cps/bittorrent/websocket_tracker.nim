@@ -147,14 +147,14 @@ proc sendText*(socket: TrackerWebSocket, value: string): CpsVoidFuture =
 proc receive(socket: TrackerWebSocket): CpsFuture[string] {.cps.} =
   var value: string
   try:
-    let message = await socket.protocol.recvMessage()
+    var message = await socket.protocol.recvMessage()
     if socket.phase.load() != connected or message.kind == opClose:
       raise newException(TrackerWebSocketError, "Tracker closed the WebSocket")
     # Some trackers send their JSON as a byte buffer. Apply the same UTF-8
     # rules the WebSocket codec already enforces for a text frame.
     if message.kind == opBinary and not validWsText(message.data):
       raise newException(TrackerWebSocketError, "Invalid WebSocket text")
-    value = message.data
+    value = move(message.data)
   except TrackerWebSocketError as err:
     socket.close()
     raise err
@@ -163,7 +163,7 @@ proc receive(socket: TrackerWebSocket): CpsFuture[string] {.cps.} =
     raise newException(TrackerWebSocketError, "WebSocket receive failed")
   finally:
     socket.reading.store(false)
-  return value
+  return move(value)
 
 proc receiveText*(socket: TrackerWebSocket): CpsFuture[string] =
   ## Read the next complete UTF-8 tracker message. Only one read may be

@@ -253,6 +253,7 @@ proc testReadOverlap(dir: string): CpsFuture[bool] {.cps.} =
   await lock(tc.mtx)
   q.cacheWindow(ReadWindow(index: 0, data: payload(0, size)))
   for i in 0 .. 3: tc.queueDiskRead(p, 0, i * BlockSize, BlockSize)
+  doAssert q.worker == nil and q.uploads.len == 0 and p.commands.len == 4
   tc.queueDiskRead(p, 1, 0, BlockSize)
   tc.issueReads()
   # The network can drain four replies while only the fifth still owns
@@ -268,6 +269,90 @@ proc testReadOverlap(dir: string): CpsFuture[bool] {.cps.} =
     doAssert msg.blockData == payload(0, BlockSize)
   doAssert p.commands.tryRecv().get().id == msgRejectRequest
   doAssert p.commands.len == 0
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  tc.closeFixture()
+  return true
+
+proc testIdleCachedUpload(dir: string): CpsFuture[bool] {.cps.} =
+  let tc = fixture(dir, count = 2)
+  let q = tc.disk
+  let p = tc.source()
+  for i in 0 .. 1: tc.storageMgr.writePiece(i, payload(i, BlockSize))
+  tc.restoreVerifiedPieces(@[true, true])
+  tc.state = csSeeding
+  q.resources = newDiskResources(cacheBytes = 4 * BlockSize)
+  q.owner = q.resources.newWindowOwner()
+  await lock(tc.mtx)
+  q.cacheWindow(ReadWindow(index: 0, data: payload(0, BlockSize)))
+  # A replacement connection at the same endpoint owns neither the old
+  # peer's inbox entry nor its upload requests.
+  p.inboxBlocks = 1
+  await tc.handlePeerEvent(PeerEvent(kind: pekBlock, peerAddr: p.cachedAddr,
+    connGeneration: p.connGeneration + 1, blockIndex: 0, blockData: "stale"))
+  await tc.handlePeerEvent(PeerEvent(kind: pekRequest, peerAddr: p.cachedAddr,
+    connGeneration: p.connGeneration + 1, reqIndex: 0, reqLength: BlockSize.uint32))
+  doAssert p.inboxBlocks == 1 and p.timeline.requested == 0 and p.commands.len == 0
+  p.inboxBlocks = 0
+  await tc.handlePeerEvent(PeerEvent(kind: pekRequest, peerAddr: p.cachedAddr,
+    reqIndex: 0, reqLength: BlockSize.uint32))
+  doAssert q.worker == nil and q.uploads.len == 0 and p.commands.len == 1
+  doAssert q.stats.cacheHits == 1 and tc.uploadBudget.queuedBytes == BlockSize
+  doAssert tc.peerUploadSnapshot(p).pending[0].stage == "Queued"
+  await tc.handlePeerEvent(PeerEvent(kind: pekCancel, peerAddr: p.cachedAddr,
+    connGeneration: p.connGeneration + 1, reqIndex: 0, reqLength: BlockSize.uint32))
+  doAssert p.timeline.cancelled == 0
+  await tc.handlePeerEvent(PeerEvent(kind: pekCancel, peerAddr: p.cachedAddr,
+    reqIndex: 0, reqLength: BlockSize.uint32))
+  doAssert p.timeline.cancelled == 1 and not p.cancelUpload(0, 0, BlockSize.uint32)
+  doAssert p.commands.tryRecv().get().blockData == payload(0, BlockSize)
+  # A later hit must never jump ahead of a miss, even for the same peer.
+  tc.queueDiskRead(p, 1, 0, BlockSize)
+  tc.queueDiskRead(p, 0, 0, BlockSize)
+  doAssert q.worker != nil and q.uploads.len == 2 and p.commands.len == 0
+  doAssert q.resources.diskResourceStats().cacheMisses == 0 and q.coldReads == 0
+  unlock(tc.mtx)
+  await tc.drainDisk()
+  for i in [1, 0]:
+    let msg = p.commands.tryRecv().get()
+    doAssert msg.id == msgPiece and msg.blockData == payload(i, BlockSize)
+  let stats = q.resources.diskResourceStats()
+  doAssert stats.cacheMisses == 1 and stats.cacheHits == 2
+  doAssert q.stats.cacheMisses == 1 and q.stats.cacheHits == 2
+  doAssert tc.pieceMgr.uploaded == 0
+  tc.closeFixture()
+  return true
+
+proc testReadRetirement(dir: string): CpsFuture[bool] {.cps.} =
+  const length = 4 * BlockSize
+  let tc = fixture(dir, count = 2, length = length)
+  let q = tc.disk
+  let p = tc.source()
+  tc.restoreVerifiedPieces(@[true, true])
+  tc.state = csSeeding
+  await lock(tc.mtx)
+  for useCache in [true, false]:
+    q.resources = newDiskResources(cacheBytes = if useCache: 4 * length else: 0)
+    q.owner = q.resources.newWindowOwner()
+    let content = payload(0, BlockSize) & payload(1, BlockSize) & payload(2, BlockSize) & payload(3, BlockSize)
+    let reply = DiskRead(data: if useCache: content else: content.substr(0, BlockSize - 1))
+    tc.queueDiskRead(p, 0, 0, BlockSize)
+    q.reading = completedFuture(reply)
+    tc.retireRead()
+    doAssert q.reading == nil and reply.data.len == 0
+    doAssert q.uploads.len == 0 and p.commands.len == 1
+    let received = p.commands.tryRecv().get()
+    doAssert received.id == msgPiece and received.blockData == payload(0, BlockSize)
+    if useCache:
+      for i in 1..3:
+        tc.queueDiskRead(p, 0, i * BlockSize, BlockSize)
+      tc.issueReads()
+      doAssert q.reading == nil and q.uploads.len == 0
+      q.clearReadCache()
+      for i in 1..3:
+        let cached = p.commands.tryRecv().get()
+        doAssert cached.id == msgPiece and cached.blockData == payload(i, BlockSize)
+    doAssert q.resources.diskResourceStats().cacheBytes == 0
   unlock(tc.mtx)
   await tc.drainDisk()
   tc.closeFixture()
@@ -711,12 +796,27 @@ try:
   for queued in [true, false]:
     doAssert runCps(withTimeout(testPlaybackAdmission(directory / ("play-" & $queued), queued), 10000))
     echo "PASS: playback rejects unverified ranges and cancellation before admission, queued=", queued
+  block ownedWriteBatch:
+    let tc = fixture(directory / "partial-batch", count = 3)
+    var inputs = @[DiskInput(index: 0, data: payload(0, BlockSize)),
+                   DiskInput(index: 1, data: "short"),
+                   DiskInput(index: 2, data: payload(2, BlockSize))]
+    let writing = submitBatch(tc.storageMgr, move(inputs), tc.stopSignal)
+    let outcome = runCps(withTimeout(writing, 10000))
+    doAssert outcome.wrote == 1 and "invalid piece index or length" in outcome.failure
+    doAssert tc.storageMgr.verifyExistingFiles(tc.storageMgr.info) == @[true, false, false]
+    tc.closeFixture()
+    echo "PASS: an owned write batch stops at the first failure and reports only flushed pieces"
   doAssert runCps(withTimeout(testBatch(directory / "batch"), 10000))
   echo "PASS: overlap, checked batch, HAVE, playback, read-ahead, CANCEL and recheck"
   doAssert runCps(withTimeout(testUploadTurns(directory / "turns"), 10000))
   echo "PASS: bounded upload turns, per-peer order and cancellation during a read"
   doAssert runCps(withTimeout(testReadOverlap(directory / "read-overlap"), 10000))
   echo "PASS: ready replies drain alongside a cancellable disk miss"
+  doAssert runCps(withTimeout(testIdleCachedUpload(directory / "idle-cache"), 10000))
+  echo "PASS: idle cache hits skip the worker, stay cancellable and preserve miss order"
+  doAssert runCps(withTimeout(testReadRetirement(directory / "retire"), 10000))
+  echo "PASS: upload cache and writer own independent bytes after retiring a disk read"
   doAssert runCps(withTimeout(testUncachedRun(directory / "uncached-run"), 10000))
   echo "PASS: uncached reads coalesce actual demand without crossing gaps or stale requests"
   doAssert runCps(withTimeout(testUploadBackpressure(directory / "pressure"), 10000))

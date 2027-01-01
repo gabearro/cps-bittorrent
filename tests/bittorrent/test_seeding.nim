@@ -481,9 +481,9 @@ block scarceRanks:
     let stats = tc.seedStats
     doAssert stats.pending == 2 and stats.diskReads == 2 and not stats.diskPressure
     doAssert stats.contribution == 0
-    tc.disk.reading = newCpsFuture[string]()
+    tc.disk.reading = newCpsFuture[DiskRead]()
     doAssert tc.seedStats(100).diskPressure
-    tc.disk.reading.complete("data")
+    tc.disk.reading.complete(DiskRead(data: "data"))
     tc.disk.reading = nil
     tc.refreshUnchokes(100)
     doAssert (not rare.amChoking) == (policy == uspReciprocal)
@@ -524,7 +524,7 @@ block cancelledRead:
   let p = tc.connect(6321)
   tc.disk = newDiskQueue(0, 0)
   tc.disk.uploads.addLast(DiskUpload(peer: p, index: 3, length: 4, requestedAt: 98))
-  tc.disk.reading = newCpsFuture[string]()
+  tc.disk.reading = newCpsFuture[DiskRead]()
   doAssert tc.seedStats(100).diskPressure and tc.seedStats.pending == 1
   tc.deliver(p, PeerEvent(kind: pekCancel, reqIndex: 3, reqLength: 4))
   let cancelled = tc.seedStats(100)
@@ -536,7 +536,7 @@ block cancelledRead:
   doAssert tc.servingScarce(p, false) and tc.pendingReadPiece(p) == 2
   tc.deliver(p, PeerEvent(kind: pekDisconnected))
   doAssert tc.seedStats.diskReads == 0 and tc.seedStats.pending == 0
-  tc.disk.reading.complete("data")
+  tc.disk.reading.complete(DiskRead(data: "data"))
   tc.disk.reading = nil
   echo "PASS: cancelled disk reads and disconnected receivers clear live demand before I/O completion"
 

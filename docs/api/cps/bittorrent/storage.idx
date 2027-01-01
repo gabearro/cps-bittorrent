@@ -11,18 +11,18 @@ nim	StorageError	cps/bittorrent/storage.html#StorageError	object StorageError		1
 nim	storageVolumeId	cps/bittorrent/storage.html#storageVolumeId,string	proc storageVolumeId(path: string): string		221
 nim	newFileCacheBudget	cps/bittorrent/storage.html#newFileCacheBudget,int	proc newFileCacheBudget(limit: int): FileCacheBudget		232
 nim	newStorageManager	cps/bittorrent/storage.html#newStorageManager,TorrentInfo,string,string,FileCacheBudget,ScanWorkerPermit	proc newStorageManager(info: TorrentInfo; baseDir: string; expectedVolumeId = "";\n                  seedSource = sskNone; fileCacheBudget: FileCacheBudget = nil;\n                  scanWorker: ScanWorkerPermit = nil): StorageManager		246
-nim	closeFiles	cps/bittorrent/storage.html#closeFiles,StorageManager	proc closeFiles(sm: StorageManager)		363
-nim	selectionRevision	cps/bittorrent/storage.html#selectionRevision,StorageManager	proc selectionRevision(sm: StorageManager): uint64		376
-nim	allocatedForSelection	cps/bittorrent/storage.html#allocatedForSelection,StorageManager,seq[bool],string,uint64	proc allocatedForSelection(sm: StorageManager; selected: seq[bool];\n                      expectedVolumeId: string; deviceId: uint64 = 0): int64		385
-nim	allocatedWantedBytes	cps/bittorrent/storage.html#allocatedWantedBytes,StorageManager	proc allocatedWantedBytes(sm: StorageManager): int64		415
-nim	writePiece	cps/bittorrent/storage.html#writePiece,StorageManager,int,string	proc writePiece(sm: StorageManager; pieceIdx: int; data: string; flush = true)		923
-nim	readBlock	cps/bittorrent/storage.html#readBlock,StorageManager,int,int,int	proc readBlock(sm: StorageManager; pieceIdx: int; offset: int; length: int): string		944
-nim	readPiece	cps/bittorrent/storage.html#readPiece,StorageManager,int,int	proc readPiece(sm: StorageManager; pieceIdx: int; length: int): string		959
-nim	verificationProgress	cps/bittorrent/storage.html#verificationProgress,StorageManager	proc verificationProgress(sm: StorageManager): tuple[checked, total: int]		963
-nim	resumeStats	cps/bittorrent/storage.html#resumeStats,StorageManager	proc resumeStats(sm: StorageManager): ResumeStats		970
-nim	updateSelection	cps/bittorrent/storage.html#updateSelection,StorageManager,seq[bool],seq[bool],proc)	proc updateSelection(sm: StorageManager; selected, verified: seq[bool];\n                cancelled: proc (): bool {.gcsafe.} = nil): seq[int]		1008
-nim	openFiles	cps/bittorrent/storage.html#openFiles,StorageManager,proc),seq[bool]	proc openFiles(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil;\n          selected: seq[bool] = @[])		1256
-nim	openAndVerify	cps/bittorrent/storage.html#openAndVerify,StorageManager,string,seq[bool],proc)	proc openAndVerify(sm: StorageManager; resumeDir = ""; selected: seq[bool] = @[];\n              cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]		1269
-nim	closeWithResume	cps/bittorrent/storage.html#closeWithResume,StorageManager,seq[byte]	proc closeWithResume(sm: StorageManager; verified: seq[byte])		1306
-nim	verifyExistingFiles	cps/bittorrent/storage.html#verifyExistingFiles,StorageManager,TorrentInfo,proc)	proc verifyExistingFiles(sm: StorageManager; info: TorrentInfo;\n                    cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]		1336
-nim	inspectStoredPieces	cps/bittorrent/storage.html#inspectStoredPieces,StorageManager,proc)	proc inspectStoredPieces(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil): seq[\n    bool]		1348
+nim	closeFiles	cps/bittorrent/storage.html#closeFiles,StorageManager	proc closeFiles(sm: StorageManager)		364
+nim	selectionRevision	cps/bittorrent/storage.html#selectionRevision,StorageManager	proc selectionRevision(sm: StorageManager): uint64		377
+nim	allocatedForSelection	cps/bittorrent/storage.html#allocatedForSelection,StorageManager,seq[bool],string,uint64	proc allocatedForSelection(sm: StorageManager; selected: seq[bool];\n                      expectedVolumeId: string; deviceId: uint64 = 0): int64		386
+nim	allocatedWantedBytes	cps/bittorrent/storage.html#allocatedWantedBytes,StorageManager	proc allocatedWantedBytes(sm: StorageManager): int64		417
+nim	writePiece	cps/bittorrent/storage.html#writePiece,StorageManager,int,string	proc writePiece(sm: StorageManager; pieceIdx: int; data: string; flush = true)		925
+nim	readBlock	cps/bittorrent/storage.html#readBlock,StorageManager,int,int,int	proc readBlock(sm: StorageManager; pieceIdx: int; offset: int; length: int): string		946
+nim	readPiece	cps/bittorrent/storage.html#readPiece,StorageManager,int,int	proc readPiece(sm: StorageManager; pieceIdx: int; length: int): string		961
+nim	verificationProgress	cps/bittorrent/storage.html#verificationProgress,StorageManager	proc verificationProgress(sm: StorageManager): tuple[checked, total: int]		965
+nim	resumeStats	cps/bittorrent/storage.html#resumeStats,StorageManager	proc resumeStats(sm: StorageManager): ResumeStats		972
+nim	updateSelection	cps/bittorrent/storage.html#updateSelection,StorageManager,seq[bool],seq[bool],proc)	proc updateSelection(sm: StorageManager; selected, verified: seq[bool];\n                cancelled: proc (): bool {.gcsafe.} = nil): seq[int]		1010
+nim	openFiles	cps/bittorrent/storage.html#openFiles,StorageManager,proc),seq[bool]	proc openFiles(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil;\n          selected: seq[bool] = @[])		1259
+nim	openAndVerify	cps/bittorrent/storage.html#openAndVerify,StorageManager,string,seq[bool],proc)	proc openAndVerify(sm: StorageManager; resumeDir = ""; selected: seq[bool] = @[];\n              cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]		1272
+nim	closeWithResume	cps/bittorrent/storage.html#closeWithResume,StorageManager,seq[byte]	proc closeWithResume(sm: StorageManager; verified: seq[byte])		1309
+nim	verifyExistingFiles	cps/bittorrent/storage.html#verifyExistingFiles,StorageManager,TorrentInfo,proc)	proc verifyExistingFiles(sm: StorageManager; info: TorrentInfo;\n                    cancelled: proc (): bool {.gcsafe.} = nil): seq[bool]		1339
+nim	inspectStoredPieces	cps/bittorrent/storage.html#inspectStoredPieces,StorageManager,proc)	proc inspectStoredPieces(sm: StorageManager; cancelled: proc (): bool {.gcsafe.} = nil): seq[\n    bool]		1351

@@ -68,6 +68,23 @@ block: # routing table - add and find
   assert firstDist < secondDist or firstDist == secondDist, "sorted by distance"
   echo "PASS: routing table - add and find"
 
+block: # Keep only winning endpoints, in XOR order, with independent storage.
+  var rt: RoutingTable
+  for b in 0 ..< 4:
+    rt.buckets.add(Bucket())
+    for i in 0 ..< K:
+      var id: NodeId
+      id[0] = byte(4 * K - (b * K + i))
+      rt.buckets[b].nodes.add(DhtNode(id: id, ip: "192.0.2." & $id[0], port: 6881))
+  doAssert rt.findClosest(default(NodeId), 0).len == 0
+  doAssert rt.findClosest(default(NodeId), high(int)).len == 4 * K
+  let nearest = rt.findClosest(default(NodeId), K)
+  doAssert nearest.len == K and rt.totalNodes() == 4 * K
+  rt.buckets.setLen(0)
+  for i, node in nearest:
+    doAssert node.id[0].int == i + 1 and node.ip == "192.0.2." & $(i + 1)
+  echo "PASS: nearest DHT endpoints retain order and ownership after route eviction"
+
 block: # BEP 5 referrals must be both responsive and recently active.
   const now = 4000.0
   proc id(n: int): NodeId = result[0] = byte(n)

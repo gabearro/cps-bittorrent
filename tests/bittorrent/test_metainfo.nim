@@ -255,6 +255,28 @@ proc rejectBoth(raw, detail: string) =
     except MetainfoError as err:
       doAssert detail in err.msg, err.msg
 
+block testOwnedInfoFields:
+  # Retain exact wire order and binary strings independently of the decoded
+  # layout, including when a caller mutates or drops its input buffer.
+  let hashes = repeat("\0\xff", 20 * 1024)
+  let raw = "d6:pieces" & $hashes.len & ":" & hashes &
+    "4:name4:demo12:piece lengthi4e6:lengthi8192ee"
+  var wire = "d4:info" & raw & "e"
+  var meta = parseTorrent(wire)
+  wire[7] = '!'
+  doAssert meta.rawInfoDict == raw and meta.info.pieces == hashes
+  doAssert meta.info.infoHash == sha1(raw) and meta.info.pieceCount == 2048
+  let magnet = parseRawInfoDict(meta.rawInfoDict, meta.info.infoHash)
+  meta.info.pieces[0] = '!'
+  meta.info.name[0] = '!'
+  doAssert meta.rawInfoDict == raw and meta.info.files[0].path == "demo"
+  doAssert magnet.pieces == hashes and magnet.name == "demo"
+  for key in ["name", "pieces"]:
+    let malformed = layout(4, newString(20), 4)
+    malformed[key] = bInt(4)
+    rejectBoth(encode(malformed), "missing '" & key & "' in info dict")
+  echo "PASS: owned metadata preserves exact wire bytes and independent decoded strings"
+
 block testFileGeometry:
   # Files "abc", "", and "def" share a piece across two file boundaries.
   var hashes = ""

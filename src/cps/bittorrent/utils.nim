@@ -107,8 +107,10 @@ proc unmapIpv4*(ip: string): string =
 
 proc parseIpv6Words*(ip: string): array[8, uint16] =
   ## Parse eight network-order groups, including embedded IPv4 and brackets.
-  let raw = if ip.len >= 2 and ip[0] == '[' and ip[^1] == ']': ip[1 .. ^2] else: ip
-  let address = parseIpAddress(raw)
+  let address = if ip.len >= 2 and ip[0] == '[' and ip[^1] == ']':
+                  parseIpAddress(ip[1 .. ^2])
+                else:
+                  parseIpAddress(ip)
   if address.family != IpAddressFamily.IPv6:
     raise newException(ValueError, "expected an IPv6 address")
   for i in 0 ..< 8:
@@ -193,17 +195,11 @@ proc decodeCompactPeers*(data: string): seq[CompactPeer] =
     let port = (uint16(data[offset+4].byte) shl 8) or uint16(data[offset+5].byte)
     result.add((ip, port))
 
+include "./private/compact_encoding.nim.inc"
+
 proc encodeCompactPeers*(peers: seq[CompactPeer]): string =
   ## Encode peers in compact format (6 bytes per IPv4 peer).
-  result = newStringOfCap(peers.len * 6)
-  for peer in peers:
-    let parts = peer.ip.split('.')
-    if parts.len != 4:
-      continue
-    for p in parts:
-      result.add(char(parseInt(p).byte))
-    result.add(char((peer.port shr 8).byte))
-    result.add(char((peer.port and 0xFF).byte))
+  packCompactPeers(peers)
 
 proc decodeCompactPeers6*(data: string): seq[CompactPeer] =
   ## Decode compact IPv6 peer format (18 bytes per peer: 16 IP + 2 port).
@@ -226,14 +222,7 @@ proc decodeCompactPeers6*(data: string): seq[CompactPeer] =
 
 proc encodeCompactPeers6*(peers: seq[CompactPeer]): string =
   ## Encode peers in compact IPv6 format (18 bytes per peer).
-  result = newStringOfCap(peers.len * 18)
-  for peer in peers:
-    let words = parseIpv6Words(peer.ip)
-    for w in words:
-      result.add(char((w shr 8) and 0xFF))
-      result.add(char(w and 0xFF))
-    result.add(char((peer.port shr 8).byte))
-    result.add(char((peer.port and 0xFF).byte))
+  packCompactPeers6(peers)
 
 # ============================================================
 # Hex encoding/decoding

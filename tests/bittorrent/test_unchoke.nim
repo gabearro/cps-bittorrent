@@ -45,21 +45,27 @@ proc revokeReads(fast, submitted, cancelFirst: bool): CpsVoidFuture {.cps.} =
   tc.restoreVerifiedPieces(@[true, true])
   let q = newDiskQueue(0, 1)
   tc.disk = q
-  q.cacheWindow(ReadWindow(index: 0, data: "abcd"))
-  q.cacheWindow(ReadWindow(index: 1, data: "wxyz"))
   a.peerSupportsFastExt = fast
   if fast: a.outboundAllowedFast = @[1'u32]
   await tc.event(a, pekInterested)
   tc.refreshUnchokes(100)
   await tc.event(b, pekInterested)
   doAssert a.messages() == @[msgUnchoke]
-  await a.sendPieceBlock(0, 3, "d")
   await lock(tc.mtx)
   try:
+    # One cache hit is already owned by the writer before CHOKE. Force the
+    # other requests to wait on disk so rotation exercises both lifetimes.
+    q.cacheWindow(ReadWindow(index: 0, data: "abcd"))
+    tc.queueDiskRead(a, 0, 3, 1)
+    doAssert q.worker == nil and a.commands.len == 1
+    q.clearReadCache()
     for i in 0 .. 2:
       tc.queueDiskRead(a, 0, i, 1)
       if fast: tc.queueDiskRead(a, 1, i, 1)
-    if submitted: q.reading = completedFuture("abcd")
+    doAssert q.uploads.len == 3 + 3 * ord(fast)
+    q.cacheWindow(ReadWindow(index: 0, data: "abcd"))
+    q.cacheWindow(ReadWindow(index: 1, data: "wxyz"))
+    if submitted: q.reading = completedFuture(DiskRead(data: "abcd"))
     if cancelFirst: doAssert tc.cancelQueuedRead(a, 0, 0, 1)
     tc.refreshUnchokes(110)
     doAssert a.amChoking and not b.amChoking

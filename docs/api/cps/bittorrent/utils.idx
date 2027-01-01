@@ -7,25 +7,25 @@ nim	parseIpv4	cps/bittorrent/utils.html#parseIpv4,string	proc parseIpv4(ip: stri
 nim	ipv4ToString	cps/bittorrent/utils.html#ipv4ToString,array[,byte]	proc ipv4ToString(b: array[4, byte]): string		83
 nim	unmapIpv4	cps/bittorrent/utils.html#unmapIpv4,string	proc unmapIpv4(ip: string): string		87
 nim	parseIpv6Words	cps/bittorrent/utils.html#parseIpv6Words,string	proc parseIpv6Words(ip: string): array[8, uint16]		108
-nim	canonicalizeIpv6	cps/bittorrent/utils.html#canonicalizeIpv6,string	proc canonicalizeIpv6(ip: string): string		117
-nim	isIpv6	cps/bittorrent/utils.html#isIpv6,string	proc isIpv6(ip: string): bool		173
-nim	CompactPeer	cps/bittorrent/utils.html#CompactPeer	tuple CompactPeer		181
-nim	decodeCompactPeers	cps/bittorrent/utils.html#decodeCompactPeers,string	proc decodeCompactPeers(data: string): seq[CompactPeer]		183
-nim	encodeCompactPeers	cps/bittorrent/utils.html#encodeCompactPeers,seq[CompactPeer]	proc encodeCompactPeers(peers: seq[CompactPeer]): string		196
-nim	decodeCompactPeers6	cps/bittorrent/utils.html#decodeCompactPeers6,string	proc decodeCompactPeers6(data: string): seq[CompactPeer]		208
-nim	encodeCompactPeers6	cps/bittorrent/utils.html#encodeCompactPeers6,seq[CompactPeer]	proc encodeCompactPeers6(peers: seq[CompactPeer]): string		227
-nim	hexDigitToInt	cps/bittorrent/utils.html#hexDigitToInt,char	proc hexDigitToInt(c: char): int		242
-nim	hexToBytes	cps/bittorrent/utils.html#hexToBytes,string	proc hexToBytes(hex: string): seq[byte]		250
-nim	bytesToHex	cps/bittorrent/utils.html#bytesToHex,openArray[byte]	proc bytesToHex(data: openArray[byte]): string		256
-nim	percentDecode	cps/bittorrent/utils.html#percentDecode,string	proc percentDecode(s: string): string		264
-nim	writeUint32BE	cps/bittorrent/utils.html#writeUint32BE,string,uint32	proc writeUint32BE(s: var string; v: uint32)		282
-nim	readUint32BE	cps/bittorrent/utils.html#readUint32BE,string,int	proc readUint32BE(data: string; offset: int): uint32		289
-nim	readUint16BE	cps/bittorrent/utils.html#readUint16BE,string,int	proc readUint16BE(data: string; offset: int): uint16		296
-nim	writeUint16BE	cps/bittorrent/utils.html#writeUint16BE,string,uint16	proc writeUint16BE(s: var string; v: uint16)		300
-nim	writeUint64BE	cps/bittorrent/utils.html#writeUint64BE,string,uint64	proc writeUint64BE(s: var string; v: uint64)		305
-nim	readUint64BE	cps/bittorrent/utils.html#readUint64BE,string,int	proc readUint64BE(data: string; offset: int): uint64		316
-nim	writeInt32BE	cps/bittorrent/utils.html#writeInt32BE,string,int32	proc writeInt32BE(s: var string; v: int32)		321
-nim	readInt32BE	cps/bittorrent/utils.html#readInt32BE,string,int	proc readInt32BE(data: string; offset: int): int32		325
-nim	countBitsSet	cps/bittorrent/utils.html#countBitsSet,openArray[byte],int	proc countBitsSet(bitfield: openArray[byte]; totalBits: int): int		333
-nim	safeParseInt	cps/bittorrent/utils.html#safeParseInt,string,int	proc safeParseInt(s: string; default: int = 0): int		348
-nim	safeParseUint16	cps/bittorrent/utils.html#safeParseUint16,string,uint16	proc safeParseUint16(s: string; default: uint16 = 0): uint16		355
+nim	canonicalizeIpv6	cps/bittorrent/utils.html#canonicalizeIpv6,string	proc canonicalizeIpv6(ip: string): string		119
+nim	isIpv6	cps/bittorrent/utils.html#isIpv6,string	proc isIpv6(ip: string): bool		175
+nim	CompactPeer	cps/bittorrent/utils.html#CompactPeer	tuple CompactPeer		183
+nim	decodeCompactPeers	cps/bittorrent/utils.html#decodeCompactPeers,string	proc decodeCompactPeers(data: string): seq[CompactPeer]		185
+nim	encodeCompactPeers	cps/bittorrent/utils.html#encodeCompactPeers,seq[CompactPeer]	proc encodeCompactPeers(peers: seq[CompactPeer]): string		200
+nim	decodeCompactPeers6	cps/bittorrent/utils.html#decodeCompactPeers6,string	proc decodeCompactPeers6(data: string): seq[CompactPeer]		204
+nim	encodeCompactPeers6	cps/bittorrent/utils.html#encodeCompactPeers6,seq[CompactPeer]	proc encodeCompactPeers6(peers: seq[CompactPeer]): string		223
+nim	hexDigitToInt	cps/bittorrent/utils.html#hexDigitToInt,char	proc hexDigitToInt(c: char): int		231
+nim	hexToBytes	cps/bittorrent/utils.html#hexToBytes,string	proc hexToBytes(hex: string): seq[byte]		239
+nim	bytesToHex	cps/bittorrent/utils.html#bytesToHex,openArray[byte]	proc bytesToHex(data: openArray[byte]): string		245
+nim	percentDecode	cps/bittorrent/utils.html#percentDecode,string	proc percentDecode(s: string): string		253
+nim	writeUint32BE	cps/bittorrent/utils.html#writeUint32BE,string,uint32	proc writeUint32BE(s: var string; v: uint32)		271
+nim	readUint32BE	cps/bittorrent/utils.html#readUint32BE,string,int	proc readUint32BE(data: string; offset: int): uint32		278
+nim	readUint16BE	cps/bittorrent/utils.html#readUint16BE,string,int	proc readUint16BE(data: string; offset: int): uint16		285
+nim	writeUint16BE	cps/bittorrent/utils.html#writeUint16BE,string,uint16	proc writeUint16BE(s: var string; v: uint16)		289
+nim	writeUint64BE	cps/bittorrent/utils.html#writeUint64BE,string,uint64	proc writeUint64BE(s: var string; v: uint64)		294
+nim	readUint64BE	cps/bittorrent/utils.html#readUint64BE,string,int	proc readUint64BE(data: string; offset: int): uint64		305
+nim	writeInt32BE	cps/bittorrent/utils.html#writeInt32BE,string,int32	proc writeInt32BE(s: var string; v: int32)		310
+nim	readInt32BE	cps/bittorrent/utils.html#readInt32BE,string,int	proc readInt32BE(data: string; offset: int): int32		314
+nim	countBitsSet	cps/bittorrent/utils.html#countBitsSet,openArray[byte],int	proc countBitsSet(bitfield: openArray[byte]; totalBits: int): int		322
+nim	safeParseInt	cps/bittorrent/utils.html#safeParseInt,string,int	proc safeParseInt(s: string; default: int = 0): int		337
+nim	safeParseUint16	cps/bittorrent/utils.html#safeParseUint16,string,uint16	proc safeParseUint16(s: string; default: uint16 = 0): uint16		344

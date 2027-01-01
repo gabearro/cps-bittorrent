@@ -137,9 +137,7 @@ proc seedStats*(client: TorrentClient, now = epochTime()): SeedStats =
   let total = client.pieceMgr.totalPieces
   var copies: HashSet[array[20, byte]]
   var demand = 0
-  for key in client.peerKeysCached:
-    let p {.cursor.} = client.peers.getOrDefault(key)
-    if p == nil or p.state != psActive: continue
+  for p in client.activePeersLocked:
     inc result.connected
     if p.inbound: inc result.incoming
     # Keep connection totals aligned with the rate sample until the

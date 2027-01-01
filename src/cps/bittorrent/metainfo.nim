@@ -245,16 +245,17 @@ proc validatePayloadPaths*(files: openArray[FileEntry], ignoreCase = false,
   if files.len < 2: return
   var nodes: Table[(int, string), int]
   for file in files:
-    let path = if forStorage or ignoreCase: payloadPathKey(file.path, ignoreCase)
-               else: file.path
+    let normalized = if forStorage or ignoreCase: payloadPathKey(file.path, ignoreCase)
+                     else: ""
+    let path {.cursor.} = if forStorage or ignoreCase: normalized else: file.path
     var parent, start: int
     while true:
       let slash = path.find('/', start)
       if slash < 0:
-        if nodes.hasKeyOrPut((parent, path[start .. ^1]), -1):
+        if nodes.hasKeyOrPut((parent, path.substr(start)), -1):
           raise newException(MetainfoError, "duplicate payload path or folder: " & file.path)
         break
-      parent = nodes.mgetOrPut((parent, path[start ..< slash]), nodes.len + 1)
+      parent = nodes.mgetOrPut((parent, path.substr(start, slash - 1)), nodes.len + 1)
       if parent < 0:
         raise newException(MetainfoError, "payload file used as folder: " & file.path)
       start = slash + 1
@@ -281,8 +282,16 @@ proc checkedAdd(total: var int64, length: int64) =
     raise newException(MetainfoError, "total file length exceeds the int64 range")
   total += length
 
+proc takeInfoString(infoNode: BencodeValue, key: string): string =
+  # Both parsing entry points own a fresh decode tree. The original bytes
+  # used for hashing and BEP 9 are separate from these decoded fields.
+  let field = infoNode.getOrDefault(key)
+  if field == nil or field.kind != bkStr:
+    raise newException(MetainfoError, "missing '" & key & "' in info dict")
+  move(field.strVal)
+
 proc parseV1(infoNode: BencodeValue, info: var TorrentInfo) =
-  info.pieces = infoNode.requireStr("pieces", "info dict")
+  info.pieces = infoNode.takeInfoString("pieces")
   if info.pieces.len mod 20 != 0:
     raise newException(MetainfoError, "pieces length not multiple of 20")
   let filesNode = infoNode.getOrDefault("files")
@@ -491,7 +500,7 @@ proc parseInfoFields(infoNode: BencodeValue, raw: string, info: var TorrentInfo)
     if version != 2:
       raise newException(MetainfoError, "unsupported torrent meta version " & $version)
     info.metaVersion = 2
-  info.name = infoNode.requireStr("name", "info dict")
+  info.name = infoNode.takeInfoString("name")
   # The client joins this component onto the selected download directory
   # before storage validates any per-file relative paths.
   validateComponent(info.name)
@@ -530,7 +539,7 @@ proc parseAnnounceTiers(root: BencodeValue): seq[seq[string]] =
 proc parseTorrent*(data: string): TorrentMetainfo =
   ## Parse a .torrent file from raw bytes.
   try:
-    let parsed = decodeMetainfo(data)
+    var parsed = decodeMetainfo(data)
     let root = parsed.value
     if root.kind != bkDict:
       raise newException(MetainfoError, "torrent root is not a dictionary")
@@ -543,8 +552,8 @@ proc parseTorrent*(data: string): TorrentMetainfo =
 
     let infoNode = root.requireDict("info", "torrent")
 
-    result.rawInfoDict = parsed.rawInfo
-    parseInfoFields(infoNode, parsed.rawInfo, result.info)
+    result.rawInfoDict = move(parsed.rawInfo)
+    parseInfoFields(infoNode, result.rawInfoDict, result.info)
     if result.info.metaVersion == 2:
       let layers = root.requireDict("piece layers", "torrent")
       for key, layer in layers.dictVal:

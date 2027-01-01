@@ -1271,7 +1271,7 @@ proc accountUpload(peer: PeerConn, bytes: int) {.inline.} =
   if peer.uploadAccount != nil:
     peer.uploadAccount.uploaded += bytes
 
-proc sendMessage(peer: PeerConn, msg: PeerMessage): CpsVoidFuture {.cps.} =
+proc sendMessage(peer: PeerConn, msg: sink PeerMessage): CpsVoidFuture {.cps.} =
   var data: string
   var sendingBlock = false
   if msg.id == msgPiece:
@@ -1312,20 +1312,41 @@ proc readFramePrefix(peer: PeerConn): CpsFuture[string] {.inline.} =
   when declared(readExactOrEof): peer.reader.readExactOrEof(4)
   else: peer.reader.readExact(4)
 
+proc peekFrameWord(reader: BufferedReader, offset: int): uint32 {.inline.} =
+  (reader.bufferedChar(offset).uint32 shl 24) or (reader.bufferedChar(offset+1).uint32 shl 16) or
+    (reader.bufferedChar(offset+2).uint32 shl 8) or reader.bufferedChar(offset+3).uint32
+
 proc publishPartial(peer: PeerConn, length: int) =
-  # Only the read loop may inspect the mutable BufferedReader. Publish a
-  # scalar snapshot, never a pointer into storage being filled or compacted.
+  # Publish a scalar snapshot only. The reader may compact between fills.
   let reader = peer.reader
   if reader.available <= 9 or reader.bufferedChar(0).byte != msgPiece.byte: return
-  template field(offset: int): int =
-    (reader.bufferedChar(offset).int shl 24) or (reader.bufferedChar(offset + 1).int shl 16) or
-    (reader.bufferedChar(offset + 2).int shl 8) or reader.bufferedChar(offset + 3).int
   withSpinLock(peer.uploadLock):
-    peer.partialFrame = (field(1), field(5), length - 9, reader.available - 9)
+    peer.partialFrame = (reader.peekFrameWord(1).int, reader.peekFrameWord(5).int,
+                         length - 9, reader.available - 9)
 
-proc receiveStreamingFrame(peer: PeerConn, size: int): CpsFuture[string] {.cps.} =
-  # Preserve the normal read size and single extraction. Only report
-  # progress while a fragmented PIECE frame waits for the next fill.
+type ReceivedFrame = ref object
+  isKeepAlive, atEnd: bool
+  msg: PeerMessage
+
+proc takeFrame(reader: BufferedReader, size: int): PeerMessage =
+  # The entire body is buffered. Only the payload outlives this read.
+  assert size > 0 and size <= reader.available
+  if size >= 9 and reader.bufferedChar(0).byte == msgPiece.byte:
+    let length = size - 9
+    when declared(newStringUninit):
+      var payload = newStringUninit(length)
+    else:
+      var payload = newString(length)
+    if length > 0:
+      copyMem(addr payload[0], addr reader.bufferData()[9], length)
+    result = PeerMessage(id: msgPiece, blockIndex: reader.peekFrameWord(1),
+      blockBegin: reader.peekFrameWord(5), blockData: move(payload))
+    reader.consumeBuffered(size)
+  else:
+    let body = reader.readExact(size)
+    result = decodeMessage(body.readBorrowed())
+
+proc receiveStreamingFrame(peer: PeerConn, size: int): CpsFuture[bool] {.cps.} =
   try:
     while peer.reader.available < size:
       peer.publishPartial(size)
@@ -1334,19 +1355,24 @@ proc receiveStreamingFrame(peer: PeerConn, size: int): CpsFuture[string] {.cps.}
   finally:
     withSpinLock(peer.uploadLock):
       peer.partialFrame.received = 0
-  return await peer.reader.readExact(size)
+  return peer.reader.available >= size
 
-proc receiveFrame(peer: PeerConn, size: int): CpsFuture[string] {.inline.} =
-  if size in 10..(BlockSize + 9) and peer.streamProgress.load(moRelaxed) and
-      peer.reader.available < size:
-    return peer.receiveStreamingFrame(size)
-  peer.reader.readExact(size)
-
-proc readMessage(peer: PeerConn): CpsFuture[tuple[isKeepAlive, atEnd: bool, msg: PeerMessage]] {.cps.} =
-  ## Do not reserve a block while an idle peer has not even sent a header.
-  let lenData = await peer.readFramePrefix()
-  if lenData.len == 0: return (false, true, default(PeerMessage))
-  let msgLen = readUint32BE(lenData, 0)
+proc readMessage(peer: PeerConn, frame: ReceivedFrame = nil): CpsFuture[ReceivedFrame] {.cps.} =
+  # A value returned through a future would copy each PIECE again. The
+  # reader owns one slot and moves the message out before the next fill.
+  let current = if frame == nil: ReceivedFrame() else: frame
+  current.isKeepAlive = false
+  current.atEnd = false
+  var msgLen: uint32
+  if peer.reader.available >= 4:
+    msgLen = peer.reader.peekFrameWord(0)
+    peer.reader.consumeBuffered(4)
+  else:
+    let lenData = await peer.readFramePrefix()
+    if lenData.len == 0:
+      current.atEnd = true
+      return current
+    msgLen = readUint32BE(lenData, 0)
   let limited = peer.bandwidthLimiter.isLimited(Download)
   if limited:
     let header = peer.beginCharge(4, Download)
@@ -1358,32 +1384,51 @@ proc readMessage(peer: PeerConn): CpsFuture[tuple[isKeepAlive, atEnd: bool, msg:
 
   if msgLen == 0:
     peer.trackWireDownload(4)
-    return (true, false, keepAliveMsg())
+    current.isKeepAlive = true
+    current.msg = keepAliveMsg()
+    return current
 
   if msgLen > MaxMessageSize.uint32:
     raise newException(AsyncIoError, "message too large: " & $msgLen)
 
+  # Normal PIECE and control frames need just one charge and one fill.
+  let length = msgLen.int
+  if length <= ReadQuantum:
+    let ticket = if limited: peer.beginCharge(length, Download) else: nil
+    if ticket != nil: await peer.localReadWait(ticket.waitForBudget())
+    if limited and peer.state == psDisconnected:
+      raise newException(AsyncIoError, "peer closed during throttled read")
+    if peer.reader.available < length:
+      let filling = if length in 10..(BlockSize+9) and peer.streamProgress.load(moRelaxed):
+                      peer.receiveStreamingFrame(length)
+                    else: peer.reader.ensureBuffered(length)
+      let enough = await filling
+      if not enough:
+        raise newException(ConnectionClosedError, "Connection closed before receiving all data (got " &
+          $peer.reader.available & " of " & $length & " bytes)")
+    if ticket != nil: peer.finishCharge(Download)
+    peer.trackWireDownload(4 + length)
+    current.msg = peer.reader.takeFrame(length)
+    return current
+
+  # Large bitfields and extension frames must not monopolize a limiter.
   var payload = ""
   if not limited:
-    payload = await peer.receiveFrame(msgLen.int)
+    payload = await peer.reader.readExact(length)
   else:
-    # Split large bitfields and extension frames so a single long message
-    # cannot monopolize the shared limiter. Normal blocks need one slice.
-    if msgLen.int > ReadQuantum: payload = newStringOfCap(msgLen.int)
-    while payload.len < msgLen.int:
-      let amount = min(ReadQuantum, msgLen.int - payload.len)
+    payload = newStringOfCap(length)
+    while payload.len < length:
+      let amount = min(ReadQuantum, length - payload.len)
       let ticket = peer.beginCharge(amount, Download)
       if ticket != nil: await peer.localReadWait(ticket.waitForBudget())
       if peer.state == psDisconnected:
         raise newException(AsyncIoError, "peer closed during throttled read")
-      let receiving = if amount == msgLen.int: peer.receiveFrame(amount)
-                      else: peer.reader.readExact(amount)
-      var chunk = await receiving
+      let chunk = await peer.reader.readExact(amount)
       if ticket != nil: peer.finishCharge(Download)
-      if amount == msgLen.int: payload = move(chunk)
-      else: payload.add(chunk)
-  peer.trackWireDownload(4 + msgLen.int)
-  return (false, false, decodeMessage(payload))
+      payload.add(chunk)
+  peer.trackWireDownload(4 + length)
+  current.msg = decodeMessage(payload)
+  return current
 
 proc checkDialOpen(peer: PeerConn) {.inline.} =
   # A simultaneous-open replacement retires just this dial. The shared
@@ -1487,11 +1532,12 @@ proc performHandshake(peer: PeerConn, retryTransport: bool = false,
 
 proc readLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
   ## Read messages from peer until disconnected.
+  let slot = ReceivedFrame()
   while peer.state == psActive:
     # readWaited also tracks inbox stalls. Only grants for the frame being
     # decoded can contribute between here and the next emitEvent.
     let beforeFrame = peer.readWaited
-    var readResult = await peer.readMessage()
+    let readResult = await peer.readMessage(slot)
     if readResult.atEnd:
       if peer.state == psActive and peer.closeReason.len == 0 and
           not peer.closedByPolicy and not peer.slotRotated:
@@ -1695,6 +1741,14 @@ proc collectUploads(peer: PeerConn, first: PeerMessage, uploads: var Deque[PeerM
     result.appendMessage(uploads.peekFirst())
     discard uploads.popFirst()
 
+proc takeBuffered(peer: PeerConn, msg: var PeerMessage): bool {.inline.} =
+  # A buffered command can transfer its payload directly. Awaiting a recv
+  # future copies the payload to preserve it for other readers.
+  var item = peer.commands.tryRecv()
+  if item.isNone: return false
+  msg = move(item.get)
+  true
+
 proc writeLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
   ## One stream writer. Preserve the order of both directions' requests.
   var pending: Option[PeerMessage]
@@ -1706,10 +1760,11 @@ proc writeLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
     elif pending.isSome:
       msg = takePending(pending)
     else:
-      try:
-        msg = await peer.commands.recv()
-      except ChannelClosed:
-        break
+      if not peer.takeBuffered(msg):
+        try:
+          msg = await peer.commands.recv()
+        except ChannelClosed:
+          break
       # On the single-threaded executor a channel handoff can run the
       # writer inline, before the producer enqueues the rest of the batch.
       # Yield once only for a known burst with no buffered successor.
@@ -1750,7 +1805,7 @@ proc writeLoop(peer: PeerConn): CpsVoidFuture {.cps.} =
       peer.trackWireUpload(burst.len)
     # Never take another burst before servicing the head upload.
     if burst.len == 0 or (msg.id == msgPiece and peer.state == psActive):
-      await peer.sendMessage(msg)
+      await peer.sendMessage(move(msg))
 
 proc heartbeatSignal(peer: PeerConn): CpsVoidFuture =
   result = newCpsVoidFuture()

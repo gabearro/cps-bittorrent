@@ -276,7 +276,8 @@ proc newStorageManager*(info: TorrentInfo, baseDir: string,
     result.scanWorker = scanWorker
   var offset: int64 = 0
   var roots: HashSet[string]
-  for i, fe in info.files:
+  for i in 0 ..< info.files.len:
+    let fe {.cursor.} = info.files[i]
     result.fileStarts[i] = offset
     offset += fe.length + fe.padLength
     # Avoid a collision even on a case-insensitive disk or when the torrent
@@ -399,7 +400,8 @@ proc allocatedForSelection*(sm: StorageManager, selected: seq[bool], expectedVol
             return 0
         except StorageError:
           return 0
-    for i, file in sm.info.files:
+    for i in 0 ..< sm.info.files.len:
+      let file {.cursor.} = sm.info.files[i]
       if file.length <= 0 or not selected.selectedFile(i): continue
       validatePath(file.path)
       var status: Stat
@@ -1037,14 +1039,15 @@ proc updateSelection*(sm: StorageManager, selected, verified: seq[bool],
   var scan: ScanSnapshot
   var retainedParts: seq[int]
   var lastChecked = -1
-  for i, file in sm.info.files:
+  for i in 0 ..< sm.info.files.len:
     if sm.selected.selectedFile(i) or not selected.selectedFile(i): continue
     if cancelled != nil and cancelled(): return @[]
-    if file.length == 0:
+    let length = sm.info.files[i].length
+    if length == 0:
       sm.ensureFile(i)
     elif verified.len > 0:
       let first = sm.fileStarts[i] div sm.info.pieceLength
-      let last = (sm.fileStarts[i] + file.length - 1) div sm.info.pieceLength
+      let last = (sm.fileStarts[i] + length - 1) div sm.info.pieceLength
       # Files are ordered, so only their boundary piece can overlap.
       for piece in max(lastChecked + 1, first.int) .. last.int:
         if cancelled != nil and cancelled(): return @[]
@@ -1155,8 +1158,8 @@ proc scanAttempt(sm: StorageManager, info: TorrentInfo,
   sm.loadParts()
   if not readOnly:
     # These files have no piece to verify or redownload after deletion.
-    for i, file in sm.info.files:
-      if file.length == 0 and sm.selected.selectedFile(i):
+    for i in 0 ..< sm.info.files.len:
+      if sm.info.files[i].length == 0 and sm.selected.selectedFile(i):
         if cancelled != nil and cancelled(): return @[]
         sm.ensureFile(i)
   let numPieces = info.pieceCount
@@ -1199,9 +1202,9 @@ proc scanAttempt(sm: StorageManager, info: TorrentInfo,
         sm.resume.remember(i, if result[i]: Present else: Missing)
   when defined(macosx): sm.checkVolume()
   if scan != nil:
-    for i, file in info.files:
+    for i in 0 ..< info.files.len:
       if cancelled != nil and cancelled(): return @[]
-      if not scan.unchanged(file, i):
+      if not scan.unchanged(info.files[i], i):
         changed = true
         return @[]
     # A verified shared piece can still depend on a skipped-file fragment.

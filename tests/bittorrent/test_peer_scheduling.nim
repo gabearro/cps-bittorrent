@@ -200,6 +200,15 @@ block cachedRefills:
   pm.markBlockRequested(0, 0)
   pm.resetPiece(2)
   doAssert check(4) == @[2]
+  # A single partial can straddle a refill. Include it once whether it
+  # came from the cached prefix or arrived from a different source.
+  doAssert not pm.receiveBlock(2, 0, newString(BlockSize))
+  doAssert check(8) == @[2, 70]
+  pm.resetPiece(2)
+  doAssert check(4) == @[2]
+  doAssert not pm.receiveBlock(900, 0, newString(BlockSize))
+  doAssert check(8) == @[900, 2]
+  pm.resetPiece(900)
   # New partials move ahead of empty pieces even when they were never
   # ranked. Re-evaluate the order as their byte counts change.
   for i in [900, 901]:

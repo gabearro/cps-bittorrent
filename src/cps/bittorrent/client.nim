@@ -18,9 +18,9 @@ import std/[tables, sets, times, os, nativesockets, strutils, math, atomics, deq
 import std/heapqueue
 from std/lists import DoublyLinkedList, DoublyLinkedNode, add, remove, newDoublyLinkedNode
 import std/monotimes
-from std/options import isSome, unsafeGet
+from std/options import isSome, unsafeGet, get
 from std/algorithm import lowerBound, rotateLeft, sort
-from std/sequtils import keepItIf
+from std/sequtils import keepItIf, delete
 from std/posix import InAddr, inet_pton, IPV6_V6ONLY, setsockopt
 import cps/private/spinlock
 import cps/runtime
@@ -2365,6 +2365,14 @@ iterator activePeers*(client: TorrentClient): PeerConn =
       if peer.state == psActive:
         yield peer
 
+iterator activePeersLocked*(client: TorrentClient): lent PeerConn =
+  ## Synchronous telemetry only. Hold client.mtx and do not change the
+  ## peer table or suspend while iterating. Use activePeers for mutable scans.
+  for key in client.peerKeysCached:
+    client.peers.withValue(key, peer):
+      if peer[] != nil and peer[].state == psActive:
+        yield peer[]
+
 proc dhtNodeCount*(client: DhtService): int =
   ## Number of nodes in both DHT routing tables.
   if client == nil: return 0
@@ -3086,7 +3094,7 @@ proc requestStats*(client: TorrentClient): RequestStats =
   result.sampleSpacing = client.sampleSpacing
   if client.pieceMgr != nil: result.sampledPieces = client.pieceMgr.sampledVerified
   let needed = client.needsBlocks
-  for peer in client.activePeers:
+  for peer in client.activePeersLocked:
     result.pendingRequests += peer.pendingRequests
     if needed and (peer.amInterested or peer.pendingRequests > 0) and
        peer.interestCandidate >= 0 and peer.requestRetryAt == 0:
@@ -3352,7 +3360,7 @@ proc requestBlocks(client: TorrentClient, peer: PeerConn, knownEndgame = false,
      peer.pendingRequests >= limit or peer.peerBitfield.len == 0 or peer.interestCandidate < 0 or
      (peer.peerChoking and peer.allowedFastSet.len == 0):
     return
-  let key = peerKey(peer.ip, peer.port)
+  let key = peer.cachedAddr
   if client.config.shareMode:
     # No playback, racing, allowed-fast or endgame shortcut may spend
     # beyond the one rare piece authorized by the sharing policy.
@@ -4602,7 +4610,7 @@ proc readUploadBlock(storage: StorageManager, pieceIdx, offset, length: int): Cp
       return spawnBlocking(proc(): string {.gcsafe.} =
         storage.readBlock(pieceIdx, offset, length)
       )
-    completedFuture(storage.readBlock(pieceIdx, offset, length))
+    completedFutureOwned(storage.readBlock(pieceIdx, offset, length))
   except CatchableError as err:
     failedFuture[string](err)
 
@@ -5250,14 +5258,14 @@ proc finishMetainfo(client: TorrentClient): CpsVoidFuture {.cps.} =
     discard client.events.trySend(ClientEvent(kind: cekMetadataReady))
     client.stop()
     return
-  let parsedInfo = client.metainfo.info
-  client.pieceMgr = newPieceManager(parsedInfo, client.config.maxRacersPerBlock,
+  let pieceCount = client.metainfo.info.pieceCount
+  client.pieceMgr = newPieceManager(client.metainfo.info, client.config.maxRacersPerBlock,
                                      client.config.enableOptimisticVerification,
                                      client.config.partialBytes)
-  client.availability = newSeq[int](parsedInfo.pieceCount)
+  client.availability = newSeq[int](pieceCount)
   client.buildSelectedPiecesMask()
   for pending in client.activePeers:
-    pending.resolveMagnetAvailability(parsedInfo.pieceCount)
+    pending.resolveMagnetAvailability(pieceCount)
   let verified = await client.scanStorage(initialize = true)
   if client.state in {csStopping, csStopped}: return
   client.restoreVerifiedPieces(verified)
@@ -5329,7 +5337,7 @@ proc finishMetainfo(client: TorrentClient): CpsVoidFuture {.cps.} =
 
 proc announceLsd(client: TorrentClient, port = LsdPort)
 
-proc receiveMetainfo(client: TorrentClient, raw: string, now: float): CpsVoidFuture {.cps.} =
+proc receiveMetainfo(client: TorrentClient, raw: sink string, now: float): CpsVoidFuture {.cps.} =
   # A BTIH-only request cannot ask legacy peers for v2 hashes. In that case
   # stay exclusively in the v1 swarm, retaining the validated pad layout.
   let legacy = client.metadataExchange.infoHashV2 == default(Hash256)
@@ -5341,7 +5349,7 @@ proc receiveMetainfo(client: TorrentClient, raw: string, now: float): CpsVoidFut
     client.stop()
     return
   client.metainfo.info = move(parsed)
-  client.rawInfoDict = raw
+  client.rawInfoDict = move(raw)
   client.metadataExchange = nil
   client.isPrivate = client.metainfo.info.isPrivate
   if not client.isPrivate and client.metainfo.urlList.len > 0:
@@ -5472,12 +5480,129 @@ when defined(cpsWebTorrent):
         client.state in {csDownloading, csSeeding}:
       inc client.webCounters.failed
 
-proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps.} =
-  let key = evt.peerAddr
-  # Queued blocks, rejects and bitfields from an old transport must not
-  # mutate the replacement connection at the same endpoint.
-  if key notin client.peers or client.peers[key].connGeneration != evt.connGeneration:
+# Without the disk pipeline, only a completing piece or a read needs to
+# suspend. Keep their continuations out of ordinary per-block processing.
+proc finishDirectBlock(client: TorrentClient, peer: PeerConn, pi: int, key: string,
+                       drained: sink seq[PeerConn], previous, previousExtra: int): CpsVoidFuture {.cps.} =
+  await client.commitPiece(pi, key)
+  client.refillAfterBlock(peer, drained, previous, previousExtra)
+  if client.stallUntil.ticks != 0: client.abandonStallDrain()
+
+proc serveDirectBlock(client: TorrentClient, peer: PeerConn, key: string,
+                      pieceIdx, reqBegin, reqLength: int, requestedAt: float): CpsVoidFuture {.cps.} =
+  # Storage shares file positions with writes and rechecks.
+  let peerSupportsFast = peer.peerSupportsFastExt
+  var blockData: string = ""
+  var readError: string = ""
+  try:
+    blockData = await client.storageMgr.readUploadBlock(pieceIdx, reqBegin, reqLength)
+  except CatchableError as e:
+    readError = e.msg
+  if client.state in {csStopping, csStopped}:
+    discard
+  elif readError.len > 0:
+    inc peer.timeline.declined
+    # Do not keep advertising verified data that can no longer be read.
+    if peerSupportsFast and key in client.peers:
+      discard peer.commands.trySend(rejectRequestMsg(pieceIdx.uint32, reqBegin.uint32, reqLength.uint32))
+    client.failStorage("Could not read verified piece " & $pieceIdx & " — " & readError)
+  elif peer.state == psActive and client.peers.getOrDefault(key) == peer:
+    btDebug "[SEED-DBG] Sending PIECE to ", key, " piece=", pieceIdx, " offset=", reqBegin, " len=", blockData.len
+    # sendPieceBlock only queues a command. An interrupted or throttled
+    # write must not count towards the tracker upload total or ratio.
+    if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
+    await peer.sendPieceBlock(pieceIdx.uint32, reqBegin.uint32, move(blockData), requestedAt)
+
+proc receivePeerBlock(client: TorrentClient, peer: PeerConn, evt: var PeerEvent): CpsVoidFuture =
+  let key {.cursor.} = evt.peerAddr
+  if peer.inboxBlocks > 0: dec peer.inboxBlocks
+  if client.pieceMgr == nil:
+    if peer.peerSupportsFastExt and peer.state == psActive:
+      peer.closeReason = "Unrequested Fast block"
+      peer.retirePeer()
     return
+  let pm = client.pieceMgr
+  let pi = evt.blockIndex.int
+  let offset = evt.blockBegin.int
+  let handledAt = epochTime()
+  let validLength = evt.blockData.len == pm.blockLength(pi, offset)
+  let received = if not validLength: 0.0
+                 elif evt.blockRequestClock > 0: evt.blockRequestClock
+                 else: peer.requestClock(handledAt)
+  if not peer.removeActiveRequest(pi, offset, received):
+    if peer.peerSupportsFastExt and peer.state == psActive and
+        not peer.consumeCancelledDownload(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32) and
+        not peer.recentDownload(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32):
+      peer.closeReason = "Unrequested Fast block"
+      peer.retirePeer()
+    return
+  let previous = pm.raceTracker.raced.len
+  let previousExtra = pm.raceTracker.extraOwners
+  client.unregisterRacer(pi, offset, key)
+  if not validLength:
+    client.deferRequest(peer, pi, offset)
+    return
+  peer.noteReceivedBlock(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32,
+    if evt.blockReceivedAt > 0: evt.blockReceivedAt else: handledAt)
+  # Measure response before local dispatch delay, but restart the
+  # silence timeout only once the inbox is making progress again.
+  peer.requestProgressAt = peer.requestClock(handledAt)
+  peer.silentTurns = 0
+  peer.recordDownloadWait(evt.blockBudgetWait)
+  client.peerBlockBytes += evt.blockData.len
+  var drained: seq[PeerConn]
+  if client.acceptPeerBlock(peer, pi, offset, move(evt.blockData), received, drained):
+    let candidate = client.enqueueCandidate(pi)
+    if client.disk != nil:
+      discard client.queueDiskPiece(pi, key)
+    elif not candidate:
+      return client.finishDirectBlock(peer, pi, key, move(drained), previous, previousExtra)
+  client.refillAfterBlock(peer, drained, previous, previousExtra)
+  if client.stallUntil.ticks != 0: client.abandonStallDrain()
+
+proc requestPeerBlock(client: TorrentClient, peer: PeerConn, evt: PeerEvent): CpsVoidFuture =
+  let key {.cursor.} = evt.peerAddr
+  btDebug "[SEED-DBG] pekRequest from ", key, " piece=", evt.reqIndex, " offset=", evt.reqBegin, " len=", evt.reqLength
+  let pieceIdx = evt.reqIndex.int
+  let reqBegin = evt.reqBegin.int
+  let reqLength = evt.reqLength.int
+  let isAllowedFast = evt.reqIndex in peer.outboundAllowedFast
+  let requestedAt = epochTime()
+  inc peer.timeline.requested
+  if peer.timeline.firstRequestAt == 0: peer.timeline.firstRequestAt = requestedAt
+  if peer.slotDraining or (peer.amChoking and not isAllowedFast):
+    inc peer.timeline.declined
+    # BEP 6: explicitly reject choked requests (only if peer supports fast ext).
+    btDebug "[SEED-DBG] Rejecting REQUEST from ", key, ": we are choking (amChoking=true, allowedFast=false)"
+    if peer.peerSupportsFastExt:
+      discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
+    elif peer.slotDraining:
+      discard client.queueChoke(peer, true)
+  else:
+    var validBounds = false
+    # A grant can precede metadata or storage initialization. A Fast
+    # request still requires an explicit reply while no data is ready.
+    if client.pieceMgr != nil and client.storageMgr != nil and
+       pieceIdx >= 0 and pieceIdx < client.pieceMgr.totalPieces and
+       reqLength > 0 and reqLength <= MaxBlockSize:
+      let pieceLen = client.metainfo.info.pieceSpanSize(pieceIdx)
+      let reqEnd = reqBegin + reqLength
+      validBounds = reqBegin >= 0 and reqEnd >= reqBegin and reqEnd <= pieceLen
+    if not validBounds or client.pieceMgr.pieces[pieceIdx].state != psVerified or
+        (peer.superSeedHidden and peer.superSeedOffer != pieceIdx + 1):
+      # Never read from disk for requests we cannot serve.
+      inc peer.timeline.declined
+      if peer.peerSupportsFastExt:
+        discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
+    elif client.disk != nil:
+      client.queueDiskRead(peer, pieceIdx, reqBegin, reqLength, requestedAt)
+    elif not peer.canQueueUpload(reqLength):
+      client.rejectUpload(peer, pieceIdx, reqBegin, reqLength)
+    else:
+      return client.serveDirectBlock(peer, key, pieceIdx, reqBegin, reqLength, requestedAt)
+
+proc handleControlEvent(client: TorrentClient, evt: sink PeerEvent): CpsVoidFuture {.cps.} =
+  let key = evt.peerAddr
   when defined(cpsWebTorrent):
     if evt.kind in {pekConnected, pekDisconnected} and client.webHandshakes.len != 0:
       client.finishWebHandshake(client.peers[key], key)
@@ -5851,122 +5976,8 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
       else:
         client.clearSeedMark(peer)
 
-  of pekBlock:
-    let peer = client.peers[key]
-    if peer.inboxBlocks > 0: dec peer.inboxBlocks
-    if client.pieceMgr == nil:
-      if peer.peerSupportsFastExt and peer.state == psActive:
-        peer.closeReason = "Unrequested Fast block"
-        peer.retirePeer()
-      return
-    let pm = client.pieceMgr
-    let pi = evt.blockIndex.int
-    let offset = evt.blockBegin.int
-    let handledAt = epochTime()
-    let validLength = evt.blockData.len == pm.blockLength(pi, offset)
-    let received = if not validLength: 0.0
-                   elif evt.blockRequestClock > 0: evt.blockRequestClock
-                   else: peer.requestClock(handledAt)
-    if not peer.removeActiveRequest(pi, offset, received):
-      if peer.peerSupportsFastExt and peer.state == psActive and
-          not peer.consumeCancelledDownload(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32) and
-          not peer.recentDownload(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32):
-        peer.closeReason = "Unrequested Fast block"
-        peer.retirePeer()
-      return
-    let previous = pm.raceTracker.raced.len
-    let previousExtra = pm.raceTracker.extraOwners
-    client.unregisterRacer(pi, offset, key)
-    if not validLength:
-      client.deferRequest(peer, pi, offset)
-      return
-    peer.noteReceivedBlock(evt.blockIndex, evt.blockBegin, evt.blockData.len.uint32,
-      if evt.blockReceivedAt > 0: evt.blockReceivedAt else: handledAt)
-    # Measure response before local dispatch delay, but restart the
-    # silence timeout only once the inbox is making progress again.
-    peer.requestProgressAt = peer.requestClock(handledAt)
-    peer.silentTurns = 0
-    peer.recordDownloadWait(evt.blockBudgetWait)
-    client.peerBlockBytes += evt.blockData.len
-    var drained: seq[PeerConn]
-    if client.acceptPeerBlock(peer, pi, offset, move(evt.blockData), received, drained):
-      let candidate = client.enqueueCandidate(pi)
-      if client.disk != nil:
-        discard client.queueDiskPiece(pi, key)
-      elif not candidate:
-        await client.commitPiece(pi, key)
-    client.refillAfterBlock(peer, drained, previous, previousExtra)
-    if client.stallUntil.ticks != 0: client.abandonStallDrain()
-
-  of pekRequest:
-    # Peer requests a block from us
-    btDebug "[SEED-DBG] pekRequest from ", key, " piece=", evt.reqIndex, " offset=", evt.reqBegin, " len=", evt.reqLength
-    if key in client.peers:
-      let peer = client.peers[key]
-      let pieceIdx = evt.reqIndex.int
-      let reqBegin = evt.reqBegin.int
-      let reqLength = evt.reqLength.int
-      let isAllowedFast = evt.reqIndex in peer.outboundAllowedFast
-      let requestedAt = epochTime()
-      inc peer.timeline.requested
-      if peer.timeline.firstRequestAt == 0: peer.timeline.firstRequestAt = requestedAt
-      if peer.slotDraining or (peer.amChoking and not isAllowedFast):
-        inc peer.timeline.declined
-        # BEP 6: explicitly reject choked requests (only if peer supports fast ext).
-        btDebug "[SEED-DBG] Rejecting REQUEST from ", key, ": we are choking (amChoking=true, allowedFast=false)"
-        if peer.peerSupportsFastExt:
-          discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
-        elif peer.slotDraining:
-          discard client.queueChoke(peer, true)
-      else:
-        var validBounds = false
-        # A grant can precede metadata or storage initialization. A Fast
-        # request still requires an explicit reply while no data is ready.
-        if client.pieceMgr != nil and client.storageMgr != nil and
-           pieceIdx >= 0 and pieceIdx < client.pieceMgr.totalPieces and
-           reqLength > 0 and reqLength <= MaxBlockSize:
-          let pieceLen = client.metainfo.info.pieceSpanSize(pieceIdx)
-          let reqEnd = reqBegin + reqLength
-          validBounds = reqBegin >= 0 and reqEnd >= reqBegin and reqEnd <= pieceLen
-        if not validBounds or client.pieceMgr.pieces[pieceIdx].state != psVerified or
-            (peer.superSeedHidden and peer.superSeedOffer != pieceIdx + 1):
-          # Never read from disk for requests we cannot serve.
-          inc peer.timeline.declined
-          if peer.peerSupportsFastExt:
-            discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
-        elif client.disk != nil:
-          client.queueDiskRead(peer, pieceIdx, reqBegin, reqLength, requestedAt)
-        elif not peer.canQueueUpload(reqLength):
-          client.rejectUpload(peer, pieceIdx, reqBegin, reqLength)
-        else:
-          # Storage shares file positions with writes and rechecks.
-          let peerSupportsFast = peer.peerSupportsFastExt
-          var blockData: string = ""
-          var readError: string = ""
-          try:
-            blockData = await client.storageMgr.readUploadBlock(pieceIdx, reqBegin, reqLength)
-          except CatchableError as e:
-            readError = e.msg
-          if client.state in {csStopping, csStopped}:
-            discard
-          elif readError.len > 0:
-            inc peer.timeline.declined
-            # Do not keep advertising verified data that can no longer be read.
-            if peerSupportsFast and key in client.peers:
-              discard peer.commands.trySend(rejectRequestMsg(evt.reqIndex, evt.reqBegin, evt.reqLength))
-            client.failStorage("Could not read verified piece " & $pieceIdx & " — " & readError)
-          elif peer.state == psActive and client.peers.getOrDefault(key) == peer:
-            btDebug "[SEED-DBG] Sending PIECE to ", key, " piece=", evt.reqIndex, " offset=", evt.reqBegin, " len=", blockData.len
-            # sendPieceBlock only queues a command. An interrupted or throttled
-            # write must not count towards the tracker upload total or ratio.
-            if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
-            await peer.sendPieceBlock(evt.reqIndex, evt.reqBegin, blockData, requestedAt)
-
-  of pekCancel:
-    let peer = client.peers[key]
-    if client.cancelQueuedRead(peer, evt.reqIndex, evt.reqBegin, evt.reqLength) or
-        peer.cancelUpload(evt.reqIndex, evt.reqBegin, evt.reqLength):
-      inc peer.timeline.cancelled
+  of pekBlock, pekRequest, pekCancel:
+    raiseAssert "Payload events are dispatched before control events"
 
   of pekError:
     # Keep one reason per connection, even if terminal events waited on disk.
@@ -6036,11 +6047,11 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
             let allReceived = client.handleMetadataReply(key, decoded.piece,
               decoded.totalSize, decoded.data, now)
             if allReceived:
-              let assembled: string = client.metadataExchange.assembleAndVerify()
+              var assembled: string = client.metadataExchange.assembleAndVerify()
               if assembled.len == 0:
                 client.retryMetadata(now)
               else:
-                await client.receiveMetainfo(assembled, now)
+                await client.receiveMetainfo(move(assembled), now)
     of UtPexName:
       # BEP 11: Peer Exchange — queue for connectLoop
       if not client.isPrivate and client.config.enablePex:
@@ -6213,6 +6224,30 @@ proc handlePeerEvent(client: TorrentClient, evt: PeerEvent): CpsVoidFuture {.cps
                                 client.sharePiece == evt.haveIndex.int + 1)) or
        (evt.kind == pekExtMessage and evt.extName in [ExtShareMode, ExtUploadOnly, ExtLtDontHave])):
     client.refreshShare(epochTime())
+
+proc handlePeerEvent(client: TorrentClient, evt: sink PeerEvent): CpsVoidFuture =
+  # Validate the connection generation before dispatching *any* message.
+  # A late block, cancel or request must not act on a replacement socket.
+  let peer = client.peers.getOrDefault(evt.peerAddr)
+  if peer == nil or peer.connGeneration != evt.connGeneration:
+    return cachedCompletedVoidFuture()
+  # With the disk pipeline, these message handlers only move data to a
+  # queue. Avoid creating a control coroutine and its locals on every block.
+  # A non-nil result means a direct disk operation still needs to finish.
+  case evt.kind
+  of pekBlock:
+    result = client.receivePeerBlock(peer, evt)
+  of pekRequest:
+    if peer.state != psDisconnected:
+      result = client.requestPeerBlock(peer, evt)
+  of pekCancel:
+    if peer.state != psDisconnected and
+        (client.cancelQueuedRead(peer, evt.reqIndex, evt.reqBegin, evt.reqLength) or
+         peer.cancelUpload(evt.reqIndex, evt.reqBegin, evt.reqLength)):
+      inc peer.timeline.cancelled
+  else:
+    return client.handleControlEvent(move(evt))
+  if result == nil: result = cachedCompletedVoidFuture()
 
 const
   MaxTrackerRequests = 8
@@ -6511,8 +6546,9 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
       client.trackerSwarms[swarm][url].completionSent = completed
 
     var response = TrackerResponse()
+    var request: CpsFuture[TrackerResponse]
     try:
-      let request = announce(url, params)
+      request = announce(url, params)
       await waitAllOrSignal([request], TrackerTimeoutMs, route.interrupted)
       # A completion can already own this route when the UI immediately
       # stops. Give it the same bounded grace as closeTracker, so stopped
@@ -6528,6 +6564,9 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
     except CatchableError as e:
       response.failureReason = e.msg
     finally:
+      # CPS locals survive the reannounce sleep. Release the transport
+      # result now and the independent response once its peers are queued.
+      request = nil
       permits.release()
 
     let success = response.failureReason.len == 0
@@ -6586,6 +6625,7 @@ proc announceTracker(client: TorrentClient, route: TrackerRoute, ipv6: string,
         unlock(client.mtx)
     if not client.activeRoute(route): break
     client.reportTrackerResult(added, success)
+    reset(response)
 
     # A true download completion wakes the next announce once, even during
     # a long tracker interval. Failed startup retries still observe backoff.
@@ -6965,7 +7005,13 @@ proc eventLoop(client: TorrentClient): CpsVoidFuture {.cps.} =
     var channelClosed: bool = false
     var evt: PeerEvent
     try:
-      evt = await client.peerEvents.recv()
+      # Take ownership of a queued block directly. Reading it back through a
+      # completed future copies the payload. Still suspend on an empty inbox.
+      var queued = client.peerEvents.tryRecv()
+      if queued.isSome:
+        evt = move(queued.get())
+      else:
+        evt = await client.peerEvents.recv()
     except ChannelClosed:
       channelClosed = true
     if channelClosed:

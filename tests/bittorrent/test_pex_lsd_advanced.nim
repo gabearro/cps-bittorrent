@@ -119,6 +119,29 @@ block test_pex_many_peers:
     assert decoded.added[i].port == uint16(6881 + i)
   echo "PASS: PEX many peers"
 
+block test_pex_borrowed_slices:
+  var added: seq[CompactPeer]
+  for i in 1..5: added.add(("192.0.2." & $i, uint16(6000 + i)))
+  var flags = @[0'u8, 1, 2, 4, 8]
+  let ipv6: array[1, CompactPeer] = [("[2001:db8::1]", 7000'u16)]
+  let packet = encodePexMessage(added.toOpenArray(1, 3), flags.toOpenArray(1, 3),
+                                added.toOpenArray(4, 4), ipv6, [16'u8])
+  doAssert added[1].ip == "192.0.2.2" and flags[1] == 1
+  added[1].ip = "192.0.2.99"
+  flags[1] = 0
+  let msg = decodePexMessage(packet)
+  doAssert msg.added == @[("192.0.2.2", 6002'u16), ("192.0.2.3", 6003'u16), ("192.0.2.4", 6004'u16)]
+  doAssert msg.addedFlags == @[1'u8, 2, 4] and msg.dropped == @[added[4]]
+  doAssert msg.added6 == @[("2001:db8::1", 7000'u16)] and msg.added6Flags == @[16'u8]
+  echo "PASS: PEX encodes borrowed slices in order without consuming caller data"
+
+block test_compact_ipv4_compatibility:
+  let peers: seq[CompactPeer] = @[("0.0.0.0", 0'u16), ("10.000.1.2", 1'u16), ("bad", 2'u16)]
+  doAssert decodeCompactPeers(encodeCompactPeers(peers)) == @[("0.0.0.0", 0'u16), ("10.0.1.2", 1'u16)]
+  doAssertRaises(ValueError):
+    discard encodeCompactPeers(@[("192.bad.2.1", 1'u16)])
+  echo "PASS: compact IPv4 keeps zero, legacy decimal and invalid input behavior"
+
 block test_pex_decode_non_dict:
   ## Decoding a non-dict payload should return empty.
   let payload = encode(bStr("not a dict"))

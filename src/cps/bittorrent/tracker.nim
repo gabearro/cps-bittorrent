@@ -404,7 +404,7 @@ proc readHttpResponse(reader: BufferedReader): CpsFuture[HttpGetResult] {.cps, n
       let chunk: string = await reader.read(8192)
       if chunk.len == 0: break
       body.add(chunk)
-  return HttpGetResult(statusCode: statusCode, location: location, body: body)
+  return HttpGetResult(statusCode: statusCode, location: location, body: move(body))
 
 proc checkRequest(cancelled: CpsVoidFuture) =
   if cancelled != nil and cancelled.finished:
@@ -508,7 +508,7 @@ proc requestTrackerPacket(sock: UdpSocket, request, ip: string, port: int,
         checkRequest(cancelled)
         break
       checkRequest(cancelled)
-      let packet = reading.read()
+      var packet = reading.read()
       if packet.port == port and packet.data.len >= 8 and
           readUint32BE(packet.data, 4) == transaction and sameTrackerIp(ip, packet.address):
         let received = readUint32BE(packet.data, 0)
@@ -517,7 +517,7 @@ proc requestTrackerPacket(sock: UdpSocket, request, ip: string, port: int,
           let reason = if packet.data.len > 8: packet.data[8..^1] else: "unknown error"
           raise newException(UdpTrackerRejection, "UDP tracker error: " & reason)
         if received == action and packet.data.len >= minimum:
-          return packet.data
+          return move(packet.data)
       inc skipped
       if skipped mod 32 == 0: await cpsSleep(1)
     inc attempt
@@ -825,7 +825,7 @@ proc trackerGet(url: string, params: AnnounceParams, cancelled: CpsVoidFuture,
       try: stream.close()
       finally: endpoint.credit.returnCredit()
     if error.len > 0: raise newException(TrackerError, error)
-    if resp.statusCode == 200: return resp.body
+    if resp.statusCode == 200: return move(resp.body)
     if resp.statusCode notin RedirectCodes:
       raise newException(TrackerError, (if scraping: "scrape" else: "tracker") &
         (if useTls: " HTTPS " else: " HTTP ") & $resp.statusCode &
@@ -843,7 +843,7 @@ proc webAnnounce(url: string, params: AnnounceParams, cancelled: CpsVoidFuture,
   var reply: TrackerResponse
   try: reply = parseTrackerResponse(body, params.disableTrackerIpHints)
   except CatchableError as err: raise newException(TrackerError, err.msg)
-  return reply
+  return move(reply)
 
 proc forwardCancellation[T](request: CpsFuture[T], cancelled: CpsVoidFuture): CpsFuture[T] =
   # Cancelling a CPS future prevents the continuation from running its
@@ -855,7 +855,7 @@ proc forwardCancellation[T](request: CpsFuture[T], cancelled: CpsVoidFuture): Cp
   request.addCallback(proc() =
     if not view.finished:
       if request.hasError: view.fail(request.getError())
-      else: view.complete(request.read())
+      else: view.completeFrom(request)
   )
   view.addCallback(proc() =
     if view.isCancelled: cancelled.complete()
@@ -976,7 +976,7 @@ proc udpAnnounceRequest(announceUrl: string, params: AnnounceParams,
     resp.peers = parseCompactPeers6(annRespData[20..^1])
   else:
     resp.peers = parseCompactPeers(annRespData[20..^1])
-  return resp
+  return move(resp)
 
 proc udpAnnounce*(announceUrl: string, params: AnnounceParams,
                   cancelled: CpsVoidFuture = nil): CpsFuture[TrackerResponse] =
@@ -1112,7 +1112,7 @@ proc dispatchAnnounce(announceUrl: string, params: AnnounceParams, cancelled: Cp
       retry = true
     finally:
       if pool != nil: pool.finishTracker(params.infoHash)
-  return reply
+  return move(reply)
 
 proc announce*(announceUrl: string, params: AnnounceParams): CpsFuture[TrackerResponse] =
   ## Announce by HTTP, HTTPS or UDP. Cancellation interrupts pending reads and retries.

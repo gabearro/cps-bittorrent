@@ -62,6 +62,11 @@ type
     summary: PieceVerification
     done: CpsVoidFuture             # Web seed waiting for its own commit.
 
+  # A completed future retains its value. Give the sole upload consumer
+  # an owned buffer it can move into the cache without copying the window.
+  DiskRead = ref object
+    data: string
+
   DiskUpload = ref object
     peer: PeerConn
     index, offset, length: int
@@ -93,7 +98,7 @@ type
     batch: seq[DiskPiece]
     writing: CpsFuture[BatchOutcome]
     uploads: DiskUploads
-    reading: CpsFuture[string]     # The head upload owns this read.
+    reading: CpsFuture[DiskRead]   # The head upload owns this read.
     playback: Deque[PlaybackTicket]
     playing: CpsFuture[string]
     preferRead, preferUpload: bool
@@ -361,15 +366,17 @@ proc submitHash(input: DiskInput, submitted: MonoTime): CpsFuture[HashOutcome] =
   except CatchableError as err:
     failedFuture[HashOutcome](err)
 
-proc submitBatch(storage: StorageManager, inputs: seq[DiskInput],
+proc submitBatch(storage: StorageManager, inputs: sink seq[DiskInput],
                  stopped: CpsVoidFuture): CpsFuture[BatchOutcome] =
   # Preserve writePiece's checked flush, fragment handling and file stamps.
   # One pool dispatch covers several nearby pieces and reports exactly which
   # writes finished, even on a stop or a partial batch failure.
+  let batch = move(inputs)
   proc write(): BatchOutcome {.gcsafe.} =
     try:
-      for i, input in inputs:
+      for i in 0 ..< batch.len:
         if stopped.finished: break
+        let input {.cursor.} = batch[i]
         if storage == nil: raise newException(StorageError, "storage is not available")
         let started = getMonoTime()
         storage.writePiece(input.index, input.data)
@@ -384,29 +391,33 @@ proc submitBatch(storage: StorageManager, inputs: seq[DiskInput],
     failedFuture[BatchOutcome](err)
 
 proc submitRead(storage: StorageManager, index, offset, length, span: int,
-                readAhead = ReadAheadBytes): CpsFuture[string] =
-  proc read(): string {.gcsafe.} =
+                readAhead = ReadAheadBytes): CpsFuture[DiskRead] =
+  proc read(): DiskRead {.gcsafe.} =
     let ahead = min(readAhead, span - offset)
     if ahead > length:
       try:
-        return storage.readBlock(index, offset, ahead)
+        return DiskRead(data: storage.readBlock(index, offset, ahead))
       except CatchableError:
         # A speculative tail can cross into a different file. Only a
         # failure of the requested bytes is a transfer error.
         discard
-    storage.readBlock(index, offset, length)
+    DiskRead(data: storage.readBlock(index, offset, length))
   try:
     if currentRuntime().runtimeFlavor == rfMultiThread: return spawnBlocking(read)
     completedFuture(read())
   except CatchableError as err:
-    failedFuture[string](err)
+    failedFuture[DiskRead](err)
 
-proc cached(q: DiskQueue, request: DiskUpload): string =
+proc cached(q: DiskQueue, request: DiskUpload, countMiss = true): string =
   if q.resources == nil:
     result = q.cache[request.index mod q.cache.len].windowBytes(request.index,
       request.offset, request.length)
   else:
-    result = q.resources.cachedBytes(q.owner, request.index, request.offset, request.length)
+    result = q.resources.cachedBytes(q.owner, request.index, request.offset, request.length,
+                                     countMiss)
+  # A failed inline lookup leaves both accounting and read-ahead prediction
+  # to the worker that actually handles the miss.
+  if result.len == 0 and not countMiss: return
   # Interleaved uploaders often walk different pieces sequentially. A
   # collision loses a prediction only. The cache always checks exact ranges.
   let lane = (request.index xor (request.offset div SharedWindowBytes)) mod q.lastRead.len

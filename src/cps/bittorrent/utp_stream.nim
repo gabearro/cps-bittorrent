@@ -168,6 +168,28 @@ proc extractAddr(srcAddr: Sockaddr_storage, addrLen: SockLen): (string, int) =
   portStr.setLen(portStr.cstring.len)
   result = (unmapIpv4(host), parseInt(portStr))
 
+type LastSender = object
+  address: Sockaddr_storage
+  size: SockLen
+  endpoint: UtpEndpoint
+
+proc identify(sender: var LastSender, address: Sockaddr_storage, size: SockLen): bool =
+  # Adjacent packets commonly share a sender. Reuse only the numeric
+  # conversion, never a stream or route. Check the entire supplied address
+  # including family, port and scope before reusing its endpoint.
+  if size.int notin 1 .. sizeof(address): return false
+  if sender.size == size and equalMem(addr sender.address, unsafeAddr address, size.int):
+    return true
+  sender.size = 0
+  sender.endpoint = extractAddr(address, size)
+  if sender.endpoint[0].len == 0: return false
+  # Scoped names can change with the local interface list.
+  if address.ss_family.cint != toInt(AF_INET6) or
+      cast[ptr Sockaddr_in6](unsafeAddr address).sin6_scope_id == 0:
+    sender.address = address
+    sender.size = size
+  true
+
 proc newUtpStream*(mgr: UtpManager, sock: UtpSocket, ip: string, port: int): UtpStream =
   ## Create a new uTP stream.
   result = UtpStream(
@@ -866,11 +888,11 @@ proc start*(mgr: UtpManager, receiveBudgetUs: Positive = MaxBurstUs) =
   mgr.reactorLoop = loop
   traceUtp("START manager port=" & $mgr.port & " fd=" & $mgr.udpSock.fd.int)
   var pending: BurstAck
+  var sender: LastSender
   proc receivePacket(data: string, srcAddr: Sockaddr_storage, addrLen: SockLen) =
     try:
-      let (ip, port) = extractAddr(srcAddr, addrLen)
-      if ip.len > 0:
-        mgr.dispatchPacket(data, ip, port, pending)
+      if sender.identify(srcAddr, addrLen):
+        mgr.dispatchPacket(data, sender.endpoint[0], sender.endpoint[1], pending)
         return
     except CatchableError:
       discard
@@ -1130,6 +1152,54 @@ proc utpStreamRead(s: AsyncStream, size: int): CpsFuture[string] =
 
   return fut
 
+proc startWrite(stream: UtpStream, data: string, fut: CpsVoidFuture): int =
+  # Reactor only. Return the first byte to retain, or -1 on completion.
+  result = -1
+  stream.finishRouting()
+  if stream.closed or stream.sock.state != usConnected:
+    traceUtp("WRITE FAIL: not connected state=" & $stream.sock.state &
+      " to " & stream.remoteIp & ":" & $stream.remotePort)
+    fut.fail(newException(AsyncIoError, "uTP stream not connected"))
+    return
+
+  if stream.writeWaiter != nil:
+    traceUtp("WRITE FAIL: concurrent write to " & stream.remoteIp & ":" & $stream.remotePort)
+    fut.fail(newException(AsyncIoError, "uTP concurrent write not supported"))
+    return
+
+  traceUtp("WRITE " & $data.len & "B to " & stream.remoteIp & ":" & $stream.remotePort &
+    " avail=" & $stream.sock.sendWindowAvailable() &
+    " curWnd=" & $stream.sock.curWindow & " maxWnd=" & $stream.sock.maxWindow &
+    " peerWnd=" & $stream.sock.wndSize)
+
+  # A new producer cannot jump in front of writers deferred last turn.
+  let offset = if stream.manager.writers.len == 0: stream.sendBurst(data, 0) else: 0
+
+  if offset >= data.len:
+    # All data sent
+    traceUtp("WRITE complete " & $data.len & "B to " & stream.remoteIp & ":" & $stream.remotePort)
+    fut.complete()
+  else:
+    # Continue after this burst, or wait for ACKs if the window filled.
+    traceUtp("WRITE partial " & $offset & "/" & $data.len & "B, buffering rest to " &
+      stream.remoteIp & ":" & $stream.remotePort)
+    result = offset
+
+proc retainWrite(stream: UtpStream, data: sink string, offset: int, fut: CpsVoidFuture) =
+  stream.writeWaiter = fut
+  stream.writePending = move(data)
+  stream.writeOffset = offset
+  stream.schedulePendingWrite()
+
+proc postWrite(stream: UtpStream, data: sink string, fut: CpsVoidFuture) =
+  # Only the cross-thread path needs a closure and an owned copy up front.
+  var owned = move(data)
+  stream.manager.ensureOnReactor(proc() =
+    let offset = stream.startWrite(owned, fut)
+    if offset >= 0:
+      stream.retainWrite(move(owned), offset, fut)
+  )
+
 proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
   let stream = UtpStream(s)
   let fut = newCpsVoidFuture()
@@ -1139,44 +1209,15 @@ proc utpStreamWrite(s: AsyncStream, data: string): CpsVoidFuture =
     fut.complete()
     return fut
 
-  # All socket state / writeWaiter access must happen on the reactor thread
-  # to avoid data races with dispatchPacket → resumePendingWrite.
-  var dataCopy = data
-  ensureOnReactor(stream.manager, proc() =
-    stream.finishRouting()
-    if stream.closed or stream.sock.state != usConnected:
-      traceUtp("WRITE FAIL: not connected state=" & $stream.sock.state &
-        " to " & stream.remoteIp & ":" & $stream.remotePort)
-      fut.fail(newException(AsyncIoError, "uTP stream not connected"))
-      return
-
-    if stream.writeWaiter != nil:
-      traceUtp("WRITE FAIL: concurrent write to " & stream.remoteIp & ":" & $stream.remotePort)
-      fut.fail(newException(AsyncIoError, "uTP concurrent write not supported"))
-      return
-
-    traceUtp("WRITE " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort &
-      " avail=" & $stream.sock.sendWindowAvailable() &
-      " curWnd=" & $stream.sock.curWindow & " maxWnd=" & $stream.sock.maxWindow &
-      " peerWnd=" & $stream.sock.wndSize)
-
-    # A new producer cannot jump in front of writers deferred last turn.
-    let offset = if stream.manager.writers.len == 0: stream.sendBurst(dataCopy, 0) else: 0
-
-    if offset >= dataCopy.len:
-      # All data sent
-      traceUtp("WRITE complete " & $dataCopy.len & "B to " & stream.remoteIp & ":" & $stream.remotePort)
-      fut.complete()
-    else:
-      # Continue after this burst, or wait for ACKs if the window filled.
-      traceUtp("WRITE partial " & $offset & "/" & $dataCopy.len & "B, buffering rest to " &
-        stream.remoteIp & ":" & $stream.remotePort)
-      stream.writeWaiter = fut
-      stream.writePending = move(dataCopy)
-      stream.writeOffset = offset
-      stream.schedulePendingWrite()
-  )
-
+  let mgr = stream.manager
+  if mgr != nil and mgr.reactorLoop != nil and mgr.reactorLoop.shouldProxyToReactor():
+    stream.postWrite(data, fut)
+  else:
+    # sendBurst copies directly into the retransmit queue. Borrow the
+    # caller's bytes for this turn and retain only an unsent suffix.
+    let offset = stream.startWrite(data, fut)
+    if offset >= 0:
+      stream.retainWrite(data.substr(offset), 0, fut)
   return fut
 
 proc finishClose(stream: UtpStream, abortive: bool) =

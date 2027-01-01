@@ -816,6 +816,10 @@
   <li><a class="reference" href="#activePeers.i%2CTorrentClient" title="activePeers(client: TorrentClient): PeerConn">activePeers(client: TorrentClient): PeerConn</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">activePeersLocked
+  <li><a class="reference" href="#activePeersLocked.i%2CTorrentClient" title="activePeersLocked(client: TorrentClient): lent PeerConn">activePeersLocked(client: TorrentClient): lent PeerConn</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">exchangedTrackers
   <li><a class="reference" href="#exchangedTrackers.i%2CTorrentClient" title="exchangedTrackers(client: TorrentClient): string">exchangedTrackers(client: TorrentClient): string</a></li>
 
@@ -2171,7 +2175,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 </div>
 <div id="requestStats-procs-all">
   <div id="requestStats,TorrentClient">
-  <dt><pre><span class="Keyword">proc</span> <a href="#requestStats%2CTorrentClient"><span class="Identifier">requestStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#RequestStats"><span class="Identifier">RequestStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestStats%2CTorrentClient"><span class="Identifier">requestStats</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <a href="client.html#RequestStats"><span class="Identifier">RequestStats</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
@@ -2300,8 +2304,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <div id="setDownloadStandby,TorrentClient,bool,int64">
   <dt><pre><span class="Keyword">proc</span> <a href="#setDownloadStandby%2CTorrentClient%2Cbool%2Cint64"><span class="Identifier">setDownloadStandby</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">enabled</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">;</span>
                         <span class="Identifier">expectedReceived</span> <span class="Other">=</span> <span class="DecNumber">-1'i64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Called before start or under mtx. A scheduler may yield a slot only after this succeeds. Never cancel an active request for a queue change. Passing the most recent payloadBytesReceived rejects stale idle samples. Disabling standby resumes both peer and HTTP downloads.
@@ -2537,8 +2540,7 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
 <div id="tryYieldStalledDownload-procs-all">
   <div id="tryYieldStalledDownload,TorrentClient,int64">
   <dt><pre><span class="Keyword">proc</span> <a href="#tryYieldStalledDownload%2CTorrentClient%2Cint64"><span class="Identifier">tryYieldStalledDownload</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">;</span> <span class="Identifier">expectedReceived</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">,</span> <span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">KeyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
 
     Call under mtx only when another transfer needs the slot and there has been no payload progress for at least 180 seconds. Pass the last observed payloadBytesReceived. True confirms standby. On false retain the slot and retry on the next queue tick. Repeatedly silent sources may finish outstanding work for up to 45 seconds without new requests. A new grant, payload progress or expiry restores ordinary scheduling.
@@ -2742,6 +2744,18 @@ Private disk queue. Included by client.nim. All scheduling and statistics live o
   <dd>
 
     Public iterator over active peer connections (for GUI bridge). Snapshots keys to avoid table-mutation-during-iteration assertions.
+
+  </dd>
+</div>
+
+</div>
+<div id="activePeersLocked-iterators-all">
+  <div id="activePeersLocked.i,TorrentClient">
+  <dt><pre><span class="Keyword">iterator</span> <a href="#activePeersLocked.i%2CTorrentClient"><span class="Identifier">activePeersLocked</span></a><span class="Other">(</span><span class="Identifier">client</span><span class="Other">:</span> <a href="client.html#TorrentClient"><span class="Identifier">TorrentClient</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">lent</span> <a href="peer.html#PeerConn"><span class="Identifier">PeerConn</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+
+    Synchronous telemetry only. Hold client.mtx and do not change the peer table or suspend while iterating. Use activePeers for mutable scans.
 
   </dd>
 </div>

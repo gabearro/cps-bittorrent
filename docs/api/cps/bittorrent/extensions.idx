@@ -6,14 +6,14 @@ nim	ExtLtTrackers	cps/bittorrent/extensions.html#ExtLtTrackers	const ExtLtTracke
 nim	ExtShareMode	cps/bittorrent/extensions.html#ExtShareMode	const ExtShareMode		18
 nim	ExtensionId	cps/bittorrent/extensions.html#ExtensionId	type ExtensionId		21
 nim	ExtensionRegistry	cps/bittorrent/extensions.html#ExtensionRegistry	object ExtensionRegistry		23
-nim	newExtensionRegistry	cps/bittorrent/extensions.html#newExtensionRegistry	proc newExtensionRegistry(): ExtensionRegistry		42
-nim	registerExtension	cps/bittorrent/extensions.html#registerExtension,ExtensionRegistry,string	proc registerExtension(reg: var ExtensionRegistry; name: string): ExtensionId		51
-nim	localId	cps/bittorrent/extensions.html#localId,ExtensionRegistry,string	proc localId(reg: ExtensionRegistry; name: string): ExtensionId		64
-nim	unregisterExtension	cps/bittorrent/extensions.html#unregisterExtension,ExtensionRegistry,string	proc unregisterExtension(reg: var ExtensionRegistry; name: string)		68
-nim	remoteId	cps/bittorrent/extensions.html#remoteId,ExtensionRegistry,string	proc remoteId(reg: ExtensionRegistry; name: string): ExtensionId		76
-nim	supportsExtension	cps/bittorrent/extensions.html#supportsExtension,ExtensionRegistry,string	proc supportsExtension(reg: ExtensionRegistry; name: string): bool		80
-nim	lookupLocalName	cps/bittorrent/extensions.html#lookupLocalName,ExtensionRegistry,ExtensionId	proc lookupLocalName(reg: ExtensionRegistry; id: ExtensionId): string		85
-nim	lookupRemoteName	cps/bittorrent/extensions.html#lookupRemoteName,ExtensionRegistry,ExtensionId	proc lookupRemoteName(reg: ExtensionRegistry; id: ExtensionId): string		89
-nim	localExtensions	cps/bittorrent/extensions.html#localExtensions.i,ExtensionRegistry	iterator localExtensions(reg: ExtensionRegistry): tuple[name: string, id: ExtensionId]		93
-nim	encodeExtHandshake	cps/bittorrent/extensions.html#encodeExtHandshake,ExtensionRegistry,int,uint16,int,string,bool	proc encodeExtHandshake(reg: ExtensionRegistry; metadataSize: int = 0;\n                   listenPort: uint16 = 0; reqq: int = 250;\n                   clientName: string = ""; uploadOnly: bool = false): string		98
-nim	decodeExtHandshake	cps/bittorrent/extensions.html#decodeExtHandshake,ExtensionRegistry,string	proc decodeExtHandshake(reg: var ExtensionRegistry; payload: string)		131
+nim	newExtensionRegistry	cps/bittorrent/extensions.html#newExtensionRegistry	proc newExtensionRegistry(): ExtensionRegistry		44
+nim	registerExtension	cps/bittorrent/extensions.html#registerExtension,ExtensionRegistry,string	proc registerExtension(reg: var ExtensionRegistry; name: string): ExtensionId		57
+nim	localId	cps/bittorrent/extensions.html#localId,ExtensionRegistry,string	proc localId(reg: ExtensionRegistry; name: string): ExtensionId		71
+nim	unregisterExtension	cps/bittorrent/extensions.html#unregisterExtension,ExtensionRegistry,string	proc unregisterExtension(reg: var ExtensionRegistry; name: string)		75
+nim	remoteId	cps/bittorrent/extensions.html#remoteId,ExtensionRegistry,string	proc remoteId(reg: ExtensionRegistry; name: string): ExtensionId		83
+nim	supportsExtension	cps/bittorrent/extensions.html#supportsExtension,ExtensionRegistry,string	proc supportsExtension(reg: ExtensionRegistry; name: string): bool		87
+nim	lookupLocalName	cps/bittorrent/extensions.html#lookupLocalName,ExtensionRegistry,ExtensionId	proc lookupLocalName(reg: ExtensionRegistry; id: ExtensionId): string		92
+nim	lookupRemoteName	cps/bittorrent/extensions.html#lookupRemoteName,ExtensionRegistry,ExtensionId	proc lookupRemoteName(reg: ExtensionRegistry; id: ExtensionId): string		96
+nim	localExtensions	cps/bittorrent/extensions.html#localExtensions.i,ExtensionRegistry	iterator localExtensions(reg: ExtensionRegistry): tuple[name: string, id: ExtensionId]		100
+nim	encodeExtHandshake	cps/bittorrent/extensions.html#encodeExtHandshake,ExtensionRegistry,int,uint16,int,string,bool	proc encodeExtHandshake(reg: ExtensionRegistry; metadataSize: int = 0;\n                   listenPort: uint16 = 0; reqq: int = 250;\n                   clientName: string = ""; uploadOnly: bool = false): string		105
+nim	decodeExtHandshake	cps/bittorrent/extensions.html#decodeExtHandshake,ExtensionRegistry,string	proc decodeExtHandshake(reg: var ExtensionRegistry; payload: string)		138

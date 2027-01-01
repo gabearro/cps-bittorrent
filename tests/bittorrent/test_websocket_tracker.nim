@@ -60,6 +60,10 @@ proc exchange(ipv6 = false): CpsVoidFuture {.cps.} =
     await socket.sendText(payload)
     let frame = await peer.recvFrame()
     doAssert frame.fin and frame.masked and frame.opcode == opText and frame.payload == payload
+  let retained = socket.receiveText()
+  await peer.sendText(repeat('w', 65536))
+  let received = await retained
+  doAssert received == repeat('w', 65536)
   let pending = socket.receiveText()
   let duplicate = socket.receiveText()
   doAssert duplicate.hasError and duplicate.getError() of TrackerWebSocketError
@@ -73,6 +77,7 @@ proc exchange(ipv6 = false): CpsVoidFuture {.cps.} =
   doAssert close.masked and close.opcode == opClose and close.payload == "\x03\xe8"
   doAssert socket.sendText("closed").hasError and socket.open(server.address(ipv6)).hasError
   socket.close()
+  doAssert retained.read() == received
   peer.stream.close()
   server.close()
 

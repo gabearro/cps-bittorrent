@@ -115,6 +115,16 @@ block testDictKeySorting:
   assert encoded == "d1:ai2e1:mi3e1:zi1ee"
   echo "PASS: dictionary key sorting"
 
+block testOwnedByteStrings:
+  let bytes = repeat("\0\xff", 8192)
+  var wire = "l" & $bytes.len & ":" & bytes & "0:e"
+  let decoded = decode(wire)
+  for c in wire.mitems: c = 'x'
+  wire = ""
+  doAssert decoded.listVal[0].strVal == bytes
+  doAssert decoded.listVal[1].strVal.len == 0
+  echo "PASS: decoded binary strings outlive the wire buffer"
+
 # Round-trip encoding
 block testRoundTrip:
   let complex = bDict()

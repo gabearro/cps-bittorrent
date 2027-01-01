@@ -218,6 +218,46 @@ block: # DhtPeerStore expirePeers removes old entries
   assert remaining[0].ip == "5.6.7.8", "fresh peer kept"
   echo "PASS: peer store aging removes stale entries"
 
+block: # Only complete, bounded BEP 51 records are copied into the response.
+  let response = bDict()
+  let fields = bDict()
+  response["y"] = bStr("r")
+  response["r"] = fields
+  fields["interval"] = bInt(0)
+  fields["num"] = bInt(100)
+  for size in [0, 1, NodeIdLen - 1, NodeIdLen, NodeIdLen + 1, 2 * NodeIdLen,
+               51 * NodeIdLen, 52 * NodeIdLen]:
+    var packed = newString(size)
+    for i in 0 ..< size: packed[i] = char(i mod 256)
+    fields["samples"] = bStr(packed)
+    let sample = decodeDhtMessage(encode(response)).samples
+    doAssert sample.supported == (size mod NodeIdLen == 0 and size <= DhtPacketLimit)
+    if sample.supported:
+      doAssert sample.hashes.len == size div NodeIdLen
+      for i, key in sample.hashes:
+        doAssert nodeIdToStr(key) == packed[i * NodeIdLen ..< (i + 1) * NodeIdLen]
+  echo "PASS: bounded BEP 51 sample decoding preserves complete binary records"
+
+block: # Expired seed records and empty swarms drop out without reordering survivors.
+  var store: DhtPeerStore
+  var live, stale: NodeId
+  live[0] = 1
+  stale[0] = 2
+  let now = epochTime()
+  for i in 1..6:
+    let at = if i in [1, 3, 4]: now - 2 * DhtPeerTtl else: now
+    store.addPeer(live, "192.0.2." & $i, uint16(6000 + i), seed = i in [1, 5], now = at)
+  store.addPeer(stale, "192.0.2.7", 6007, seed = true, now = now - 2 * DhtPeerTtl)
+  let original = store.peers
+  doAssert store.sampleInfohashes(now).hashes == @[live] and store.peers == original
+  store.expirePeers(DhtPeerTtl)
+  store.expirePeers(DhtPeerTtl)
+  doAssert stale notin store.peers
+  doAssert store.getPeers(live) == @[("192.0.2.2", 6002'u16), ("192.0.2.5", 6005'u16),
+                                     ("192.0.2.6", 6006'u16)]
+  doAssert store.getPeers(live, noSeed = true) == @[("192.0.2.2", 6002'u16), ("192.0.2.6", 6006'u16)]
+  echo "PASS: DHT sampling borrows endpoints and expiry retains order and seed status"
+
 # ============================================================
 # #83: Routing table maintenance — staleBuckets
 # ============================================================

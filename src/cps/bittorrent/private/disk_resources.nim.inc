@@ -354,7 +354,8 @@ proc windowBytes(window: ReadWindow, index, offset, length: int): string {.inlin
   if index == window.index and start >= 0 and start <= window.data.len - length:
     result = window.data.substr(start, start + length - 1)
 
-proc cachedBytes(r: DiskResources, owner: WindowOwner, index, offset, length: int): string =
+proc cachedBytes(r: DiskResources, owner: WindowOwner, index, offset, length: int,
+                 countMiss: bool): string =
   let key = owner.windowKey(index, offset)
   var entry: WindowEntry
   withSpinLock(r.lock):
@@ -374,7 +375,7 @@ proc cachedBytes(r: DiskResources, owner: WindowOwner, index, offset, length: in
       if entry.reused: entry.touched = r.insertedBytes
       inc r.stats.cacheHits
     else:
-      inc r.stats.cacheMisses
+      if countMiss: inc r.stats.cacheMisses
       return ""
   # The entry's payload is immutable and pinned for this bulk copy.
   entry.window.windowBytes(index, offset, length)

@@ -11,26 +11,32 @@ proc requestedContacts(service: DhtService, request: DhtMessage, target: NodeId,
       v4 = service.dhtRoutingTable.findReferrals(target, request.queryerId, now)
     if both or request.want6 or (not explicit and ipv6):
       v6 = service.dhtRoutingTable6.findReferrals(target, request.queryerId, now)
-  for contacts in [v4, v6]:
-    for node in contacts:
-      result.add(CompactNodeInfo(id: node.id, ip: node.ip, port: node.port))
+  result = newSeqOfCap[CompactNodeInfo](v4.len + v6.len)
+  var families = [move(v4), move(v6)]
+  for contacts in families.mitems:
+    for node in contacts.mitems:
+      result.add(CompactNodeInfo(id: node.id, ip: move(node.ip), port: node.port))
 
 proc peerReply(service: DhtService, msg: DhtMessage, ip: string): string =
   let ipv6 = isIpv6(ip)
   let own = service.dhtIdentity()
   var token: string
-  var stored, peers: seq[CompactPeer]
+  var peers: seq[CompactPeer]
   var filters: DhtFilters
   withSpinLock(service.dhtSpinLock):
     if msg.infoHash in service.dhtPeerStore.peers or
         service.dhtPeerStore.peers.len < MaxStoredInfoHashes:
       token = generateToken(ip, service.dhtSecret)
     let extended = not service.features.disableScrape
-    stored = service.dhtPeerStore.getPeers(msg.infoHash, extended and msg.noSeed)
+    peers = service.dhtPeerStore.getPeers(msg.infoHash, extended and msg.noSeed)
     if extended and msg.scrape: filters = service.dhtPeerStore.scrapeFilters(msg.infoHash)
   # BEP 32's want flags govern nodes, not the family of compact peers.
-  for peer in stored:
-    if isIpv6(peer.ip) == ipv6: peers.add(peer)
+  var kept = 0
+  for i in 0 ..< peers.len:
+    if isIpv6(peers[i].ip) == ipv6:
+      if kept != i: peers[kept] = move(peers[i])
+      inc kept
+  peers.setLen(kept)
   let width = if ipv6: 21 else: 8
   var nodes: seq[CompactNodeInfo]
   if peers.len == 0 or msg.want4 or msg.want6:
@@ -42,10 +48,10 @@ proc peerReply(service: DhtService, msg: DhtMessage, ip: string): string =
       var room = DhtPacketLimit - base.len - 24
       if peers.len > 0: room -= width + 10
       var fitted: seq[CompactNodeInfo]
-      for node in nodes:
+      for node in nodes.mitems:
         let cost = if isIpv6(node.ip): 38 else: 26
         if cost <= room:
-          fitted.add(node)
+          fitted.add(move(node))
           room -= cost
       nodes = move fitted
   result = encodeGetPeersResponse(msg.transactionId, own, token,

@@ -822,7 +822,12 @@ proc testSlowReader(): CpsVoidFuture {.cps.} =
   while i < data.len:
     data[i] = char((i * 17 + i div 257) mod 256)
     inc i
-  let sent = output.write(data)
+  # Once write returns, the caller may reuse its storage even while
+  # backpressure keeps an unsent suffix pending on the reactor.
+  var source = data
+  let sent = output.write(source)
+  source[0] = '!'
+  source[^1] = '!'
   await cpsSleep(100)
   doAssert cancelled.isCancelled and not sent.finished
   var got = ""
@@ -1067,7 +1072,36 @@ proc testCloseRecovery(): CpsFuture[bool] {.cps.} =
   echo "PASS: lost final DATA and FIN recover, resets, retirement, ID reuse and manager close stop retries"
   return true
 
+proc testSameIdDifferentSenders(): CpsVoidFuture {.cps.} =
+  # Two clients use the same receive ID on different source ports.
+  # Alternate senders and repeat one source before switching back.
+  let server = crossingManager()
+  let a = crossingManager()
+  let b = crossingManager()
+  server.start()
+  a.start()
+  b.start()
+  let outA = await a.utpConnect("127.0.0.1", server.port)
+  let inA = await server.utpAccept()
+  let outB = await b.utpConnect("127.0.0.1", server.port)
+  let inB = await server.utpAccept()
+  doAssert inA.remotePort == a.port and inB.remotePort == b.port
+  doAssert server.connectionCount == 2
+  await outA.write("ab")
+  await outA.write("cd")
+  await outB.write("ef")
+  await outA.write("gh")
+  doAssert (await inA.read(2)) == "ab"
+  doAssert (await inB.read(2)) == "ef"
+  doAssert (await inA.read(2)) == "cd"
+  doAssert (await inA.read(2)) == "gh"
+  a.close()
+  b.close()
+  server.close()
+  echo "PASS: repeated uTP connection IDs remain isolated across source ports"
+
 proc testReceiveFlow(): CpsFuture[bool] {.cps.} =
+  await testSameIdDifferentSenders()
   await testSlowReader()
   await testReorderedFin()
   await testWindowTail()

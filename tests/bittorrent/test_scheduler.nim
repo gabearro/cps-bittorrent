@@ -37,6 +37,23 @@ proc sendEvent(tc: TorrentClient, p: PeerConn, evt: sink PeerEvent) =
 
 discard getEventLoop()
 
+block lockedPeerTelemetry:
+  let tc = makeClient()
+  let first = tc.addTestPeer(6881)
+  let inactive = tc.addTestPeer(6882)
+  let last = tc.addTestPeer(6883)
+  first.pendingRequests = 1
+  inactive.pendingRequests = 7
+  inactive.state = psHandshaking
+  last.pendingRequests = 2
+  var snapshot, observed: seq[PeerConn]
+  for p in tc.activePeers: snapshot.add(p)
+  for p in tc.activePeersLocked: observed.add(p)
+  doAssert observed == snapshot and observed == @[first, last]
+  doAssert tc.requestStats().pendingRequests == 3
+  first.state = psDisconnected
+  doAssert tc.requestStats().pendingRequests == 2
+
 block connectionSlots:
   let tc = makeClient()
   tc.config.maxPeers = 2

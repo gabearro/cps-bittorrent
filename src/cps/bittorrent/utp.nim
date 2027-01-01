@@ -4,9 +4,8 @@
 ## Provides reliable, ordered data delivery like TCP but over UDP,
 ## with congestion control that yields to TCP traffic.
 
-import std/[times, deques, tables, bitops]
+import std/[times, deques, tables, bitops, endians]
 from std/strbasics import add
-import utils
 
 const
   UtpVersion* = 1'u8
@@ -190,18 +189,14 @@ proc canPairAck*(sock: UtpSocket, hdr: UtpPacketHeader, size: int): bool {.inlin
     hdr.windowSize == sock.wndSize and hdr.windowSize >= MaxPacketSize.uint32 and
     sock.receiveWindow - (size - UtpHeaderSize) >= 2 * MaxPacketSize
 
-proc queueReceived(sock: UtpSocket, data: sink string) =
+proc queueReceived(sock: UtpSocket, data: openArray[char]) =
   # Lazy ring. First fill the suffix, then reuse the consumed prefix.
   # Never shift unread bytes, even on alternating one-byte reads/writes.
   if data.len == 0: return
   let start = sock.receiveBuffer.len
-  if start == 0:
-    sock.receiveBuffer = move(data)
-    return
   let first = min(sock.receiveLimit - start, data.len)
   if first > 0:
-    sock.receiveBuffer.setLen(start + first)
-    copyMem(addr sock.receiveBuffer[start], unsafeAddr data[0], first)
+    sock.receiveBuffer.add(data.toOpenArray(0, first - 1))
   let rest = data.len - first
   if rest > 0:
     doAssert sock.receiveWrap + rest <= sock.receiveOffset
@@ -306,21 +301,27 @@ proc computeTimestampDiff*(sock: UtpSocket): uint32 {.inline.} =
 
 # Packet encoding/decoding
 
-proc encodeHeaderWithSpace(h: UtpPacketHeader, extra: int): string =
-  result = newStringOfCap(UtpHeaderSize + extra)
-  # Type + version (4 bits each)
-  result.add(char((h.packetType shl 4) or (h.version and 0x0F)))
-  result.add(char(h.extension))
-  result.writeUint16BE(h.connectionId)
-  result.writeUint32BE(h.timestamp)
-  result.writeUint32BE(h.timestampDiff)
-  result.writeUint32BE(h.windowSize)
-  result.writeUint16BE(h.seqNr)
-  result.writeUint16BE(h.ackNr)
+proc encodeDatagram(h: UtpPacketHeader, payload: openArray[char]): string =
+  # Reserve the exact wire image once. The retransmit queue owns these
+  # bytes, so neither the header nor a borrowed payload needs a temporary.
+  when declared(newStringUninit):
+    result = newStringUninit(UtpHeaderSize + payload.len)
+  else:
+    result = newString(UtpHeaderSize + payload.len)
+  result[0] = char((h.packetType shl 4) or (h.version and 0x0F))
+  result[1] = char(h.extension)
+  bigEndian16(addr result[2], unsafeAddr h.connectionId)
+  bigEndian32(addr result[4], unsafeAddr h.timestamp)
+  bigEndian32(addr result[8], unsafeAddr h.timestampDiff)
+  bigEndian32(addr result[12], unsafeAddr h.windowSize)
+  bigEndian16(addr result[16], unsafeAddr h.seqNr)
+  bigEndian16(addr result[18], unsafeAddr h.ackNr)
+  if payload.len > 0:
+    copyMem(addr result[UtpHeaderSize], unsafeAddr payload[0], payload.len)
 
 proc encodeHeader*(h: UtpPacketHeader): string =
   ## Encode a uTP header to bytes (20 bytes).
-  encodeHeaderWithSpace(h, 0)
+  encodeDatagram(h, "")
 
 proc decodeHeader*(data: string): UtpPacketHeader =
   ## Decode a uTP header from bytes.
@@ -330,20 +331,20 @@ proc decodeHeader*(data: string): UtpPacketHeader =
   result.packetType = (data[0].byte shr 4) and 0x0F
   result.version = data[0].byte and 0x0F
   result.extension = data[1].byte
-  result.connectionId = readUint16BE(data, 2)
-  result.timestamp = readUint32BE(data, 4)
-  result.timestampDiff = readUint32BE(data, 8)
-  result.windowSize = readUint32BE(data, 12)
-  result.seqNr = readUint16BE(data, 16)
-  result.ackNr = readUint16BE(data, 18)
+  bigEndian16(addr result.connectionId, unsafeAddr data[2])
+  bigEndian32(addr result.timestamp, unsafeAddr data[4])
+  bigEndian32(addr result.timestampDiff, unsafeAddr data[8])
+  bigEndian32(addr result.windowSize, unsafeAddr data[12])
+  bigEndian16(addr result.seqNr, unsafeAddr data[16])
+  bigEndian16(addr result.ackNr, unsafeAddr data[18])
 
-proc decodePacket*(data: string): UtpPacket =
-  ## Decode a complete uTP packet.
+proc decodePrefix(data: string, offset: var int): UtpPacket =
+  # Validate the header and extension chain before borrowing any payload.
   result.header = decodeHeader(data)
   if result.header.version != UtpVersion:
     raise newException(ValueError, "unsupported uTP version: " & $result.header.version)
 
-  var offset = UtpHeaderSize
+  offset = UtpHeaderSize
 
   # Parse extensions
   var extType = result.header.extension
@@ -360,7 +361,10 @@ proc decodePacket*(data: string): UtpPacket =
     extType = nextExt
     offset += extLen
 
-  # Remaining data is payload
+proc decodePacket*(data: string): UtpPacket =
+  ## Decode a complete uTP packet.
+  var offset: int
+  result = decodePrefix(data, offset)
   if offset < data.len:
     result.payload = data.substr(offset)
 
@@ -451,8 +455,7 @@ proc queueDataPacket*(sock: UtpSocket, payload: openArray[char]) =
     sock.recovering = false
     sock.recoveryRto = 0
   let hdr = sock.makePacketHeader(StData, sock.sendConnectionId, sock.ackNr)
-  var data = encodeHeaderWithSpace(hdr, payload.len)
-  data.add(payload)
+  var data = encodeDatagram(hdr, payload)
   sock.outBuffer.addLast(OutstandingPacket(
     seqNr: sock.seqNr,
     data: move(data),
@@ -650,29 +653,40 @@ proc rememberPacket(sock: UtpSocket, seqNr: uint16, data: sink string) =
   sock.reorderedBytes += data.len
   sock.inBuffer.add((seqNr, move(data)))
 
-proc receiveOrdered(sock: UtpSocket, data: sink string, bufferPayload: bool): string =
-  # Each contiguous packet moves from the reorder index at most once.
-  var current = move(data)
-  while true:
-    inc sock.ackNr
-    sock.bytesReceived += current.len
+proc receiveOrdered(sock: UtpSocket, data: string, offset: int, bufferPayload: bool): string =
+  # The datagram is live until this call returns. Append its payload directly
+  # to the ring instead of allocating and copying a temporary substring.
+  inc sock.ackNr
+  sock.bytesReceived += data.len - offset
+  if offset < data.len:
     if bufferPayload:
-      sock.queueReceived(move(current))
-    elif result.len == 0:
-      result = move(current)
+      sock.queueReceived(data.toOpenArray(offset, data.high))
     else:
-      result.add(current)
+      result = data.substr(offset)
+
+  # Each contiguous packet moves from the reorder index at most once.
+  while sock.inBuffer.len > 0:
     let next = sock.ackNr + 1
-    if sock.inBuffer.len == 0 or (sock.pendingFin and next == sock.finSeq):
-      break
+    if sock.pendingFin and next == sock.finSeq: break
     let pos = sock.inPositions.getOrDefault(next, -1)
     if pos < 0: break
-    current = move(sock.inBuffer[pos].data)
+    var current = move(sock.inBuffer[pos].data)
     sock.reorderedBytes -= current.len
     sock.inPositions.del(next)
     sock.inBuffer.del(pos)
     if pos < sock.inBuffer.len:
       sock.inPositions[sock.inBuffer[pos].seqNr] = pos
+    inc sock.ackNr
+    sock.bytesReceived += current.len
+    if bufferPayload:
+      if sock.receiveBuffer.len == 0:
+        sock.receiveBuffer = move(current)
+      else:
+        sock.queueReceived(current)
+    elif result.len == 0:
+      result = move(current)
+    else:
+      result.add(current)
 
 proc refreshWindow(sock: UtpSocket, data: var string)
 
@@ -746,7 +760,8 @@ proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false,
   ## reader pass bufferPayload=true to queue it instead, charging it against
   ## the advertised receive window until takeReceived consumes it.
   let now = epochTime()
-  var pkt = decodePacket(data)
+  var offset: int
+  let pkt = decodePrefix(data, offset)
   let hdr = pkt.header
 
   # A delayed STATE or RESET must not decide a different dial or poison its
@@ -832,11 +847,11 @@ proc processIncoming*(sock: UtpSocket, data: string, bufferPayload = false,
           sock.pendingFin = true
           sock.finSeq = hdr.seqNr
       elif hdr.seqNr == expectedSeq:
-        if pkt.payload.len <= sock.receiveWindow:
-          result.payload = sock.receiveOrdered(move(pkt.payload), bufferPayload)
+        if data.len - offset <= sock.receiveWindow:
+          result.payload = sock.receiveOrdered(data, offset, bufferPayload)
       elif seqNrAfter(hdr.seqNr, expectedSeq) and
           (not sock.pendingFin or seqNrAfter(sock.finSeq, hdr.seqNr)):
-        sock.rememberPacket(hdr.seqNr, move(pkt.payload))
+        sock.rememberPacket(hdr.seqNr, data.substr(offset))
       if sock.pendingFin and sock.ackNr + 1 == sock.finSeq:
         sock.ackNr = sock.finSeq
         sock.pendingFin = false

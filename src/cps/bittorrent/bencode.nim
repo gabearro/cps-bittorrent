@@ -272,7 +272,8 @@ proc parseRawStr(p: var BencodeParser): string =
   p.pos += strLen
 
 proc parseStr(p: var BencodeParser): BencodeValue =
-  bStr(parseRawStr(p))
+  # parseRawStr already owns a fresh buffer, including for large pieces fields.
+  BencodeValue(kind: bkStr, strVal: parseRawStr(p))
 
 proc parseList(p: var BencodeParser): BencodeValue =
   p.expect('l')

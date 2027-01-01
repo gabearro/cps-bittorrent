@@ -258,8 +258,12 @@ proc nextCandidates(lookup: DhtLookup, target: NodeId, width = DhtIterativeWidth
   shortlist(lookup.candidates, target, 4 * K)
   let count = min(width, lookup.candidates.len)
   lookup.candidates.includeOtherFamily(count)
-  result = lookup.candidates[0 ..< count]
-  lookup.candidates = lookup.candidates[count ..< lookup.candidates.len]
+  if count == lookup.candidates.len: return move(lookup.candidates)
+  # Transfer the selected prefix and slide the rest in place, preserving order.
+  result = newSeqOfCap[DhtNode](count)
+  for i in 0 ..< count:
+    result.add(move(lookup.candidates[i]))
+  lookup.candidates.delete(0 ..< count)
 
 proc remember(lookup: DhtLookup, answer: DhtAnswer) =
   if answer.message.respToken.len notin 1..256: return

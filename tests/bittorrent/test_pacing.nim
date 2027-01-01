@@ -185,6 +185,28 @@ proc testFrameEof(): CpsVoidFuture {.cps.} =
     inc index
   echo "PASS: ordinary peer close is distinct from truncated header and payload"
 
+proc testBufferedFrameOwnership(): CpsVoidFuture {.cps.} =
+  # These frames cross a reader fill and reuse the reader's storage. Keep
+  # the first block alive through control frames, the next block and EOF.
+  let p = testPeer(nil)
+  let first = repeat('a', 303)
+  let last = repeat('z', BlockSize)
+  await p.stream.write(encodeMessage(pieceMsg(0x10203040'u32, 0x50607080'u32, first)) &
+    encodeKeepAlive() & encodeMessage(requestMsg(7, 9, 123)) &
+    encodeMessage(pieceMsg(1234, BlockSize, last)))
+  BufferStream(p.stream).signalEof()
+  await p.readLoop()
+  let a = await p.events.recv()
+  let b = await p.events.recv()
+  let c = await p.events.recv()
+  doAssert a.kind == pekBlock and a.blockIndex == 0x10203040'u32
+  doAssert a.blockBegin == 0x50607080'u32 and a.blockData == first
+  doAssert b.kind == pekRequest and b.reqIndex == 7 and b.reqBegin == 9 and b.reqLength == 123
+  doAssert c.kind == pekBlock and c.blockIndex == 1234 and c.blockData == last
+  doAssert p.events.isEmpty and p.bytesDownloaded == first.len + last.len
+  p.closeStream()
+  echo "PASS: buffered frames retain their own payload across refills and control messages"
+
 proc testStreamProgress(): CpsVoidFuture {.cps.} =
   let p = testPeer(nil)
   let now = epochTime()
@@ -812,6 +834,7 @@ proc runPacing(): CpsVoidFuture {.cps.} =
   await testIdlePeers()
   if testRecordBoundary:
     await testFrameEof()
+    await testBufferedFrameOwnership()
   await testStreamProgress()
   await testInterruptedFrame()
   await testReadDeadline()

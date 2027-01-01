@@ -23,9 +23,9 @@ nim	infoHashHex	cps/bittorrent/metainfo.html#infoHashHex,TorrentInfo	proc infoHa
 nim	infoHashUrlEncoded	cps/bittorrent/metainfo.html#infoHashUrlEncoded,TorrentInfo	proc infoHashUrlEncoded(info: TorrentInfo): string		209
 nim	payloadPathKey	cps/bittorrent/metainfo.html#payloadPathKey,string,bool	proc payloadPathKey(path: string; ignoreCase: bool): string		226
 nim	validatePayloadPaths	cps/bittorrent/metainfo.html#validatePayloadPaths,openArray[FileEntry]	proc validatePayloadPaths(files: openArray[FileEntry]; ignoreCase = false;\n                     forStorage = false)		239
-nim	pieceNode	cps/bittorrent/metainfo.html#pieceNode,TorrentInfo,int,int,int	proc pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256		446
-nim	installPieceLayer	cps/bittorrent/metainfo.html#installPieceLayer,TorrentInfo,Hash256,sinkstring	proc installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)		461
-nim	encodePieceLayers	cps/bittorrent/metainfo.html#encodePieceLayers,TorrentInfo	proc encodePieceLayers(info: TorrentInfo): string		477
-nim	parseTorrent	cps/bittorrent/metainfo.html#parseTorrent,string	proc parseTorrent(data: string): TorrentMetainfo		530
-nim	parseRawInfoDict	cps/bittorrent/metainfo.html#parseRawInfoDict,string,array[,byte]	proc parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];\n                 allowV1Fallback = false): TorrentInfo		565
-nim	parseTorrentFile	cps/bittorrent/metainfo.html#parseTorrentFile,string	proc parseTorrentFile(path: string): TorrentMetainfo		586
+nim	pieceNode	cps/bittorrent/metainfo.html#pieceNode,TorrentInfo,int,int,int	proc pieceNode(info: TorrentInfo; fileIndex, height, index: int): Hash256		455
+nim	installPieceLayer	cps/bittorrent/metainfo.html#installPieceLayer,TorrentInfo,Hash256,sinkstring	proc installPieceLayer(info: var TorrentInfo; root: Hash256; layer: sink string)		470
+nim	encodePieceLayers	cps/bittorrent/metainfo.html#encodePieceLayers,TorrentInfo	proc encodePieceLayers(info: TorrentInfo): string		486
+nim	parseTorrent	cps/bittorrent/metainfo.html#parseTorrent,string	proc parseTorrent(data: string): TorrentMetainfo		539
+nim	parseRawInfoDict	cps/bittorrent/metainfo.html#parseRawInfoDict,string,array[,byte]	proc parseRawInfoDict(rawInfoDict: string; infoHash: array[20, byte];\n                 allowV1Fallback = false): TorrentInfo		574
+nim	parseTorrentFile	cps/bittorrent/metainfo.html#parseTorrentFile,string	proc parseTorrentFile(path: string): TorrentMetainfo		595

@@ -42,7 +42,7 @@ proc deliverRead(client: TorrentClient, request: DiskUpload, data: sink string) 
   if peer.uploadAccount == nil: peer.uploadAccount = client.pieceMgr
   peer.sendPieceBlock(request.index.uint32, request.offset.uint32, move(data), request.requestedAt).read()
 
-proc deliverRun(client: TorrentClient, first: DiskUpload, data: string) =
+proc deliverRun(client: TorrentClient, first: DiskUpload, data: sink string) =
   # The head owns the physical read. Subsequent requests can be cancelled,
   # choked or rotated to another peer before completion. Check the live FIFO
   # again and discard any unconsumed suffix instead of retaining a cache.
@@ -56,13 +56,15 @@ proc deliverRun(client: TorrentClient, first: DiskUpload, data: string) =
         not client.available(request) or not client.uploadBudget.canReadUpload(request.length):
       break
     discard q.uploads.popFirst()
+    if data.len == request.length:
+      client.deliverRead(request, move(data))
+      break
     client.deliverRead(request, data.substr(used, used + request.length - 1))
     used += request.length
     if used == data.len: break
 
 proc retireRead(client: TorrentClient) =
-  # On the hot path diskTurn has already observed completion. Borrow the
-  # result while extracting blocks, copying a window only for retention.
+  # The head request is the sole consumer of this completed disk read.
   let q = client.disk
   let pending = q.reading
   let request = q.uploads.peekFirst()
@@ -70,24 +72,28 @@ proc retireRead(client: TorrentClient) =
   if not client.available(request):
     discard q.uploads.popFirst()
     return
-  if pending.hasError or pending.readBorrowed().len < request.length:
+  let payload = if pending.hasError: nil else: pending.read()
+  if payload == nil or payload.data.len < request.length:
     let failure = if pending.hasError: pending.getError().msg else: "short read"
     discard q.uploads.popFirst()
     if request.peer.peerSupportsFastExt:
       client.rejectUpload(request.peer, request.index, request.offset, request.length)
     client.failStorage("Could not read verified piece " & $request.index & " — " & failure)
     return
-  q.noteRate(read = pending.readBorrowed().len)
+  q.noteRate(read = payload.data.len)
   if q.resources != nil and q.resources.stats.cacheLimit == 0:
-    client.deliverRun(request, pending.readBorrowed())
+    client.deliverRun(request, move(payload.data))
     return
-  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset, data: pending.read()),
-                request.length)
+  # The cache and the writer have independent lifetimes. Extract only
+  # the first block, then transfer ownership of the complete window.
+  var first = payload.data.substr(0, request.length - 1)
+  q.cacheWindow(ReadWindow(index: request.index, offset: request.offset,
+                           data: move(payload.data)), request.length)
   # A hash reply can have consumed the last credit while the read was on
   # the blocking pool. Keep the request at the head until a writer wakes us.
   if not client.uploadBudget.canReadUpload(request.length): return
   discard q.uploads.popFirst()
-  client.deliverRead(request, pending.readBorrowed().substr(0, request.length - 1))
+  client.deliverRead(request, move(first))
 
 proc finishRead(client: TorrentClient): CpsVoidFuture {.cps.} =
   # Storage fences can arrive while a blocking read is still in flight.
@@ -251,9 +257,9 @@ proc issueBatch(client: TorrentClient) =
     if q.writeGrant != nil: q.resources.writes.withdrawGrant(move q.writeGrant)
     return
   q.batch.sort(proc(a, b: DiskPiece): int = cmp(a.payload.index, b.payload.index))
-  var inputs: seq[DiskInput]
+  var inputs = newSeqOfCap[DiskInput](q.batch.len)
   for job in q.batch: inputs.add(job.payload)
-  q.writing = submitBatch(client.storageMgr, inputs, client.stopSignal)
+  q.writing = submitBatch(client.storageMgr, move(inputs), client.stopSignal)
   inc q.stats.writeBatches
   q.preferRead = true
   q.watchDisk(q.writing, if q.resources == nil: nil else: q.resources.writes)
@@ -413,8 +419,22 @@ proc queueDiskRead(client: TorrentClient, peer: PeerConn, index, offset, length:
   if not q.canQueueDiskRead(peer):
     client.rejectUpload(peer, index, offset, length)
     return
-  q.uploads.addLast(DiskUpload(peer: peer, index: index, offset: offset, length: length,
-                               requestedAt: requestedAt))
+  let request = DiskUpload(peer: peer, index: index, offset: offset, length: length,
+                           requestedAt: requestedAt)
+  # On a paced uplink the disk queue is usually empty between requests.
+  # Hand a resident block straight to the normal cancellable writer, without
+  # allocating a queue turn and starting a disk coroutine just for a hit.
+  # Never pass another reader, a pending write or a blocked upload.
+  if q.worker == nil and q.uploads.len == 0 and q.playback.len == 0 and q.jobs.len == 0 and
+      (q.resources == nil or q.resources.stats.cacheLimit > 0) and
+      client.uploadBudget.queuedBytes <= MaxQueuedUploadBytes - length and
+      client.available(request):
+    var hit = q.cached(request, countMiss = false)
+    if hit.len > 0:
+      inc q.stats.cacheHits
+      client.deliverRead(request, move(hit))
+      return
+  q.uploads.addLast(request)
   client.kickDisk()
 
 proc pieceAdmission(client: TorrentClient, pi, incoming: int, web: bool,

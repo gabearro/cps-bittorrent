@@ -168,4 +168,24 @@ block reassignment:
   doAssert reg.remoteId("b") == 1 and reg.lookupRemoteName(1) == "b"
   echo "PASS: swapped, reused, out-of-range and ambiguous IDs keep both lookups consistent"
 
+block handshakeSnapshots:
+  # Queued peer events retain the names current at receipt, including
+  # when the live registry later grows, withdraws or remaps an ID.
+  var reg = newExtensionRegistry()
+  doAssert reg.lookupLocalName(255) == "" and reg.lookupRemoteName(255) == ""
+  let first = reg.registerExtension("first")
+  reg.decodeExtHandshake("d1:md1:ai1eee")
+  let snapshot = reg
+  reg.unregisterExtension("first")
+  for i in 2..254:
+    let name = "ext" & $i
+    let id = reg.registerExtension(name)
+    doAssert id.int == i and reg.lookupLocalName(id) == name
+  reg.decodeExtHandshake("d1:md1:ai255eee")
+  doAssert reg.lookupLocalName(first) == "" and reg.lookupRemoteName(1) == ""
+  doAssert reg.lookupRemoteName(255) == "a"
+  doAssert snapshot.lookupLocalName(first) == "first" and snapshot.lookupRemoteName(1) == "a"
+  doAssert snapshot.lookupLocalName(254) == "" and snapshot.lookupRemoteName(255) == ""
+  echo "PASS: queued handshake snapshots retain their local and remote mappings"
+
 echo "ALL EXTENSION PROTOCOL TESTS PASSED"

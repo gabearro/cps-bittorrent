@@ -102,8 +102,12 @@ proc checkStorage(info: TorrentInfo) =
     removeDir(dir)
 
 for hybrid in [false, true]:
-  let meta = parseTorrent(encode(v2Fixture(hybrid)))
+  let fixture = v2Fixture(hybrid)
+  let meta = parseTorrent(encode(fixture))
+  doAssert meta.rawInfoDict == encode(fixture["info"])
+  doAssert meta.rawPieceLayers == encode(fixture["piece layers"])
   let info = meta.info
+  doAssert info.name == "demo" and info.pieces == fixture["info"].optStr("pieces")
   doAssert info.metaVersion == 2 and info.hasV1 == hybrid
   doAssert info.layersComplete and info.encodePieceLayers() == meta.rawPieceLayers
   doAssert info.totalLength == 3 + 2 * V2Size + 213 + V2Size - 100

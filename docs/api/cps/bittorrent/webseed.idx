@@ -23,7 +23,7 @@ nim	buildPieceRanges	cps/bittorrent/webseed.html#buildPieceRanges,string,Torrent
 nim	close	cps/bittorrent/webseed.html#close,WebSeedConn	proc close(conn: WebSeedConn)		309
 nim	canReuse	cps/bittorrent/webseed.html#canReuse,WebSeedConn	proc canReuse(conn: WebSeedConn): bool		323
 nim	openWebSeedConn	cps/bittorrent/webseed.html#openWebSeedConn,string,NetworkRoute,PeerIpFilter	proc openWebSeedConn(url: string; route: NetworkRoute = NetworkRoute();\n                publicOnly = false; filter: PeerIpFilter = nil): CpsFuture[\n    WebSeedConn]		385
-nim	fetchRange	cps/bittorrent/webseed.html#fetchRange,WebSeedConn,string,int64,int64	proc fetchRange(conn: WebSeedConn; url: string; rangeStart, rangeEnd: int64;\n           kind = wskUrlList): CpsFuture[string]		594
-nim	httpRangeRequest	cps/bittorrent/webseed.html#httpRangeRequest,string,int64,int64,NetworkRoute	proc httpRangeRequest(url: string; rangeStart, rangeEnd: int64;\n                 route: NetworkRoute = NetworkRoute()): CpsFuture[string]		614
-nim	parseWebSeeds	cps/bittorrent/webseed.html#parseWebSeeds,TorrentMetainfo	proc parseWebSeeds(metainfo: TorrentMetainfo): seq[string]		631
+nim	fetchRange	cps/bittorrent/webseed.html#fetchRange,WebSeedConn,string,int64,int64	proc fetchRange(conn: WebSeedConn; url: string; rangeStart, rangeEnd: int64;\n           kind = wskUrlList): CpsFuture[string]		595
+nim	httpRangeRequest	cps/bittorrent/webseed.html#httpRangeRequest,string,int64,int64,NetworkRoute	proc httpRangeRequest(url: string; rangeStart, rangeEnd: int64;\n                 route: NetworkRoute = NetworkRoute()): CpsFuture[string]		615
+nim	parseWebSeeds	cps/bittorrent/webseed.html#parseWebSeeds,TorrentMetainfo	proc parseWebSeeds(metainfo: TorrentMetainfo): seq[string]		632
 nimgrp	buildrangeurl	cps/bittorrent/webseed.html#buildRangeUrl-procs-all	proc		159

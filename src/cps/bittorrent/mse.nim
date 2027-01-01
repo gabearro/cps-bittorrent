@@ -311,7 +311,7 @@ proc mseRead(stream: AsyncStream, size: int): CpsFuture[string] {.cps, nosinks.}
 
 proc mseWrite(stream: AsyncStream, data: string): CpsVoidFuture {.cps, nosinks.} =
   let mse = MseStream(stream)
-  var encrypted = data
+  var encrypted: string = move(data)
   mse.enc.processInPlace(encrypted)
   await mse.inner.write(encrypted)
 

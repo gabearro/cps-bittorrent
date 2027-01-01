@@ -247,8 +247,9 @@ proc beginValidation*(tracker: ResumeTracker, info: TorrentInfo, fast: bool,
     tracker.loaded = false
     if tracker.states.len > 0: zeroMem(addr tracker.states[0], tracker.states.len)
   var coarse, reusable = false
-  for i, file in info.files:
+  for i in 0 ..< info.files.len:
     if cancelled != nil and cancelled(): return false
+    let file {.cursor.} = info.files[i]
     let (current, seen, rounded) = base.pathStamp(file, false, observe = scan != nil)
     if scan != nil: scan.files[i] = seen
     if tracker == nil: continue
@@ -299,11 +300,11 @@ proc safeToRestore*(tracker: ResumeTracker, info: TorrentInfo,
                     cancelled: proc(): bool {.gcsafe.}): bool =
   ## Revalidate checkpoint shortcuts only. A complete disk scan checks every
   ## observed file using its independent ScanSnapshot, including cache misses.
-  for i, file in info.files:
+  for i in 0 ..< info.files.len:
     if cancelled != nil and cancelled(): return false
     if tracker.unchanged[i] or (tracker.freshSparse.len > 0 and tracker.freshSparse[i]):
       if tracker.stamps[i] == default(FileStamp) or
-         tracker.base.pathStamp(file, false).value != tracker.stamps[i]:
+         tracker.base.pathStamp(info.files[i], false).value != tracker.stamps[i]:
         return false
   true
 
@@ -340,10 +341,11 @@ proc saveResume*(tracker: ResumeTracker, info: TorrentInfo): bool =
     tracker.ready = false
     let start = tracker.header.len
     let count = tracker.stamps.len * sizeof(FileStamp)
-    var raw = tracker.header
+    var raw = newStringOfCap(start + count + tracker.states.len + DigestSize)
+    raw.add(tracker.header)
     raw.setLen(start + count)
-    for i, file in info.files:
-      let current = tracker.base.pathStamp(file, tracker.dirty[i]).value
+    for i in 0 ..< info.files.len:
+      let current = tracker.base.pathStamp(info.files[i], tracker.dirty[i]).value
       if current != tracker.stamps[i]:
         tracker.stamps[i] = default(FileStamp)
     if count > 0: copyMem(addr raw[start], addr tracker.stamps[0], count)

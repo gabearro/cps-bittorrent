@@ -283,6 +283,28 @@ block responseFraming:
       doAssert not conn.canReuse()
   echo "PASS: web seeds reject overlapping requests and discard trailing bytes"
 
+block chunkedOwnership:
+  privateAccess(WebSeedConn)
+  const url = "http://fixture.test/script"
+  const header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+  let stream = newBufferStream()
+  let feed = stream.writeProc
+  stream.writeProc = proc(s: AsyncStream, data: string): CpsVoidFuture =
+    completedVoidFuture()
+  let conn = WebSeedConn(stream: stream, reader: newBufferedReader(stream),
+                         hostHeader: "fixture.test")
+  let first = conn.fetchRange(url, 0, 5, wskHttpSeed)
+  feed(stream, header & "3\r\na\0b\r\n3\r\n").read()
+  doAssert not first.finished
+  feed(stream, "c\xffd\r\n0\r\n\r\n").read()
+  doAssert runCps(first) == "a\0bc\xffd"
+  doAssert conn.canReuse()
+  feed(stream, header & "4\r\nnext\r\n0\r\n\r\n").read()
+  doAssert runCps(conn.fetchRange(url, 0, 3, wskHttpSeed)) == "next"
+  conn.close()
+  doAssert first.read() == "a\0bc\xffd"
+  echo "PASS: chunked web seed responses survive a subsequent request and close"
+
 block boundedRanges:
   privateAccess(WebSeedConn)
   let stream = newBufferStream()

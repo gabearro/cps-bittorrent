@@ -438,8 +438,9 @@ proc readChunked(reader: BufferedReader, maxBody: int): CpsFuture[string] {.cps.
     if length < 0 or length > maxBody - body.len:
       raise newException(WebSeedError, "HTTP chunk exceeds response limit")
     if length == 0: break
-    let chunk = await reader.readExact(length)
-    body.add(chunk)
+    var chunk = await reader.readExact(length)
+    if body.len == 0: body = move(chunk)
+    else: body.add(chunk)
     let ending = await reader.readExact(2)
     if ending != "\r\n": raise newException(WebSeedError, "invalid HTTP chunk delimiter")
   while true:
@@ -448,7 +449,7 @@ proc readChunked(reader: BufferedReader, maxBody: int): CpsFuture[string] {.cps.
     if overhead > 65_536 or reader.atEof:
       raise newException(WebSeedError, "invalid HTTP chunk trailers")
     if trailer.len == 0: break
-  return body
+  return move(body)
 
 proc redirectWebSeed(conn: WebSeedConn, base: string, count: int): CpsFuture[string] {.cps.} =
   # Never reuse an unread response or a different origin's persistent
@@ -585,7 +586,7 @@ proc requestRange(conn: WebSeedConn, url: string,
     conn.closeStream()
   if not exact and body.len != expectedLen:
     return body.substr(int(rangeStart), int(rangeEnd))
-  return body
+  return move(body)
 
 func validByteRange(first, last: int64): bool =
   # The response buffer length, including the last byte, must fit in an int.
@@ -626,7 +627,7 @@ proc httpRangeRequest*(url: string, rangeStart, rangeEnd: int64,
   conn.close()
   if error.len > 0:
     raise newException(WebSeedError, error)
-  return data
+  return move(data)
 
 proc parseWebSeeds*(metainfo: TorrentMetainfo): seq[string] =
   ## Extract web seed URLs from torrent metainfo (url-list).

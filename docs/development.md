@@ -380,6 +380,14 @@ connection. A cancellation removes its descriptor immediately except when
 that request owns a submitted read. A full 8 MiB payload queue parks upload
 reads until a writer returns space. Playback and writes can continue.
 
+When the disk worker is idle, a verified block already in cache can go
+straight to the writer. Check peer limits and byte credit first. The writer
+still owns cancellation, rejection and byte accounting. A miss or existing
+work goes through the normal queue. Only the worker counts a miss and
+updates the read-ahead predictor for it, so probing the cache twice cannot
+inflate demand. Keep this ordering covered by `test_disk_pipeline` and
+`test_unchoke`, including a cached reply queued before a choke.
+
 The disk worker submits the next cache miss before publishing up to 16
 staged cache hits to the writers. Only one job owns the file handles.
 With caching disabled, combine at most 64 KiB of adjacent requested

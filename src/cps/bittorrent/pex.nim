@@ -3,8 +3,11 @@
 ## Allows peers to exchange peer lists without contacting the tracker.
 ## Uses the extension protocol (BEP 10) with extension name "ut_pex".
 
+import std/strutils
 import bencode
 import utils
+
+include "./private/compact_encoding.nim.inc"
 
 const
   UtPexName* = "ut_pex"  ## Extension name for BEP 11
@@ -52,6 +55,9 @@ proc strToFlags(s: string): seq[uint8] {.inline.} =
   for c in s:
     result.add(c.byte)
 
+proc packedField(data: sink string): BencodeValue =
+  BencodeValue(kind: bkStr, strVal: data)
+
 proc encodePexMessage*(added: openArray[CompactPeer],
                        addedFlags: openArray[uint8],
                        dropped: openArray[CompactPeer],
@@ -60,15 +66,15 @@ proc encodePexMessage*(added: openArray[CompactPeer],
                        dropped6: openArray[CompactPeer] = []): string =
   ## Encode a PEX message payload (bencoded dict).
   var d = bDict()
-  d["added"] = bStr(encodeCompactPeers(@added))
-  d["added.f"] = bStr(flagsToStr(addedFlags))
-  d["dropped"] = bStr(encodeCompactPeers(@dropped))
+  d["added"] = packedField(packCompactPeers(added))
+  d["added.f"] = packedField(flagsToStr(addedFlags))
+  d["dropped"] = packedField(packCompactPeers(dropped))
 
   if added6.len > 0:
-    d["added6"] = bStr(encodeCompactPeers6(@added6))
-    d["added6.f"] = bStr(flagsToStr(added6Flags))
+    d["added6"] = packedField(packCompactPeers6(added6))
+    d["added6.f"] = packedField(flagsToStr(added6Flags))
   if dropped6.len > 0:
-    d["dropped6"] = bStr(encodeCompactPeers6(@dropped6))
+    d["dropped6"] = packedField(packCompactPeers6(dropped6))
 
   encode(d)
 

@@ -28,6 +28,39 @@ block test_header_encode_decode_roundtrip:
   assert decoded.ackNr == 0
   echo "PASS: header encode/decode roundtrip"
 
+block fixed_wire_header:
+  # A round trip alone would also accept symmetric byte-order mistakes.
+  let header = UtpPacketHeader(packetType: StState, version: 1, extension: 1,
+    connectionId: 0x0203, timestamp: 0x04050607, timestampDiff: 0x08090a0b,
+    windowSize: 0x0c0d0e0f, seqNr: 0x1011, ackNr: 0x1213)
+  let wire = "\x21\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13"
+  doAssert encodeHeader(header) == wire
+  doAssert decodeHeader(wire) == header
+
+block receive_extension_payload:
+  # Empty DATA still advances the sequence. A gap grants ownership of
+  # its successor to the receive queue until the missing payload arrives.
+  for buffered in [false, true]:
+    let rx = newUtpSocket(1)
+    rx.state = usConnected
+    proc frame(seqNr: uint16, body: string): string =
+      encodePacket(UtpPacket(
+        header: UtpPacketHeader(packetType: StData, version: 1, extension: 42, seqNr: seqNr),
+        extensions: @[(42'u8, "skip"), (43'u8, "also")], payload: body))
+    var late = frame(3, "tail")
+    discard rx.processIncoming(late, buffered)
+    late[^1] = '!'
+    discard rx.processIncoming(frame(1, ""), buffered)
+    doAssert rx.ackNr == 1 and rx.bytesReceived == 0
+    var first = frame(2, "a\0b")
+    let delivered = rx.processIncoming(first, buffered)
+    first[^1] = '!'
+    doAssert rx.ackNr == 3 and rx.bytesReceived == 7
+    if buffered:
+      doAssert delivered.payload == "" and rx.takeReceived(100) == "a\0btail"
+    else:
+      doAssert delivered.payload == "a\0btail" and rx.readableBytes == 0
+
 block test_header_too_short:
   var caught = false
   try:

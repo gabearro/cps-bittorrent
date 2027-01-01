@@ -25,8 +25,10 @@ type
     localIds: Table[string, ExtensionId]    ## name -> our local ID
     remoteIds: Table[string, ExtensionId]   ## name -> their remote ID
     nextId: ExtensionId
-    localNames: array[256, string]   ## local ID -> name (O(1) reverse lookup)
-    remoteNames: array[256, string]  ## remote ID -> name (O(1) reverse lookup)
+    # PeerEvent embeds this registry only for extension handshakes. Keep
+    # the reverse maps out of every event while preserving value copies.
+    localNames: seq[string]   ## local ID -> name (O(1) reverse lookup)
+    remoteNames: seq[string]  ## remote ID -> name (O(1) reverse lookup)
     clientName*: string
     metadataSize*: int  ## From remote handshake (BEP 9)
     yourip*: string     ## Our external IP (from remote)
@@ -48,6 +50,10 @@ proc newExtensionRegistry*(): ExtensionRegistry =
     reqq: 250   # default
   )
 
+proc reserveName(names: var seq[string], id: ExtensionId) {.inline.} =
+  # Reserve common IDs together. BEP 10 permits sparse IDs up to 255.
+  if names.len <= id.int: names.setLen(max(16, id.int + 1))
+
 proc registerExtension*(reg: var ExtensionRegistry, name: string): ExtensionId =
   ## Register a local extension. Returns the local ID assigned.
   let existing = reg.localIds.getOrDefault(name, 0)
@@ -57,6 +63,7 @@ proc registerExtension*(reg: var ExtensionRegistry, name: string): ExtensionId =
     raise newException(ValueError, "extension ID pool exhausted (max 254)")
   let id = reg.nextId
   reg.localIds[name] = id
+  reg.localNames.reserveName(id)
   reg.localNames[id] = name
   reg.nextId += 1
   return id
@@ -84,11 +91,11 @@ proc supportsExtension*(reg: ExtensionRegistry, name: string): bool =
 
 proc lookupLocalName*(reg: ExtensionRegistry, id: ExtensionId): string =
   ## Look up the extension name for a local ID. Returns "" if not found.
-  reg.localNames[id]
+  if id.int < reg.localNames.len: result = reg.localNames[id]
 
 proc lookupRemoteName*(reg: ExtensionRegistry, id: ExtensionId): string =
   ## Look up the extension name for a remote ID. Returns "" if not found.
-  reg.remoteNames[id]
+  if id.int < reg.remoteNames.len: result = reg.remoteNames[id]
 
 iterator localExtensions*(reg: ExtensionRegistry): tuple[name: string, id: ExtensionId] =
   ## Iterate over locally registered extensions.
@@ -152,6 +159,7 @@ proc decodeExtHandshake*(reg: var ExtensionRegistry, payload: string) =
       if id == 0: continue
       # A reassignment supersedes an older mapping. Two assignments to
       # the same ID in this update are ambiguous, so use neither.
+      reg.remoteNames.reserveName(id)
       if reg.remoteNames[id].len > 0:
         reg.remoteIds.del(reg.remoteNames[id])
         reg.remoteNames[id] = ""

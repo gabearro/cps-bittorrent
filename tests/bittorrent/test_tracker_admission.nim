@@ -495,6 +495,27 @@ when defined(macosx):
       resumeWorker.store(true)
       shutdownMtRuntime(loop)
 
+  block trackerReplyOwnership:
+    let stop = newCpsVoidFuture()
+    var source = newCpsFuture[TrackerResponse]()
+    let view = forwardCancellation(source, stop)
+    source.complete(TrackerResponse(interval: 91,
+      peers: @[TrackerPeer(ip: "192.0.2.1", port: 6881)]))
+    var copy = view.read()
+    copy.peers[0].ip[0] = 'x'
+    copy.peers[0].port = 1
+    doAssert source.readBorrowed().peers[0].ip == "192.0.2.1"
+    source = nil
+    doAssert view.read().peers[0].port == 6881 and not stop.finished
+
+    let late = newCpsFuture[TrackerResponse]()
+    let cancelled = forwardCancellation(late, stop)
+    cancelled.cancel()
+    doAssert stop.finished and not late.finished
+    late.complete(TrackerResponse(interval: 42))
+    doAssert cancelled.isCancelled and late.read().interval == 42
+    echo "PASS: tracker replies remain independently readable and cancellation signals the transport"
+
   promotion()
   heldWorker(admissions)
   heldWorker(failingAddresses)

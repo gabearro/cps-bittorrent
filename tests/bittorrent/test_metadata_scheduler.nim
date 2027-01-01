@@ -182,6 +182,8 @@ try:
     doAssert served.len == peers.len
     doAssert requested.len == 2 * MetadataRequestLimit + 1
     doAssert tc.rawInfoDict == info and tc.pieceMgr != nil
+    doAssert tc.metainfo.rawInfoDict == info and tc.metainfo.info.pieces == repeat('p', 40)
+    doAssert tc.pieceMgr.info.pieces == tc.metainfo.info.pieces
     tc.storageMgr.closeFiles()
     echo "PASS: bounded requests, every peer participates, one request per metadata piece"
 
